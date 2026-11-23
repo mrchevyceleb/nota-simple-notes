@@ -45,11 +45,11 @@ npm start         # Node/Express serve of dist/ (used when self-hosting)
 
 ## Env / Secrets
 
-`.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY`. Source from secret-store (the `SB_` prefix convention dodges Vercel's "supabase" filter).
+`.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY`. Copy it to `.env.local` and fill in the values from the Supabase project (the `SB_` prefix convention dodges Vercel's "supabase" filter). Both are public browser values (the anon key is meant for browsers). The no-secret-in-bundle rule covers secrets only, so never put a secret, such as a service_role key, in a `VITE_` name.
 
 ## Deploy
 
-Vercel. `vercel.json` builds with Vite, output `dist/`, SPA rewrites for non-`/assets/` paths. Auto-deploys from `main` via Git Action.
+Vercel. `vercel.json` builds with Vite, output `dist/`, SPA rewrites for non-`/assets/` paths, and sets `git.deploymentEnabled` to false, so a merge to `main` does not start a build. The project's own Git connection is a dashboard setting that this file does not change. Deploy with the Vercel CLI from a git archive.
 
 ## Quirks
 

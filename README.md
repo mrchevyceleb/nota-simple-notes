@@ -10,9 +10,9 @@ A clean, minimal note-taking app with folders, canvas drawing, and real-time syn
 
 1. Clone the repository
 2. Install dependencies: `npm install`
-3. Copy `.env.example` to `.env` and fill in your Supabase credentials (source from secret-store):
+3. Copy `.env.example` to `.env.local` and fill in your Supabase project URL and anon key:
    ```
-   cp .env.example .env
+   cp .env.example .env.local
    ```
 4. Start development server: `npm run dev`
 5. Build for production: `npm run build`
@@ -24,6 +24,6 @@ A clean, minimal note-taking app with folders, canvas drawing, and real-time syn
 
 1. Install dependencies:
    `npm install`
-2. Copy `.env.example` to `.env` and configure your Supabase credentials
+2. Copy `.env.example` to `.env.local` and configure your Supabase credentials
 3. Run the app:
    `npm run dev`
