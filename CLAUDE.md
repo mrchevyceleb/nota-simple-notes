@@ -49,7 +49,7 @@ npm start         # Node/Express serve of dist/ (used when self-hosting)
 
 ## Deploy
 
-Vercel. `vercel.json` builds with Vite, output `dist/`, SPA rewrites for non-`/assets/` paths. Auto-deploys from `main` via Git Action.
+Vercel. `vercel.json` builds with Vite, output `dist/`, SPA rewrites for non-`/assets/` paths. No Git link: `vercel.json` sets `git.deploymentEnabled` to false, so merges never build. Deploy with the Vercel CLI from a git archive.
 
 ## Quirks
 
