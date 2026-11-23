@@ -45,7 +45,7 @@ npm start         # Node/Express serve of dist/ (used when self-hosting)
 
 ## Env / Secrets
 
-`.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY`. Source from secret-store (the `SB_` prefix convention dodges Vercel's "supabase" filter).
+`.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY`. Copy it to `.env.local` and fill in the values from the Supabase project (the `SB_` prefix convention dodges Vercel's "supabase" filter).
 
 ## Deploy
 
