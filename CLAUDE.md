@@ -45,7 +45,7 @@ npm start         # Node/Express serve of dist/ (used when self-hosting)
 
 ## Env / Secrets
 
-`.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY`. Copy it to `.env.local` and fill in the values from the Supabase project (the `SB_` prefix convention dodges Vercel's "supabase" filter). Both are public browser values that Vite bakes into the bundle, so no secret ever goes in a `VITE_` name.
+`.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY`. Copy it to `.env.local` and fill in the values from the Supabase project (the `SB_` prefix convention dodges Vercel's "supabase" filter). Both are public browser values (the anon key is meant for browsers). The no-secret-in-bundle rule covers secrets only, so never put a secret, such as a service_role key, in a `VITE_` name.
 
 ## Deploy
 
