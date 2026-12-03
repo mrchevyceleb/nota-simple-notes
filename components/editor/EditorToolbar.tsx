@@ -56,7 +56,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
     [activeTool]
   );
 
-  const btnSize = isMobileDock ? 'min-h-[44px] min-w-[34px] px-1.5 py-2' : 'p-2.5 min-h-[38px] min-w-[36px]';
+  const btnSize = isMobileDock ? 'min-h-[44px] min-w-[38px] px-1.5 py-2' : 'p-2.5 min-h-[38px] min-w-[36px]';
 
   return (
     <div

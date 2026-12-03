@@ -11,6 +11,7 @@ interface NoteCanvasProps {
   onBlockUpdate: (block: CanvasBlock) => void;
   onBlockAdd: (block: CanvasBlock) => void;
   onBlockDelete: (blockId: string) => void;
+  onDeleteDrawingPaths?: (pathIds: string[]) => void;
   activeTool: Tool;
   paperStyle: PaperStyle;
   paperColor: 'white' | 'yellow';
@@ -59,6 +60,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   blocks,
   onBlockUpdate,
   onBlockAdd,
+  onDeleteDrawingPaths,
   activeTool,
   paperStyle,
   paperColor,
@@ -95,6 +97,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   const paperRef = useRef<HTMLDivElement>(null);
   const textBlockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const textWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const sharedActivePointersRef = useRef<Set<number>>(new Set());
   const previousToolRef = useRef<Tool>(activeTool);
   const hasAutoFocusedOnMountRef = useRef(false);
   const scaleRef = useRef(scale);
@@ -135,7 +138,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   );
   const firstTextBlockId = textBlocks[0]?.id ?? null;
 
-  // Measure actual rendered height of text blocks so long typed notes always extend the paper seamlessly
+  // Measure rendered height of text blocks when IDs/layout change (never re-attached per keystroke)
   useEffect(() => {
     const measure = () => {
       let bottom = 0;
@@ -155,9 +158,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     };
   }, [textBlockIdsKey, fontSize, viewportSize.width]);
 
-  // Responsive canvas bounds:
-  // Width matches the visible viewport by default so phones NEVER scroll sideways into empty space.
-  // Expands horizontally ONLY when actual drawings, images, or offset text blocks extend past the viewport.
+  // Responsive canvas bounds: matches visible viewport width by default so phones never scroll sideways.
   const canvasBounds = useMemo(() => {
     const baseWidth = Math.max(320, viewportSize.width);
     const baseHeight = Math.max(viewportSize.height + 180, 1000);
@@ -178,7 +179,6 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
         maxX = Math.max(maxX, block.x + block.width + 24);
         maxY = Math.max(maxY, block.y + block.height + 240);
       } else if (block.type === 'canvas-text') {
-        // Primary full-width text blocks (x <= 48) wrap inside the viewport without forcing horizontal scroll.
         if (block.x > 48) {
           maxX = Math.max(maxX, block.x + Math.min(block.width, baseWidth) + 24);
         }
@@ -249,7 +249,6 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     });
   }, [isMobileView]);
 
-  // Re-check caret visibility whenever mobile virtual keyboard opens or visualViewport resizes
   useEffect(() => {
     if (!isMobileView) return;
     if (!isKeyboardOpen && viewportHeight === null) return;
@@ -259,9 +258,9 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   }, [isMobileView, isKeyboardOpen, viewportHeight, ensureCaretVisible]);
 
   // Smart auto-focus:
-  // - On a newly created empty note (or desktop): focus body immediately for instant capture.
-  // - On an existing note opened on mobile: stay calm in reading view until Matt taps to edit.
-  // - Whenever switching back from Pen/Highlighter/Eraser/Hand -> Text: focus body cleanly.
+  // - Brand-new empty notes focus body immediately (no artificial timeout delay) for fast capture.
+  // - Existing notes open calmly at the top on both mobile and desktop until tapped.
+  // - Explicitly switching back from Pen/Highlighter/Eraser/Hand -> Text focuses the body cleanly.
   useEffect(() => {
     if (!firstTextBlockId) return;
 
@@ -271,21 +270,21 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     const shouldAutoFocusInitial =
       !hasAutoFocusedOnMountRef.current &&
       isTextToolActive &&
-      (autoFocusOnMount || !isMobileView);
+      autoFocusOnMount;
 
     if (!switchedToText && !shouldAutoFocusInitial) return;
 
-    const timeoutId = window.setTimeout(() => {
+    const rafId = window.requestAnimationFrame(() => {
       const element = textBlockRefs.current.get(firstTextBlockId);
       if (!element) return;
       hasAutoFocusedOnMountRef.current = true;
       focusTextBlockAtEnd(element);
       ensureCaretVisible();
-    }, 80);
-    return () => window.clearTimeout(timeoutId);
-  }, [activeTool, isTextToolActive, firstTextBlockId, autoFocusOnMount, isMobileView, ensureCaretVisible]);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeTool, isTextToolActive, firstTextBlockId, autoFocusOnMount, ensureCaretVisible]);
 
-  // Two-finger pan & pinch-to-zoom on touch screens (lets Matt scroll & zoom while in Drawing mode!)
+  // Two-finger pan & midpoint-anchored pinch-to-zoom on touch screens
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -322,7 +321,6 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       e.preventDefault();
       const { dist, midX, midY } = getTouchMetrics(e.touches[0], e.touches[1]);
 
-      // Smooth two-finger pan
       const panDx = pinch.lastMidX - midX;
       const panDy = pinch.lastMidY - midY;
       scroller.scrollLeft += panDx;
@@ -330,12 +328,26 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       pinch.lastMidX = midX;
       pinch.lastMidY = midY;
 
-      // Smooth pinch-to-zoom once fingers deliberately spread or pinch
       const ratio = dist / pinch.startDist;
       if (pinch.isZooming || Math.abs(ratio - 1) > 0.06) {
         pinch.isZooming = true;
+        const prevScale = scaleRef.current;
         const nextScale = Math.max(0.5, Math.min(3, Number((pinch.startScale * ratio).toFixed(3))));
-        setScale(nextScale);
+        if (Math.abs(nextScale - prevScale) > 0.002) {
+          // Keep the exact paper coordinate under the two-finger midpoint anchored as scale changes
+          const rect = scroller.getBoundingClientRect();
+          const viewX = midX - rect.left;
+          const viewY = midY - rect.top;
+          const contentX = (scroller.scrollLeft + viewX) / prevScale;
+          const contentY = (scroller.scrollTop + viewY) / prevScale;
+
+          scaleRef.current = nextScale;
+          setScale(nextScale);
+          window.requestAnimationFrame(() => {
+            scroller.scrollLeft = Math.max(0, contentX * nextScale - viewX);
+            scroller.scrollTop = Math.max(0, contentY * nextScale - viewY);
+          });
+        }
       }
     };
 
@@ -386,17 +398,19 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   }, [drawingBlocks, editorWidth, viewportSize.width, canvasBounds.height, onBlockAdd, onBlockUpdate]);
 
   const handlePathsDelete = useCallback((pathIdsToDelete: string[]) => {
+    if (pathIdsToDelete.length === 0) return;
+    if (onDeleteDrawingPaths) {
+      onDeleteDrawingPaths(pathIdsToDelete);
+      return;
+    }
+    const idSet = new Set(pathIdsToDelete);
     drawingBlocks.forEach(block => {
-      const updatedPaths = block.paths.filter(p => !pathIdsToDelete.includes(p.id));
+      const updatedPaths = block.paths.filter(p => !idSet.has(p.id));
       if (updatedPaths.length !== block.paths.length) {
-        const updatedBlock: CanvasDrawingBlock = {
-          ...block,
-          paths: updatedPaths,
-        };
-        onBlockUpdate(updatedBlock);
+        onBlockUpdate({ ...block, paths: updatedPaths });
       }
     });
-  }, [drawingBlocks, onBlockUpdate]);
+  }, [onDeleteDrawingPaths, drawingBlocks, onBlockUpdate]);
 
   const handleBlockDragStart = useCallback((e: React.MouseEvent | React.TouchEvent, block: CanvasBlock) => {
     if (!isHandToolActive) return;
@@ -485,8 +499,6 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       return;
     }
 
-    // On phones (or when tapping empty space with a primary text block present), focus the primary text
-    // block cleanly instead of spawning overlapping floating text boxes.
     const primaryTextBlock = textBlocks[0];
     if (isMobileView && primaryTextBlock) {
       const element = textBlockRefs.current.get(primaryTextBlock.id);
@@ -523,8 +535,9 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     });
   }, [isTextToolActive, textBlocks, isMobileView, editorWidth, scale, onBlockAdd, ensureCaretVisible]);
 
-  const needsHorizontalScroll =
-    scale > 1.001 || (viewportSize.width > 0 && canvasBounds.width > viewportSize.width + 1);
+  const scaledWidth = Math.ceil(canvasBounds.width * scale);
+  const scaledHeight = Math.ceil(canvasBounds.height * scale);
+  const needsHorizontalScroll = viewportSize.width > 0 && scaledWidth > viewportSize.width + 1;
   const showMobileZoomPill = Math.abs(scale - 1) > 0.01 || isDrawingToolActive || isHandToolActive;
 
   return (
@@ -541,12 +554,12 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       <div
         className={`${
           showMobileZoomPill ? 'flex' : 'hidden md:flex'
-        } absolute bottom-3 right-3 md:bottom-4 md:right-4 z-30 items-center gap-0.5 md:gap-1 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-full shadow-card border border-chrome/60 dark:border-border-dark/60 px-1.5 py-1`}
+        } absolute bottom-3 right-3 md:bottom-4 md:right-4 z-30 items-center gap-0.5 md:gap-1 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-full shadow-card border border-chrome/60 dark:border-border-dark/60 px-1 py-1`}
       >
         <button
           type="button"
           onClick={handleZoomOut}
-          className="w-8 h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
+          className="min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 md:w-8 md:h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
           title="Zoom Out (Ctrl -)"
           aria-label="Zoom out"
         >
@@ -557,7 +570,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
         <button
           type="button"
           onClick={handleResetZoom}
-          className="px-2 h-8 flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all text-xs font-semibold tabular-nums text-charcoal dark:text-text-dark min-w-[3.1rem]"
+          className="px-2 min-h-[40px] md:min-h-0 md:h-8 flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all text-xs font-semibold tabular-nums text-charcoal dark:text-text-dark min-w-[3.1rem]"
           title="Reset Zoom (Ctrl 0)"
           aria-label="Reset zoom"
         >
@@ -566,7 +579,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
         <button
           type="button"
           onClick={handleZoomIn}
-          className="w-8 h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
+          className="min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 md:w-8 md:h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
           title="Zoom In (Ctrl +)"
           aria-label="Zoom in"
         >
@@ -578,16 +591,19 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
 
       <div
         ref={scrollRef}
+        data-editor-scroller
         className={`flex-1 min-h-0 overflow-y-auto overscroll-contain ${
           needsHorizontalScroll ? 'overflow-x-auto' : 'overflow-x-hidden'
         }`}
         style={{ WebkitOverflowScrolling: 'touch' }}
       >
+        {/* Overflow-hidden sizer clips the unscaled layout footprint so zooming out leaves zero phantom scroll space */}
         <div
           style={{
-            width: `${Math.ceil(canvasBounds.width * scale)}px`,
-            height: `${Math.ceil(canvasBounds.height * scale)}px`,
+            width: `${scaledWidth}px`,
+            height: `${scaledHeight}px`,
             position: 'relative',
+            overflow: 'hidden',
           }}
         >
           <div
@@ -618,6 +634,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                   height={SEGMENT_HEIGHT}
                   yOffset={yOffset}
                   scale={scale}
+                  sharedActivePointersRef={sharedActivePointersRef}
                   className={`z-10 ${isDrawingToolActive && !isPopoverOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}
                   onDrawStart={onInteractionStart}
                   onDrawEnd={onInteractionEnd}
@@ -625,14 +642,10 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
               );
             })}
 
-            {/* Text blocks */}
+            {/* Text blocks (exact x preserved so ink annotations never shift away from text) */}
             {textBlocks.map(block => {
-              const isPrimaryBlock = block.x <= 48;
-              const blockLeft = isMobileView && isPrimaryBlock ? 0 : block.x;
-              const availableWidth = viewportSize.width > 0 ? Math.max(0, viewportSize.width - blockLeft) : block.width;
-              const maxBlockWidth = isPrimaryBlock
-                ? Math.min(availableWidth, 960)
-                : (availableWidth > 0 ? Math.min(block.width, availableWidth) : block.width);
+              const availableWidth = viewportSize.width > 0 ? Math.max(0, viewportSize.width - block.x) : block.width;
+              const maxBlockWidth = availableWidth > 0 ? Math.min(block.width, availableWidth) : block.width;
               return (
                 <div
                   key={block.id}
@@ -646,23 +659,19 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                   data-text-block
                   className={`absolute px-4 md:px-8 pt-5 pb-16 md:py-8 ${isHandToolActive ? 'pointer-events-auto cursor-grab' : isTextToolActive ? 'pointer-events-auto' : 'pointer-events-none'}`}
                   style={{
-                    left: `${blockLeft}px`,
+                    left: `${block.x}px`,
                     top: `${block.y}px`,
                     width: `${maxBlockWidth}px`,
                     minHeight: `${isMobileView ? 240 : block.height}px`,
                     zIndex: block.zIndex,
                   }}
                   onMouseDown={(e) => {
-                    if (isTextToolActive) {
-                      e.stopPropagation();
-                    } else {
+                    if (isHandToolActive) {
                       handleBlockDragStart(e, block);
                     }
                   }}
                   onTouchStart={(e) => {
-                    if (isTextToolActive) {
-                      e.stopPropagation();
-                    } else {
+                    if (isHandToolActive) {
                       handleBlockDragStart(e, block);
                     }
                   }}

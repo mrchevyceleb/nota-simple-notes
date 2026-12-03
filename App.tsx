@@ -303,30 +303,37 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
     window.location.hash = `#/note/${note.id}`;
   };
 
-  const handleAddNote = useCallback(async () => {
+  const handleAddNote = useCallback(async (): Promise<boolean> => {
     let targetFolderId = activeFolderId;
     if (activeFolderId === 'all') {
         const quickNotesFolder = folders.find(f => f.name === 'Quick Notes');
         targetFolderId = quickNotesFolder ? quickNotesFolder.id : (folders[0]?.id || null);
     }
 
-    if (targetFolderId) {
-        const result = await addNote(targetFolderId);
-        if (result) {
-          const folder = folders.find(f => f.id === result.folderId);
-          const folderIndex = folders.findIndex(f => f.id === result.folderId);
-          const nonNegativeFolderIndex = folderIndex < 0 ? 0 : folderIndex;
-          const newNoteWithFolder: NoteWithFolder = {
-              ...result.note,
-              folderId: result.folderId,
-              folderName: folder?.name ?? 'Notes',
-              folderColorIndex: folder?.color_index ?? (nonNegativeFolderIndex % FOLDER_COLOR_VALUES.length)
-          };
-          setActiveNote(newNoteWithFolder);
-          window.location.hash = `#/note/${newNoteWithFolder.id}`;
-        }
+    if (!targetFolderId) {
+        onToast("Couldn't find a folder for your new note. Try creating a folder first.", 'error');
+        return false;
     }
-  }, [activeFolderId, folders, addNote]);
+
+    const result = await addNote(targetFolderId);
+    if (!result) {
+        onToast("Couldn't create a new note right now. Please check your connection and try again.", 'error');
+        return false;
+    }
+
+    const folder = folders.find(f => f.id === result.folderId);
+    const folderIndex = folders.findIndex(f => f.id === result.folderId);
+    const nonNegativeFolderIndex = folderIndex < 0 ? 0 : folderIndex;
+    const newNoteWithFolder: NoteWithFolder = {
+        ...result.note,
+        folderId: result.folderId,
+        folderName: folder?.name ?? 'Notes',
+        folderColorIndex: folder?.color_index ?? (nonNegativeFolderIndex % FOLDER_COLOR_VALUES.length)
+    };
+    setActiveNote(newNoteWithFolder);
+    window.location.hash = `#/note/${newNoteWithFolder.id}`;
+    return true;
+  }, [activeFolderId, folders, addNote, onToast]);
 
   // Fast cold-open capture via PWA home-screen shortcut (/?action=new)
   useEffect(() => {
@@ -335,11 +342,14 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
     if (params.get('action') === 'new') {
       initialActionChecked.current = true;
       initialUrlChecked.current = true;
-      params.delete('action');
-      const nextSearch = params.toString();
-      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
-      window.history.replaceState(null, '', nextUrl);
-      void handleAddNote();
+      void handleAddNote().then((created) => {
+        if (!created) return;
+        const nextParams = new URLSearchParams(window.location.search);
+        nextParams.delete('action');
+        const nextSearch = nextParams.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState(null, '', nextUrl);
+      });
     } else {
       initialActionChecked.current = true;
     }

@@ -12,6 +12,7 @@ interface DrawingCanvasProps {
   height: number;
   yOffset: number;
   scale?: number;
+  sharedActivePointersRef?: React.MutableRefObject<Set<number>>;
   className?: string;
   onDrawStart?: () => void;
   onDrawEnd?: () => void;
@@ -142,6 +143,7 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   height,
   yOffset,
   scale = 1,
+  sharedActivePointersRef,
   className = '',
   onDrawStart,
   onDrawEnd,
@@ -149,14 +151,18 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   const staticCanvasRef = useRef<HTMLCanvasElement>(null);
   const drawingCanvasRef = useRef<HTMLCanvasElement>(null);
 
+  const localActivePointersRef = useRef<Set<number>>(new Set());
+  const activePointersRef = sharedActivePointersRef ?? localActivePointersRef;
+
   const isDrawingRef = useRef(false);
   const drawingPointerIdRef = useRef<number | null>(null);
-  const activePointersRef = useRef<Set<number>>(new Set());
   const strokeStartedAtRef = useRef<number>(0);
   const currentPathRef = useRef<DrawingPath | null>(null);
   const lastLocalPointRef = useRef<{ x: number; y: number } | null>(null);
   const lastMidPointRef = useRef<{ x: number; y: number } | null>(null);
   const lastEraserPointRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingTouchEraserRef = useRef<{ x: number; y: number } | null>(null);
+  const erasedThisGestureRef = useRef<boolean>(false);
 
   const visiblePaths = useMemo(() => {
     return paths.filter(path => {
@@ -172,7 +178,7 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     }));
   }, [visiblePaths, yOffset]);
 
-  // Render committed paths to the static canvas (rounded pixel sizing prevents DPR thrash on Android)
+  // Render committed paths to the static canvas (integer pixel dimensions prevent Android DPR thrash)
   useEffect(() => {
     const dpr = window.devicePixelRatio || 1;
     const staticCanvas = staticCanvasRef.current;
@@ -265,54 +271,58 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     lastLocalPointRef.current = null;
     lastMidPointRef.current = null;
     lastEraserPointRef.current = null;
+    pendingTouchEraserRef.current = null;
+    erasedThisGestureRef.current = false;
     onDrawEnd?.();
   };
 
-  const eraseAlongSegment = (
+  const collectEraserHits = (
     fromPt: { x: number; y: number },
     toPt: { x: number; y: number },
-    isTouch: boolean
+    isTouch: boolean,
+    hits: Set<string>
   ) => {
     const eraserRadius = isTouch
       ? Math.max(18, strokeWidth * 2.5)
       : Math.max(12, strokeWidth * 2);
-    const idsToDelete = new Set<string>();
     for (const path of transformedVisiblePaths) {
+      if (hits.has(path.originalId)) continue;
       const pts = path.points;
       if (pts.length === 0) continue;
       const threshold = eraserRadius + (path.strokeWidth || 2) / 2;
       if (pts.length === 1) {
         if (pointToSegmentDistance(pts[0].x, pts[0].y, fromPt.x, fromPt.y, toPt.x, toPt.y) <= threshold) {
-          idsToDelete.add(path.originalId);
+          hits.add(path.originalId);
         }
         continue;
       }
       for (let i = 0; i < pts.length - 1; i++) {
         if (segmentToSegmentDistance(fromPt, toPt, pts[i], pts[i + 1]) <= threshold) {
-          idsToDelete.add(path.originalId);
+          hits.add(path.originalId);
           break;
         }
       }
     }
-    if (idsToDelete.size > 0) {
-      onPathsDelete(Array.from(idsToDelete));
+  };
+
+  // Abort any in-progress accidental single-finger start if a second finger lands anywhere (even on another segment)
+  const abortIfMultiTouch = (): boolean => {
+    if (activePointersRef.current.size <= 1) return false;
+    if (isDrawingRef.current) {
+      pendingTouchEraserRef.current = null;
+      const isAccidentalStart =
+        Date.now() - strokeStartedAtRef.current < 180 &&
+        (currentPathRef.current?.points.length ?? 0) <= 6;
+      finishStroke(!isAccidentalStart);
     }
+    return true;
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     event.stopPropagation();
     activePointersRef.current.add(event.pointerId);
 
-    // Second finger touched down -> hand off cleanly to two-finger pan/pinch without leaving stray ink dots.
-    if (activePointersRef.current.size > 1) {
-      if (isDrawingRef.current) {
-        const isAccidentalStart =
-          Date.now() - strokeStartedAtRef.current < 180 &&
-          (currentPathRef.current?.points.length ?? 0) <= 6;
-        finishStroke(!isAccidentalStart);
-      }
-      return;
-    }
+    if (abortIfMultiTouch()) return;
 
     const isPenEraser = event.pointerType === 'pen' && (event.button === 5 || (event.buttons & 32) === 32);
     if (event.button !== 0 && !isPenEraser) return;
@@ -331,6 +341,7 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     isDrawingRef.current = true;
     drawingPointerIdRef.current = event.pointerId;
     strokeStartedAtRef.current = Date.now();
+    erasedThisGestureRef.current = false;
 
     const activeTool = isPenEraser ? Tool.Eraser : tool;
     const rect = canvas.getBoundingClientRect();
@@ -342,7 +353,17 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
 
     if (activeTool === Tool.Eraser) {
       lastEraserPointRef.current = localPoint;
-      eraseAlongSegment(localPoint, localPoint, event.pointerType === 'touch');
+      if (event.pointerType === 'touch') {
+        // Defer touch erase until single-finger drag or tap-release so starting a two-finger pinch never deletes ink.
+        pendingTouchEraserRef.current = localPoint;
+      } else {
+        const hits = new Set<string>();
+        collectEraserHits(localPoint, localPoint, false, hits);
+        if (hits.size > 0) {
+          erasedThisGestureRef.current = true;
+          onPathsDelete(Array.from(hits));
+        }
+      }
       return;
     }
 
@@ -383,16 +404,15 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
       ctx.fillStyle = newPath.color;
     }
 
-    // Immediate round dot feedback under finger for crisp taps/dots
     ctx.beginPath();
     ctx.arc(localPoint.x, localPoint.y, Math.max(1, newPath.strokeWidth / 2), 0, 2 * Math.PI);
     ctx.fill();
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (abortIfMultiTouch()) return;
     if (!isDrawingRef.current) return;
     if (event.pointerId !== drawingPointerIdRef.current) return;
-    if (activePointersRef.current.size > 1) return;
 
     const canvas = drawingCanvasRef.current;
     if (!canvas) return;
@@ -416,13 +436,28 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     const activeTool = isPenEraser ? Tool.Eraser : tool;
 
     if (activeTool === Tool.Eraser) {
-      let prevPt = lastEraserPointRef.current ?? coalescedLocalPoints[0];
       const isTouch = event.pointerType === 'touch';
+      // Wait for small single-finger drag before erasing on touch so two-finger pinch startup stays safe
+      if (isTouch && pendingTouchEraserRef.current) {
+        const origin = pendingTouchEraserRef.current;
+        const latest = coalescedLocalPoints[coalescedLocalPoints.length - 1];
+        if (Math.hypot(latest.x - origin.x, latest.y - origin.y) < 4) {
+          return;
+        }
+        pendingTouchEraserRef.current = null;
+      }
+
+      const hits = new Set<string>();
+      let prevPt = lastEraserPointRef.current ?? coalescedLocalPoints[0];
       for (const localEraserPoint of coalescedLocalPoints) {
-        eraseAlongSegment(prevPt, localEraserPoint, isTouch);
+        collectEraserHits(prevPt, localEraserPoint, isTouch, hits);
         prevPt = localEraserPoint;
       }
       lastEraserPointRef.current = prevPt;
+      if (hits.size > 0) {
+        erasedThisGestureRef.current = true;
+        onPathsDelete(Array.from(hits));
+      }
       return;
     }
 
@@ -430,7 +465,6 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     const path = currentPathRef.current;
     if (!ctx || !path) return;
 
-    // Filter sub-pixel finger jitter and smooth live strokes with midpoint quadratic curves
     let prevPt = lastLocalPointRef.current ?? coalescedLocalPoints[0];
     let prevMid = lastMidPointRef.current ?? prevPt;
     const filtered: { x: number; y: number }[] = [];
@@ -457,14 +491,27 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   };
 
   const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const wasSinglePointer = activePointersRef.current.size <= 1;
     activePointersRef.current.delete(event.pointerId);
     if (event.pointerId !== drawingPointerIdRef.current) return;
-    finishStroke(true);
+
+    // Single-finger tap erase commits cleanly on lift (never during a two-finger pinch)
+    if (wasSinglePointer && pendingTouchEraserRef.current && !erasedThisGestureRef.current) {
+      const tapPt = pendingTouchEraserRef.current;
+      pendingTouchEraserRef.current = null;
+      const hits = new Set<string>();
+      collectEraserHits(tapPt, tapPt, true, hits);
+      if (hits.size > 0) {
+        onPathsDelete(Array.from(hits));
+      }
+    }
+    finishStroke(wasSinglePointer);
   };
 
   const handlePointerCancel = (event: React.PointerEvent<HTMLCanvasElement>) => {
     activePointersRef.current.delete(event.pointerId);
     if (event.pointerId !== drawingPointerIdRef.current) return;
+    pendingTouchEraserRef.current = null;
     const isShortAccidental =
       Date.now() - strokeStartedAtRef.current < 160 &&
       (currentPathRef.current?.points.length ?? 0) <= 5;
@@ -472,9 +519,11 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   };
 
   const handleLostPointerCapture = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const wasMultiTouch = activePointersRef.current.size > 1;
     activePointersRef.current.delete(event.pointerId);
     if (event.pointerId !== drawingPointerIdRef.current) return;
-    finishStroke(true);
+    pendingTouchEraserRef.current = null;
+    finishStroke(!wasMultiTouch);
   };
 
   return (

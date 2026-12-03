@@ -158,11 +158,15 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTHS[1]);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [isMobileView, setIsMobileView] = useState(window.innerWidth < 768);
+  const [isTouchViewport, setIsTouchViewport] = useState(() =>
+    typeof window !== 'undefined' &&
+    (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches || window.innerHeight < 520)
+  );
   const [isInteracting, setIsInteracting] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [undoDepth, setUndoDepth] = useState(0);
-  const { viewportHeight, offsetTop, isKeyboardOpen } = useVisualViewport(isMobileView);
-  const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
+  const { viewportHeight, offsetTop, isKeyboardOpen } = useVisualViewport(isMobileView || isTouchViewport);
+  const edgeSwipeRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
   const isBrandNewEmptyNote = useMemo(() => {
     const normalizedTitle = (note.title || '').trim();
@@ -244,12 +248,37 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const debouncedOnUpdateNote = useRef(
     debounce((noteToSave: Note, version: number) => {
       void persistNote(noteToSave, version);
-    }, 1000)
+    }, 500)
   ).current;
 
   useEffect(() => {
     mountedRef.current = true;
+    const flushIfDirty = () => {
+      if (dirtyVersionRef.current > savedVersionRef.current) {
+        debouncedOnUpdateNote.flush();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushIfDirty();
+      }
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirtyVersionRef.current > savedVersionRef.current) {
+        debouncedOnUpdateNote.flush();
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flushIfDirty);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flushIfDirty);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       mountedRef.current = false;
       debouncedOnUpdateNote.flush();
     };
@@ -396,6 +425,28 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
       pushDrawingUndoSnapshot();
     }
     updateNote(prev => ({ ...prev, content: (prev.content as CanvasBlock[]).filter(b => b.id !== blockId) }));
+  }, [pushDrawingUndoSnapshot, updateNote]);
+
+  // Functional path deletion prevents rapid eraser swipes from restoring previously erased strokes
+  const handleDeleteDrawingPaths = useCallback((pathIds: string[]) => {
+    if (pathIds.length === 0) return;
+    const idSet = new Set(pathIds);
+    const currentBlocks = draftRef.current.content as CanvasBlock[];
+    const willDelete = currentBlocks.some(
+      b => b.type === 'canvas-drawing' && (b as CanvasDrawingBlock).paths.some(p => idSet.has(p.id))
+    );
+    if (!willDelete) return;
+
+    pushDrawingUndoSnapshot();
+    updateNote(prev => ({
+      ...prev,
+      content: (prev.content as CanvasBlock[]).map(b => {
+        if (b.type !== 'canvas-drawing') return b;
+        const db = b as CanvasDrawingBlock;
+        const nextPaths = db.paths.filter(p => !idSet.has(p.id));
+        return nextPaths.length === db.paths.length ? b : { ...db, paths: nextPaths };
+      }),
+    }));
   }, [pushDrawingUndoSnapshot, updateNote]);
 
   const handlePaperStyleChange = (style: PaperStyle) => {
@@ -556,7 +607,14 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   };
 
   useEffect(() => {
-    const handleResize = () => setIsMobileView(window.innerWidth < 768);
+    const handleResize = () => {
+      setIsMobileView(window.innerWidth < 768);
+      setIsTouchViewport(
+        window.innerWidth < 768 ||
+        window.matchMedia('(pointer: coarse)').matches ||
+        window.innerHeight < 520
+      );
+    };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
@@ -585,9 +643,14 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
       edgeSwipeRef.current = null;
       return;
     }
+    const scroller = e.currentTarget.querySelector<HTMLElement>('[data-editor-scroller]');
+    if (scroller && scroller.scrollLeft > 2) {
+      edgeSwipeRef.current = null;
+      return;
+    }
     const touch = e.touches[0];
-    if (touch.clientX <= 28) {
-      edgeSwipeRef.current = { x: touch.clientX, y: touch.clientY };
+    if (touch.clientX <= 36) {
+      edgeSwipeRef.current = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
     } else {
       edgeSwipeRef.current = null;
     }
@@ -596,16 +659,18 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const handleEdgeTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     const start = edgeSwipeRef.current;
     edgeSwipeRef.current = null;
-    if (!start || e.changedTouches.length !== 1) return;
-    const touch = e.changedTouches[0];
+    if (!start) return;
+    const touch = Array.from(e.changedTouches).find(t => t.identifier === start.id);
+    if (!touch) return;
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
-    if (dx > 72 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    if (dx > 72 && Math.abs(dx) > Math.abs(dy) * 1.4) {
       void handleBack();
     }
   };
 
-  const editorContainerStyle: React.CSSProperties | undefined = isMobileView
+  const useFixedVisualViewport = isMobileView || (isTouchViewport && isKeyboardOpen);
+  const editorContainerStyle: React.CSSProperties | undefined = useFixedVisualViewport
     ? {
         height: viewportHeight ? `${viewportHeight}px` : '100dvh',
         transform: offsetTop > 0 ? `translateY(${offsetTop}px)` : undefined,
@@ -637,13 +702,13 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   return (
     <div
       style={editorContainerStyle}
-      onTouchStart={handleEdgeTouchStart}
-      onTouchEnd={handleEdgeTouchEnd}
-      onTouchCancel={() => { edgeSwipeRef.current = null; }}
+      onTouchStartCapture={handleEdgeTouchStart}
+      onTouchEndCapture={handleEdgeTouchEnd}
+      onTouchCancelCapture={() => { edgeSwipeRef.current = null; }}
       className={
-        isMobileView
+        useFixedVisualViewport
           ? 'fixed inset-x-0 top-0 flex flex-col w-full bg-paper dark:bg-paper-dark animate-fade-in overflow-hidden'
-          : 'flex flex-col h-[100dvh] w-full bg-paper dark:bg-paper-dark animate-fade-in overflow-hidden'
+          : 'relative flex flex-col h-[100dvh] w-full bg-paper dark:bg-paper-dark animate-fade-in overflow-hidden'
       }
     >
       <EditorToolbar
@@ -653,25 +718,44 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         onRetrySave={handleRetrySave}
         onBack={handleBack}
         onTitleChange={handleTitleChange}
-        onTogglePaperPopover={paperPopover.toggle}
+        onTogglePaperPopover={() => {
+          if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
+          paperPopover.toggle();
+        }}
         paperToolsRef={paperPopover.toggleRef as React.RefObject<HTMLButtonElement | null>}
         isPaperPopoverOpen={paperPopover.isOpen}
         showInlineToolStrip={!isMobileView}
         paperPopoverContent={
-          <PaperOptionsPopover
-            popoverRef={paperPopover.popoverRef}
-            isMobileView={isMobileView}
-            paperColor={currentNote.paper_color}
-            paperStyle={currentNote.paper_style}
-            fontSize={currentNote.font_size}
-            onPaperColorChange={handlePaperColorChange}
-            onPaperStyleChange={handlePaperStyleChange}
-            onFontSizeChange={handleFontSizeChange}
-            onClose={paperPopover.close}
-          />
+          !isMobileView ? (
+            <PaperOptionsPopover
+              popoverRef={paperPopover.popoverRef}
+              isMobileView={false}
+              paperColor={currentNote.paper_color}
+              paperStyle={currentNote.paper_style}
+              fontSize={currentNote.font_size}
+              onPaperColorChange={handlePaperColorChange}
+              onPaperStyleChange={handlePaperStyleChange}
+              onFontSizeChange={handleFontSizeChange}
+              onClose={paperPopover.close}
+            />
+          ) : null
         }
         {...sharedToolStripProps}
       />
+
+      {isMobileView && paperPopover.isOpen && (
+        <PaperOptionsPopover
+          popoverRef={paperPopover.popoverRef}
+          isMobileView={true}
+          paperColor={currentNote.paper_color}
+          paperStyle={currentNote.paper_style}
+          fontSize={currentNote.font_size}
+          onPaperColorChange={handlePaperColorChange}
+          onPaperStyleChange={handlePaperStyleChange}
+          onFontSizeChange={handleFontSizeChange}
+          onClose={paperPopover.close}
+        />
+      )}
 
       {drawingPopover.isOpen && (
         <DrawingPopover
@@ -751,6 +835,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         onBlockUpdate={handleBlockUpdate}
         onBlockAdd={handleBlockAdd}
         onBlockDelete={handleBlockDelete}
+        onDeleteDrawingPaths={handleDeleteDrawingPaths}
         activeTool={activeTool}
         paperStyle={currentNote.paper_style}
         paperColor={currentNote.paper_color}

@@ -20,7 +20,7 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
     <>
       {isMobileView && (
         <div
-          className="fixed inset-0 bg-black/30 backdrop-blur-[2px] z-40 animate-fade-in"
+          className="absolute inset-0 bg-black/30 backdrop-blur-[2px] z-40 animate-fade-in"
           onClick={onClose}
           aria-hidden="true"
         />
@@ -29,17 +29,17 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
         style={isMobileView ? {} : popoverStyle}
         className={
           isMobileView
-            ? 'fixed bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md'
+            ? 'absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md'
             : 'fixed z-50'
         }
       >
         <div
           ref={popoverRef}
           style={isMobileView ? { paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' } : undefined}
-          className={`mx-auto max-h-[calc(100dvh-2rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
+          className={`mx-auto overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
             isMobileView
-              ? 'w-full rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
-              : 'w-64 rounded-2xl p-3.5 animate-slide-in-down'
+              ? 'w-full max-h-[calc(100%-1.5rem)] rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
+              : 'w-64 max-h-[calc(100dvh-2rem)] rounded-2xl p-3.5 animate-slide-in-down'
           }`}
         >
           {isMobileView && (

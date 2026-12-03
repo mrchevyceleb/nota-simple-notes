@@ -43,7 +43,7 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
     <>
       {isMobileView && (
         <div
-          className="fixed inset-0 bg-black/30 backdrop-blur-[2px] z-40 animate-fade-in"
+          className="absolute inset-0 bg-black/30 backdrop-blur-[2px] z-40 animate-fade-in"
           onClick={onClose}
           aria-hidden="true"
         />
@@ -52,17 +52,17 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
         style={isMobileView ? {} : popoverStyle}
         className={
           isMobileView
-            ? 'fixed bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md'
+            ? 'absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md'
             : 'fixed z-50 w-72'
         }
       >
         <div
           ref={popoverRef}
           style={isMobileView ? { paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' } : undefined}
-          className={`w-full max-h-[calc(100dvh-2rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
+          className={`w-full overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
             isMobileView
-              ? 'rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
-              : 'rounded-2xl p-3.5 animate-slide-in-down'
+              ? 'max-h-[calc(100%-1.5rem)] rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
+              : 'max-h-[calc(100dvh-2rem)] rounded-2xl p-3.5 animate-slide-in-down'
           }`}
         >
           {isMobileView && (

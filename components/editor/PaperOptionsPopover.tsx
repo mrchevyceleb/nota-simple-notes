@@ -1,5 +1,4 @@
 import React from 'react';
-import { createPortal } from 'react-dom';
 import { PaperStyle, FontSize } from '../../types';
 import { getPaperPatternStyles } from '../../constants';
 
@@ -129,25 +128,24 @@ const PaperOptionsPopover: React.FC<PaperOptionsPopoverProps> = ({
     </>
   );
 
-  if (isMobileView && typeof document !== 'undefined') {
-    return createPortal(
+  if (isMobileView) {
+    return (
       <>
         <div
-          className="fixed inset-0 bg-black/30 backdrop-blur-[2px] z-40 animate-fade-in"
+          className="absolute inset-0 bg-black/30 backdrop-blur-[2px] z-40 animate-fade-in"
           onClick={onClose}
           aria-hidden="true"
         />
-        <div className="fixed bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md">
+        <div className="absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md">
           <div
             ref={popoverRef}
             style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}
-            className="w-full max-h-[calc(100dvh-2rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-t-3xl shadow-xl border border-chrome/60 dark:border-border-dark/70 px-4 pt-2.5 animate-slide-in-up"
+            className="w-full max-h-[calc(100%-1.5rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-t-3xl shadow-xl border border-chrome/60 dark:border-border-dark/70 px-4 pt-2.5 animate-slide-in-up"
           >
             {innerContent}
           </div>
         </div>
-      </>,
-      document.body
+      </>
     );
   }
 

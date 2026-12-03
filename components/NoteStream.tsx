@@ -246,7 +246,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
         const backward = e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey);
         if (!forward && !backward) return;
         e.preventDefault();
-        const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+        const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled])'));
         const index = items.indexOf(document.activeElement as HTMLElement);
         const next = index < 0 ? 0 : (index + (forward ? 1 : -1) + items.length) % items.length;
         items[next]?.focus();
@@ -306,7 +306,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
                 </button>
             </div>
 
-            {/* Mobile touch-accessible options trigger */}
+            {/* Mobile touch-accessible options trigger (44x44px hit target) */}
             <button
                 type="button"
                 onClick={(e) => {
@@ -314,8 +314,8 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
                     const rect = e.currentTarget.getBoundingClientRect();
                     setMenu({ x: rect.left, y: rect.bottom + 4, mobile: window.innerWidth < 768 });
                 }}
-                className={`md:hidden note-action-btn absolute z-[1] min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-charcoal/45 dark:text-text-dark/45 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all ${
-                    viewMode === 'grid' ? 'top-1.5 right-1' : 'top-1/2 -translate-y-1/2 right-1.5'
+                className={`md:hidden note-action-btn absolute z-[1] min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-charcoal/45 dark:text-text-dark/45 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all ${
+                    viewMode === 'grid' ? 'top-0.5 right-0.5' : 'top-1/2 -translate-y-1/2 right-1'
                 }`}
                 aria-label={`Note options for ${note.title || 'Untitled Note'}`}
             >
