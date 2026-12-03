@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../supabaseClient';
 import {
   ApiKeyRecord,
@@ -23,6 +23,20 @@ interface EnrollmentData {
   secret: string;
   uri: string;
 }
+
+interface VerifiedFactorSummary {
+  id: string;
+  label: string;
+}
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
 
 function formatSecretGroups(secret: string): string {
   return secret.replace(/\s+/g, '').replace(/(.{4})/g, '$1 ').trim();
@@ -56,12 +70,15 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
   onMfaChanged,
   onToast,
 }) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   const [activeTab, setActiveTab] = useState<'2fa' | 'keys'>('2fa');
 
   // 2FA state
   const [mfaLoading, setMfaLoading] = useState(true);
   const [mfaError, setMfaError] = useState<string | null>(null);
-  const [verifiedFactorId, setVerifiedFactorId] = useState<string | null>(null);
+  const [verifiedFactors, setVerifiedFactors] = useState<VerifiedFactorSummary[]>([]);
   const [recoveryRemaining, setRecoveryRemaining] = useState<number>(0);
   const [recoveryTotal, setRecoveryTotal] = useState<number>(0);
 
@@ -71,13 +88,15 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
   const [mfaBusy, setMfaBusy] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
 
-  // Recovery codes display state (shown once after enroll or regenerate)
+  // One-time recovery codes reveal / retry gate (cannot be accidentally dismissed!)
   const [freshRecoveryCodes, setFreshRecoveryCodes] = useState<string[] | null>(null);
+  const [pendingRecoveryRetry, setPendingRecoveryRetry] = useState(false);
   const [copiedCodes, setCopiedCodes] = useState(false);
+  const [downloadedCodes, setDownloadedCodes] = useState(false);
   const [confirmRegen, setConfirmRegen] = useState(false);
 
   // Disable 2FA confirmation state
-  const [showDisableForm, setShowDisableForm] = useState(false);
+  const [disableFactorId, setDisableFactorId] = useState<string | null>(null);
   const [disableCode, setDisableCode] = useState('');
 
   // API keys state
@@ -91,6 +110,10 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
+  const hasVerifiedMfa = verifiedFactors.length > 0;
+  // Block closing modal while one-time recovery codes are waiting to be generated or acknowledged
+  const dismissLocked = Boolean(freshRecoveryCodes || pendingRecoveryRetry || (mfaBusy && enrollment));
+
   const loadMfaState = useCallback(async () => {
     setMfaLoading(true);
     setMfaError(null);
@@ -98,11 +121,17 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
       const { data, error } = await supabase.auth.mfa.listFactors();
       if (error) throw new Error(error.message);
 
-      const verified = data?.totp?.find(f => f.status === 'verified') || null;
-      setVerifiedFactorId(verified ? verified.id : null);
-      onMfaChanged(Boolean(verified));
+      const verified = (data?.totp || [])
+        .filter(f => f.status === 'verified')
+        .map((f, idx) => ({
+          id: f.id,
+          label: f.friendly_name?.trim() || `Authenticator ${idx + 1}`,
+        }));
 
-      if (verified) {
+      setVerifiedFactors(verified);
+      onMfaChanged(verified.length > 0);
+
+      if (verified.length > 0) {
         try {
           const status = await getRecoveryCodesStatus();
           setRecoveryRemaining(status.remaining_count);
@@ -136,28 +165,72 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setEnrollment(null);
     setVerifyCode('');
     setFreshRecoveryCodes(null);
+    setPendingRecoveryRetry(false);
+    setCopiedCodes(false);
+    setDownloadedCodes(false);
     setConfirmRegen(false);
-    setShowDisableForm(false);
+    setDisableFactorId(null);
     setDisableCode('');
     setCreatedSecret(null);
     setConfirmRevokeId(null);
     void loadMfaState();
     void loadApiKeys();
+
+    requestAnimationFrame(() => {
+      const firstFocusable = dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      (firstFocusable || dialogRef.current)?.focus();
+    });
+
+    return () => {
+      previousFocusRef.current?.focus();
+    };
   }, [isOpen, loadMfaState, loadApiKeys]);
 
+  // Keyboard focus trap + guarded Escape handling
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !freshRecoveryCodes) {
-        onClose();
+      if (e.key === 'Escape') {
+        if (!dismissLocked) {
+          e.preventDefault();
+          onClose();
+        }
+        return;
+      }
+      if (e.key !== 'Tab' || !dialogRef.current) return;
+
+      const focusables = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+      ).filter(el => el.offsetParent !== null);
+
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialogRef.current.focus();
+        return;
+      }
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+
+      if (e.shiftKey) {
+        if (!active || active === first || !dialogRef.current.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialogRef.current.contains(active)) {
+        e.preventDefault();
+        first.focus();
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose, freshRecoveryCodes]);
+  }, [isOpen, onClose, dismissLocked]);
 
   const handleStartEnrollment = async () => {
     setMfaBusy(true);
@@ -165,7 +238,6 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     setCopiedSecret(false);
 
     try {
-      // Remove any leftover unverified factors from abandoned setup attempts.
       const { data: existing } = await supabase.auth.mfa.listFactors();
       const allFactors = existing?.all || [];
       for (const f of allFactors) {
@@ -199,6 +271,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
   };
 
   const handleCancelEnrollment = async () => {
+    if (mfaBusy) return;
     const pendingId = enrollment?.factorId;
     setEnrollment(null);
     setVerifyCode('');
@@ -206,6 +279,16 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     if (pendingId) {
       await supabase.auth.mfa.unenroll({ factorId: pendingId }).catch(() => {});
     }
+  };
+
+  const mintRecoveryBatch = async () => {
+    const codes = await generateRecoveryCodes();
+    setFreshRecoveryCodes(codes.recovery_codes);
+    setPendingRecoveryRetry(false);
+    setRecoveryRemaining(codes.remaining_count);
+    setRecoveryTotal(codes.total_count);
+    setCopiedCodes(false);
+    setDownloadedCodes(false);
   };
 
   const handleVerifyEnrollment = async (e: React.FormEvent) => {
@@ -223,22 +306,20 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
         throw new Error('That 6-digit code did not match. Wait for the next code and try again.');
       }
 
-      await supabase.auth.refreshSession();
-      setVerifiedFactorId(enrollment.factorId);
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      if (refreshed.session?.access_token) {
+        supabase.realtime.setAuth(refreshed.session.access_token);
+      }
+
       setEnrollment(null);
       setVerifyCode('');
-      onMfaChanged(true);
+      await loadMfaState();
 
-      // Immediately mint 8 single-use recovery codes so Matt can never lock himself out.
+      // Immediately mint 8 single-use recovery codes; keep modal locked until saved or retried!
       try {
-        const codes = await generateRecoveryCodes();
-        setFreshRecoveryCodes(codes.recovery_codes);
-        setRecoveryRemaining(codes.remaining_count);
-        setRecoveryTotal(codes.total_count);
-        setCopiedCodes(false);
-        onToast?.('Two-factor authentication is now enabled! Save your recovery codes.', 'success');
+        await mintRecoveryBatch();
       } catch (rcErr) {
-        onToast?.('2FA enabled, but recovery codes could not be generated yet — tap Generate New Recovery Codes.', 'info');
+        setPendingRecoveryRetry(true);
         setMfaError(rcErr instanceof Error ? rcErr.message : 'Could not generate recovery codes.');
       }
     } catch (err) {
@@ -249,17 +330,24 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     }
   };
 
+  const handleRetryRecoveryGeneration = async () => {
+    setMfaBusy(true);
+    setMfaError(null);
+    try {
+      await mintRecoveryBatch();
+    } catch (err) {
+      setMfaError(err instanceof Error ? err.message : 'Could not generate recovery codes.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
   const handleRegenerateRecoveryCodes = async () => {
     setMfaBusy(true);
     setMfaError(null);
     try {
-      const codes = await generateRecoveryCodes();
-      setFreshRecoveryCodes(codes.recovery_codes);
-      setRecoveryRemaining(codes.remaining_count);
-      setRecoveryTotal(codes.total_count);
+      await mintRecoveryBatch();
       setConfirmRegen(false);
-      setCopiedCodes(false);
-      onToast?.('Generated 8 fresh recovery codes. Previous codes are now invalid.', 'success');
     } catch (err) {
       setMfaError(err instanceof Error ? err.message : 'Could not generate recovery codes.');
     } finally {
@@ -269,14 +357,13 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
 
   const handleDisable2fa = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!verifiedFactorId || disableCode.length !== 6 || mfaBusy) return;
+    if (!disableFactorId || disableCode.length !== 6 || mfaBusy) return;
 
     setMfaBusy(true);
     setMfaError(null);
     try {
-      // Confirm live authenticator code before allowing unenroll.
       const { error: verifyError } = await supabase.auth.mfa.challengeAndVerify({
-        factorId: verifiedFactorId,
+        factorId: disableFactorId,
         code: disableCode,
       });
       if (verifyError) {
@@ -284,22 +371,23 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
       }
 
       const { error: unenrollError } = await supabase.auth.mfa.unenroll({
-        factorId: verifiedFactorId,
+        factorId: disableFactorId,
       });
       if (unenrollError) {
         throw new Error(unenrollError.message);
       }
 
-      await supabase.auth.refreshSession();
-      setVerifiedFactorId(null);
-      setRecoveryRemaining(0);
-      setRecoveryTotal(0);
-      setShowDisableForm(false);
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      if (refreshed.session?.access_token) {
+        supabase.realtime.setAuth(refreshed.session.access_token);
+      }
+
+      setDisableFactorId(null);
       setDisableCode('');
-      onMfaChanged(false);
-      onToast?.('Two-factor authentication has been turned off.', 'info');
+      // Always reload live factor list so multi-factor accounts show true remaining 2FA state.
+      await loadMfaState();
     } catch (err) {
-      setMfaError(err instanceof Error ? err.message : 'Could not disable 2FA.');
+      setMfaError(err instanceof Error ? err.message : 'Could not remove authenticator.');
       setDisableCode('');
     } finally {
       setMfaBusy(false);
@@ -338,7 +426,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    onToast?.('Downloaded nota-recovery-codes.txt', 'success');
+    setDownloadedCodes(true);
   };
 
   const handleCreateApiKey = async (e: React.FormEvent) => {
@@ -354,7 +442,6 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
       setCreatedSecret({ name: created.key.name, secret: created.secret });
       setApiKeys(prev => [created.key, ...prev]);
       setNewKeyName('');
-      onToast?.('Created new Agent API key. Copy it now — it is shown only once.', 'success');
     } catch (err) {
       setKeysError(err instanceof Error ? err.message : 'Could not create API key.');
     } finally {
@@ -369,7 +456,6 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
       const res = await revokeApiKey(keyId);
       setApiKeys(prev => prev.map(k => (k.id === keyId ? res.key : k)));
       setConfirmRevokeId(null);
-      onToast?.('API key revoked immediately.', 'success');
     } catch (err) {
       setKeysError(err instanceof Error ? err.message : 'Could not revoke API key.');
     } finally {
@@ -383,14 +469,17 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     <div
       className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/45 backdrop-blur-sm animate-fade-in"
       onClick={() => {
-        if (!freshRecoveryCodes) onClose();
+        if (!dismissLocked) onClose();
       }}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Security Settings"
+      role="presentation"
     >
       <div
-        className="w-full md:max-w-lg max-h-[92dvh] md:max-h-[85vh] bg-white dark:bg-charcoal-dark rounded-t-3xl md:rounded-2xl shadow-2xl border border-chrome/60 dark:border-border-dark/60 flex flex-col overflow-hidden animate-slide-in-up md:animate-pop-in"
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="security-modal-title"
+        className="w-full md:max-w-lg max-h-[92dvh] md:max-h-[85vh] bg-white dark:bg-charcoal-dark rounded-t-3xl md:rounded-2xl shadow-2xl border border-chrome/60 dark:border-border-dark/60 flex flex-col overflow-hidden animate-slide-in-up md:animate-pop-in focus:outline-none"
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -403,16 +492,16 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
         <div className="px-5 py-3.5 border-b border-chrome/60 dark:border-border-dark/60 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 ${
-              verifiedFactorId
-                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                : 'bg-accent/12 text-accent'
+              hasVerifiedMfa
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                : 'bg-[#1D63B8]/12 text-[#1D63B8] dark:text-[#60A5FA]'
             }`}>
               <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
               </svg>
             </span>
             <div className="min-w-0">
-              <h2 className="text-base font-bold font-sans text-charcoal dark:text-text-dark leading-tight">
+              <h2 id="security-modal-title" className="text-base font-bold font-sans text-charcoal dark:text-text-dark leading-tight">
                 Security &amp; 2FA
               </h2>
               {userEmail && (
@@ -420,52 +509,56 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
               )}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-charcoal/50 dark:text-text-dark/50 hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-            aria-label="Close security settings"
-          >
-            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
+          {!dismissLocked && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-charcoal/55 dark:text-text-dark/55 hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              aria-label="Close security settings"
+            >
+              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          )}
         </div>
 
         {/* Section Tabs */}
-        <div className="px-5 pt-3 pb-1 shrink-0">
-          <div className="grid grid-cols-2 p-1 rounded-xl bg-chrome/45 dark:bg-paper-dark/80 border border-chrome/40 dark:border-border-dark/50">
-            <button
-              type="button"
-              onClick={() => setActiveTab('2fa')}
-              className={`min-h-[42px] text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-2 ${
-                activeTab === '2fa'
-                  ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
-                  : 'text-charcoal/60 dark:text-text-dark/60'
-              }`}
-            >
-              <span>Two-Factor Auth</span>
-              {verifiedFactorId && (
-                <span className="h-2 w-2 rounded-full bg-emerald-500" aria-label="Active" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('keys')}
-              className={`min-h-[42px] text-sm font-semibold rounded-lg transition-all ${
-                activeTab === 'keys'
-                  ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
-                  : 'text-charcoal/60 dark:text-text-dark/60'
-              }`}
-            >
-              Agent API Keys
-            </button>
+        {!dismissLocked && (
+          <div className="px-5 pt-3 pb-1 shrink-0">
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-chrome/45 dark:bg-paper-dark/80 border border-chrome/40 dark:border-border-dark/50">
+              <button
+                type="button"
+                onClick={() => setActiveTab('2fa')}
+                className={`min-h-[44px] text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-2 ${
+                  activeTab === '2fa'
+                    ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
+                    : 'text-charcoal/65 dark:text-text-dark/65'
+                }`}
+              >
+                <span>Two-Factor Auth</span>
+                {hasVerifiedMfa && (
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" aria-label="Active" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('keys')}
+                className={`min-h-[44px] text-sm font-semibold rounded-lg transition-all ${
+                  activeTab === 'keys'
+                    ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
+                    : 'text-charcoal/65 dark:text-text-dark/65'
+                }`}
+              >
+                Agent API Keys
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-4">
-          {activeTab === '2fa' ? (
+          {activeTab === '2fa' || dismissLocked ? (
             <>
               {mfaError && (
                 <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-coral/10 border border-coral/25 text-xs font-medium text-coral">
@@ -477,15 +570,35 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                 <div className="py-10 text-center text-sm text-charcoal/55 dark:text-text-dark/55">
                   Loading two-factor status…
                 </div>
+              ) : pendingRecoveryRetry ? (
+                /* Explicit recovery-code generation retry so enrollment never strands user without codes */
+                <div className="space-y-4">
+                  <div className="p-4 rounded-2xl bg-amber-500/12 border border-amber-500/35 space-y-2">
+                    <h3 className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                      Finish setup: generate your recovery codes
+                    </h3>
+                    <p className="text-xs text-amber-900/80 dark:text-amber-200/80 leading-relaxed">
+                      Your authenticator app is active, but we couldn&apos;t finish creating your backup recovery codes. Retry below so you always have a way back in if you lose your phone.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={mfaBusy}
+                    onClick={handleRetryRecoveryGeneration}
+                    className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-[#1D63B8] hover:bg-[#1854A0] text-white font-semibold text-sm shadow-sm active:scale-[0.98] disabled:opacity-50 transition-all"
+                  >
+                    {mfaBusy ? 'Generating recovery codes…' : 'Retry Generating Recovery Codes'}
+                  </button>
+                </div>
               ) : freshRecoveryCodes ? (
-                /* One-time Recovery Codes Reveal */
+                /* One-time Recovery Codes Reveal (protected across every dismissal path) */
                 <div className="space-y-4">
                   <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-1.5">
-                    <h3 className="text-sm font-bold text-amber-800 dark:text-amber-300">
+                    <h3 className="text-sm font-bold text-amber-900 dark:text-amber-300">
                       Save your recovery codes now
                     </h3>
                     <p className="text-xs text-amber-900/80 dark:text-amber-200/80 leading-relaxed">
-                      These 8 single-use codes are shown only once. If you lose your phone or authenticator app, use any code below to unlock your account.
+                      Two-factor authentication is on! These 8 single-use codes are shown only once. Save them somewhere safe in case you ever lose your authenticator app.
                     </p>
                   </div>
 
@@ -503,10 +616,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      onClick={() => handleCopyText(freshRecoveryCodes.join('\n'), () => {
-                        setCopiedCodes(true);
-                        onToast?.('Copied all 8 recovery codes', 'success');
-                      })}
+                      onClick={() => handleCopyText(freshRecoveryCodes.join('\n'), () => setCopiedCodes(true))}
                       className="min-h-[46px] px-3 py-2.5 rounded-xl border border-chrome dark:border-border-dark bg-paper dark:bg-paper-dark text-sm font-semibold text-charcoal dark:text-text-dark hover:bg-chrome/30 dark:hover:bg-white/5 active:scale-[0.98] transition-all"
                     >
                       {copiedCodes ? 'Copied!' : 'Copy All'}
@@ -516,14 +626,14 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                       onClick={handleDownloadRecoveryCodes}
                       className="min-h-[46px] px-3 py-2.5 rounded-xl border border-chrome dark:border-border-dark bg-paper dark:bg-paper-dark text-sm font-semibold text-charcoal dark:text-text-dark hover:bg-chrome/30 dark:hover:bg-white/5 active:scale-[0.98] transition-all"
                     >
-                      Download .txt
+                      {downloadedCodes ? 'Downloaded!' : 'Download .txt'}
                     </button>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => setFreshRecoveryCodes(null)}
-                    className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm active:scale-[0.98] transition-all"
+                    className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white font-semibold text-sm shadow-sm active:scale-[0.98] transition-all"
                   >
                     I&apos;ve Saved My Recovery Codes
                   </button>
@@ -533,11 +643,12 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                 <div className="space-y-4">
                   <div className="p-4 rounded-2xl bg-paper dark:bg-paper-dark border border-chrome/60 dark:border-border-dark/60 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-accent">Step 1 of 2</span>
+                      <span className="text-xs font-bold uppercase tracking-wider text-[#1D63B8] dark:text-[#60A5FA]">Step 1 of 2</span>
                       <button
                         type="button"
+                        disabled={mfaBusy}
                         onClick={handleCancelEnrollment}
-                        className="text-xs font-medium text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark"
+                        className="min-h-[44px] px-3 -mr-2 rounded-xl text-xs font-semibold text-charcoal/65 dark:text-text-dark/65 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                       >
                         Cancel
                       </button>
@@ -549,10 +660,9 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                       On your phone, tap the button below to add straight to Apple Passwords, 1Password, Google Authenticator, or Authy — or scan the QR code from another device.
                     </p>
 
-                    {/* 1-tap phone add button */}
                     <a
                       href={enrollment.uri}
-                      className="flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-accent text-white font-semibold text-sm shadow-sm hover:bg-accent/90 active:scale-[0.98] transition-all"
+                      className="flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#1D63B8] hover:bg-[#1854A0] text-white font-semibold text-sm shadow-sm active:scale-[0.98] transition-all"
                     >
                       <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 1.5H8.25A2.25 2.25 0 006 3.75v16.5a2.25 2.25 0 002.25 2.25h7.5A2.25 2.25 0 0018 20.25V3.75a2.25 2.25 0 00-2.25-2.25H13.5m-3 0V3h3V1.5m-3 0h3" />
@@ -560,9 +670,8 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                       <span>Open in Authenticator App</span>
                     </a>
 
-                    {/* Manual setup key with 1-tap copy */}
                     <div className="space-y-1.5">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-charcoal/50 dark:text-text-dark/50">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55">
                         Or copy setup key
                       </p>
                       <div className="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-charcoal-dark border border-chrome/60 dark:border-border-dark/60">
@@ -571,18 +680,14 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                         </code>
                         <button
                           type="button"
-                          onClick={() => handleCopyText(enrollment.secret, () => {
-                            setCopiedSecret(true);
-                            onToast?.('Copied authenticator setup key', 'success');
-                          })}
-                          className="shrink-0 min-h-[38px] px-3 rounded-lg bg-accent/12 text-accent text-xs font-semibold hover:bg-accent/20 transition-colors"
+                          onClick={() => handleCopyText(enrollment.secret, () => setCopiedSecret(true))}
+                          className="shrink-0 min-h-[44px] px-3.5 rounded-lg bg-[#1D63B8]/12 text-[#1D63B8] dark:text-[#60A5FA] text-xs font-semibold hover:bg-[#1D63B8]/20 transition-colors"
                         >
                           {copiedSecret ? 'Copied!' : 'Copy'}
                         </button>
                       </div>
                     </div>
 
-                    {/* QR code */}
                     <div className="flex flex-col items-center pt-1">
                       <div className="p-3 rounded-2xl bg-white border border-chrome/60 shadow-sm">
                         <img
@@ -594,12 +699,11 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Step 2: Verify 6-digit code */}
                   <form
                     onSubmit={handleVerifyEnrollment}
                     className="p-4 rounded-2xl bg-paper dark:bg-paper-dark border border-chrome/60 dark:border-border-dark/60 space-y-3"
                   >
-                    <span className="text-xs font-bold uppercase tracking-wider text-accent">Step 2 of 2</span>
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#1D63B8] dark:text-[#60A5FA]">Step 2 of 2</span>
                     <label
                       htmlFor="enroll-totp-code"
                       className="block text-sm font-bold text-charcoal dark:text-text-dark"
@@ -618,32 +722,32 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                       onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="000000"
                       disabled={mfaBusy}
-                      className="w-full min-h-[52px] px-4 py-2.5 text-center text-2xl font-mono font-bold tracking-[0.4em] text-charcoal dark:text-text-dark bg-white dark:bg-charcoal-dark border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent"
+                      className="w-full min-h-[52px] px-4 py-2.5 text-center text-2xl font-mono font-bold tracking-[0.4em] text-charcoal dark:text-text-dark bg-white dark:bg-charcoal-dark border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1D63B8]/45 focus:border-[#1D63B8]"
                       required
                     />
                     <button
                       type="submit"
                       disabled={mfaBusy || verifyCode.length !== 6}
-                      className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm active:scale-[0.98] disabled:opacity-45 transition-all"
+                      className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white font-semibold text-sm shadow-sm active:scale-[0.98] disabled:opacity-45 transition-all"
                     >
-                      {mfaBusy ? 'Verifying…' : 'Verify & Enable 2FA'}
+                      {mfaBusy ? 'Verifying & preparing backup codes…' : 'Verify & Enable 2FA'}
                     </button>
                   </form>
                 </div>
-              ) : verifiedFactorId ? (
+              ) : hasVerifiedMfa ? (
                 /* 2FA Enabled State */
                 <div className="space-y-4">
                   <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-3">
-                    <span className="h-9 w-9 rounded-xl bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0 mt-0.5">
+                    <span className="h-9 w-9 rounded-xl bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 flex items-center justify-center shrink-0 mt-0.5">
                       <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
                       </svg>
                     </span>
                     <div className="space-y-1">
-                      <h3 className="text-sm font-bold text-emerald-800 dark:text-emerald-300">
+                      <h3 className="text-sm font-bold text-emerald-900 dark:text-emerald-300">
                         Two-Factor Authentication is On
                       </h3>
-                      <p className="text-xs text-emerald-900/75 dark:text-emerald-200/75 leading-relaxed">
+                      <p className="text-xs text-emerald-900/80 dark:text-emerald-200/80 leading-relaxed">
                         Every sign-in requires your authenticator code. Password-only tokens are refused by both the database and API.
                       </p>
                     </div>
@@ -651,12 +755,12 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
 
                   {/* Recovery codes status & regenerate */}
                   <div className="p-4 rounded-2xl bg-paper dark:bg-paper-dark border border-chrome/60 dark:border-border-dark/60 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h4 className="text-sm font-bold text-charcoal dark:text-text-dark">Recovery Codes</h4>
                       <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${
                         recoveryRemaining <= 2
-                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                          : 'bg-charcoal/8 dark:bg-white/10 text-charcoal/70 dark:text-text-dark/70'
+                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                          : 'bg-charcoal/8 dark:bg-white/10 text-charcoal/75 dark:text-text-dark/75'
                       }`}>
                         {recoveryRemaining} of {recoveryTotal || 8} unused
                       </span>
@@ -666,15 +770,15 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                     </p>
                     {confirmRegen ? (
                       <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-2.5">
-                        <p className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                        <p className="text-xs font-medium text-amber-900 dark:text-amber-300">
                           Generating new codes immediately invalidates all previous recovery codes. Continue?
                         </p>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
                             disabled={mfaBusy}
                             onClick={handleRegenerateRecoveryCodes}
-                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                            className="flex-1 min-w-[10rem] min-h-[44px] px-3 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-xs font-semibold transition-colors disabled:opacity-50"
                           >
                             {mfaBusy ? 'Generating…' : 'Yes, Generate 8 New Codes'}
                           </button>
@@ -682,7 +786,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                             type="button"
                             disabled={mfaBusy}
                             onClick={() => setConfirmRegen(false)}
-                            className="min-h-[42px] px-3 rounded-xl border border-chrome dark:border-border-dark text-xs font-semibold text-charcoal/70 dark:text-text-dark/70"
+                            className="min-h-[44px] px-3.5 rounded-xl border border-chrome dark:border-border-dark text-xs font-semibold text-charcoal/75 dark:text-text-dark/75"
                           >
                             Cancel
                           </button>
@@ -699,70 +803,93 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                             setConfirmRegen(true);
                           }
                         }}
-                        className="w-full min-h-[44px] px-4 rounded-xl border border-chrome dark:border-border-dark bg-white dark:bg-charcoal-dark text-sm font-semibold text-charcoal dark:text-text-dark hover:bg-chrome/25 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+                        className="w-full min-h-[46px] px-4 rounded-xl border border-chrome dark:border-border-dark bg-white dark:bg-charcoal-dark text-sm font-semibold text-charcoal dark:text-text-dark hover:bg-chrome/25 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
                       >
                         {recoveryTotal === 0 ? 'Generate Recovery Codes' : 'Regenerate Recovery Codes'}
                       </button>
                     )}
                   </div>
 
-                  {/* Turn off 2FA (requires live TOTP code) */}
+                  {/* Verified Authenticator(s) & Turn Off 2FA */}
                   <div className="p-4 rounded-2xl bg-paper dark:bg-paper-dark border border-chrome/60 dark:border-border-dark/60 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <h4 className="text-sm font-bold text-charcoal dark:text-text-dark">Turn Off 2FA</h4>
-                        <p className="text-xs text-charcoal/60 dark:text-text-dark/60">
-                          Requires a current 6-digit code from your authenticator app.
-                        </p>
-                      </div>
-                      {!showDisableForm && (
-                        <button
-                          type="button"
-                          onClick={() => setShowDisableForm(true)}
-                          className="shrink-0 min-h-[40px] px-3 rounded-xl text-xs font-semibold text-coral hover:bg-coral/10 transition-colors"
-                        >
-                          Disable…
-                        </button>
-                      )}
+                    <div>
+                      <h4 className="text-sm font-bold text-charcoal dark:text-text-dark">
+                        {verifiedFactors.length > 1 ? 'Active Authenticators' : 'Turn Off 2FA'}
+                      </h4>
+                      <p className="text-xs text-charcoal/60 dark:text-text-dark/60">
+                        Removing an authenticator requires a current 6-digit code from that app.
+                      </p>
                     </div>
 
-                    {showDisableForm && (
-                      <form onSubmit={handleDisable2fa} className="space-y-2.5 pt-1">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          autoComplete="one-time-code"
-                          maxLength={6}
-                          value={disableCode}
-                          onChange={(e) => setDisableCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder="Enter 6-digit code"
-                          disabled={mfaBusy}
-                          className="w-full min-h-[46px] px-3.5 py-2 text-center text-lg font-mono font-bold tracking-[0.3em] text-charcoal dark:text-text-dark bg-white dark:bg-charcoal-dark border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-coral/40 focus:border-coral"
-                          required
-                        />
-                        <div className="flex gap-2">
-                          <button
-                            type="submit"
-                            disabled={mfaBusy || disableCode.length !== 6}
-                            className="flex-1 min-h-[44px] px-3 rounded-xl bg-coral text-white text-xs font-semibold hover:bg-coral/90 disabled:opacity-45 transition-all"
-                          >
-                            {mfaBusy ? 'Turning off…' : 'Confirm & Turn Off 2FA'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={mfaBusy}
-                            onClick={() => {
-                              setShowDisableForm(false);
-                              setDisableCode('');
-                            }}
-                            className="min-h-[44px] px-3 rounded-xl border border-chrome dark:border-border-dark text-xs font-semibold text-charcoal/70 dark:text-text-dark/70"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </form>
-                    )}
+                    <div className="space-y-2.5">
+                      {verifiedFactors.map(factor => {
+                        const isDisabling = disableFactorId === factor.id;
+                        return (
+                          <div key={factor.id} className="p-3 rounded-xl bg-white dark:bg-charcoal-dark border border-chrome/50 dark:border-border-dark/50 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-sm font-semibold text-charcoal dark:text-text-dark">
+                                {factor.label}
+                              </span>
+                              {!isDisabling && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDisableFactorId(factor.id);
+                                    setDisableCode('');
+                                    setMfaError(null);
+                                  }}
+                                  className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold text-[#C81E1E] dark:text-coral hover:bg-coral/10 transition-colors"
+                                >
+                                  {verifiedFactors.length > 1 ? 'Remove…' : 'Disable…'}
+                                </button>
+                              )}
+                            </div>
+
+                            {isDisabling && (
+                              <form onSubmit={handleDisable2fa} className="space-y-2.5 pt-1">
+                                <label htmlFor={`disable-code-${factor.id}`} className="sr-only">
+                                  Current 6-digit authenticator code
+                                </label>
+                                <input
+                                  id={`disable-code-${factor.id}`}
+                                  type="text"
+                                  inputMode="numeric"
+                                  pattern="[0-9]*"
+                                  autoComplete="one-time-code"
+                                  maxLength={6}
+                                  value={disableCode}
+                                  onChange={(e) => setDisableCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                  placeholder="Enter 6-digit code"
+                                  disabled={mfaBusy}
+                                  className="w-full min-h-[46px] px-3.5 py-2 text-center text-lg font-mono font-bold tracking-[0.3em] text-charcoal dark:text-text-dark bg-paper dark:bg-paper-dark border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-coral/40 focus:border-coral"
+                                  required
+                                />
+                                <div className="flex flex-wrap gap-2">
+                                  <button
+                                    type="submit"
+                                    disabled={mfaBusy || disableCode.length !== 6}
+                                    className="flex-1 min-w-[10rem] min-h-[44px] px-3 rounded-xl bg-[#C81E1E] hover:bg-[#9B1C1C] text-white text-xs font-semibold disabled:opacity-45 transition-all"
+                                  >
+                                    {mfaBusy ? 'Removing…' : verifiedFactors.length > 1 ? 'Confirm Removal' : 'Confirm & Turn Off 2FA'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={mfaBusy}
+                                    onClick={() => {
+                                      setDisableFactorId(null);
+                                      setDisableCode('');
+                                    }}
+                                    className="min-h-[44px] px-3.5 rounded-xl border border-chrome dark:border-border-dark text-xs font-semibold text-charcoal/75 dark:text-text-dark/75"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </form>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -779,7 +906,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                       type="button"
                       disabled={mfaBusy}
                       onClick={handleStartEnrollment}
-                      className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-accent hover:bg-accent/90 text-white font-semibold text-sm shadow-md active:scale-[0.98] disabled:opacity-50 transition-all"
+                      className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-[#1D63B8] hover:bg-[#1854A0] text-white font-semibold text-sm shadow-md active:scale-[0.98] disabled:opacity-50 transition-all"
                     >
                       {mfaBusy ? 'Preparing setup…' : 'Set Up Authenticator App'}
                     </button>
@@ -803,14 +930,14 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
               {/* One-time reveal of newly created API key */}
               {createdSecret && (
                 <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">
                       New Key: {createdSecret.name}
                     </h3>
                     <button
                       type="button"
                       onClick={() => setCreatedSecret(null)}
-                      className="text-xs font-medium text-amber-800/70 dark:text-amber-200/70 hover:underline"
+                      className="min-h-[44px] px-3 -mr-2 rounded-xl text-xs font-semibold text-amber-900/80 dark:text-amber-200/80 hover:bg-amber-500/15 transition-colors"
                     >
                       Dismiss
                     </button>
@@ -824,11 +951,8 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                     </code>
                     <button
                       type="button"
-                      onClick={() => handleCopyText(createdSecret.secret, () => {
-                        setCopiedApiKey(true);
-                        onToast?.('Copied API key to clipboard', 'success');
-                      })}
-                      className="shrink-0 min-h-[38px] px-3 rounded-lg bg-accent text-white text-xs font-semibold hover:bg-accent/90 transition-colors"
+                      onClick={() => handleCopyText(createdSecret.secret, () => setCopiedApiKey(true))}
+                      className="shrink-0 min-h-[44px] px-3.5 rounded-lg bg-[#1D63B8] hover:bg-[#1854A0] text-white text-xs font-semibold transition-colors"
                     >
                       {copiedApiKey ? 'Copied!' : 'Copy'}
                     </button>
@@ -837,23 +961,32 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
               )}
 
               {/* Create new key */}
-              <form onSubmit={handleCreateApiKey} className="flex gap-2">
-                <input
-                  type="text"
-                  value={newKeyName}
-                  onChange={(e) => setNewKeyName(e.target.value)}
-                  placeholder="New key label (e.g. TARDIS)"
-                  maxLength={80}
-                  disabled={creatingKey}
-                  className="flex-1 min-h-[46px] px-3.5 py-2 text-base sm:text-sm text-charcoal dark:text-text-dark bg-paper dark:bg-paper-dark border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent"
-                />
-                <button
-                  type="submit"
-                  disabled={creatingKey}
-                  className="shrink-0 min-h-[46px] px-4 rounded-xl bg-accent hover:bg-accent/90 text-white text-sm font-semibold active:scale-[0.98] disabled:opacity-50 transition-all"
+              <form onSubmit={handleCreateApiKey} className="space-y-1.5">
+                <label
+                  htmlFor="new-api-key-name"
+                  className="block text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 px-0.5"
                 >
-                  {creatingKey ? 'Creating…' : 'Create'}
-                </button>
+                  New API Key Label
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="new-api-key-name"
+                    type="text"
+                    value={newKeyName}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                    placeholder="e.g. TARDIS"
+                    maxLength={80}
+                    disabled={creatingKey}
+                    className="flex-1 min-h-[46px] px-3.5 py-2 text-base sm:text-sm text-charcoal dark:text-text-dark bg-paper dark:bg-paper-dark border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1D63B8]/45 focus:border-[#1D63B8]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={creatingKey}
+                    className="shrink-0 min-h-[46px] px-4 rounded-xl bg-[#1D63B8] hover:bg-[#1854A0] text-white text-sm font-semibold active:scale-[0.98] disabled:opacity-50 transition-all"
+                  >
+                    {creatingKey ? 'Creating…' : 'Create'}
+                  </button>
+                </div>
               </form>
 
               {/* Key list */}
@@ -887,8 +1020,8 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                               </span>
                               <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
                                 isRevoked
-                                  ? 'bg-charcoal/10 dark:bg-white/10 text-charcoal/60 dark:text-text-dark/60'
-                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  ? 'bg-charcoal/10 dark:bg-white/10 text-charcoal/65 dark:text-text-dark/65'
+                                  : 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
                               }`}>
                                 {isRevoked ? 'Revoked' : 'Active'}
                               </span>
@@ -904,7 +1037,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                             <button
                               type="button"
                               onClick={() => setConfirmRevokeId(k.id)}
-                              className="shrink-0 min-h-[38px] px-3 rounded-xl text-xs font-semibold text-coral hover:bg-coral/10 transition-colors"
+                              className="shrink-0 min-h-[44px] px-3.5 rounded-xl text-xs font-semibold text-[#C81E1E] dark:text-coral hover:bg-coral/10 transition-colors"
                             >
                               Revoke
                             </button>
@@ -912,26 +1045,28 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                         </div>
 
                         {!isRevoked && confirming && (
-                          <div className="flex items-center gap-2 pt-1 border-t border-chrome/50 dark:border-border-dark/50">
-                            <span className="flex-1 text-xs font-medium text-coral">
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-chrome/50 dark:border-border-dark/50">
+                            <span className="flex-1 min-w-[9rem] text-xs font-medium text-[#C81E1E] dark:text-coral">
                               Stop this key immediately?
                             </span>
-                            <button
-                              type="button"
-                              disabled={revokingId === k.id}
-                              onClick={() => handleRevokeApiKey(k.id)}
-                              className="min-h-[38px] px-3 rounded-lg bg-coral text-white text-xs font-semibold hover:bg-coral/90 disabled:opacity-50"
-                            >
-                              {revokingId === k.id ? 'Revoking…' : 'Confirm'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={revokingId === k.id}
-                              onClick={() => setConfirmRevokeId(null)}
-                              className="min-h-[38px] px-2.5 rounded-lg text-xs font-semibold text-charcoal/65 dark:text-text-dark/65 hover:bg-black/5 dark:hover:bg-white/5"
-                            >
-                              Cancel
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={revokingId === k.id}
+                                onClick={() => handleRevokeApiKey(k.id)}
+                                className="min-h-[44px] px-3.5 rounded-xl bg-[#C81E1E] hover:bg-[#9B1C1C] text-white text-xs font-semibold disabled:opacity-50"
+                              >
+                                {revokingId === k.id ? 'Revoking…' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={revokingId === k.id}
+                                onClick={() => setConfirmRevokeId(null)}
+                                className="min-h-[44px] px-3 rounded-xl text-xs font-semibold text-charcoal/70 dark:text-text-dark/70 hover:bg-black/5 dark:hover:bg-white/5"
+                              >
+                                Cancel
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>

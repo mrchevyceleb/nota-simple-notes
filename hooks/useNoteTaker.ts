@@ -217,13 +217,60 @@ export const useNoteTaker = (session: Session | null) => {
   }, [userId]);
   
 
+  const accessToken = session?.access_token ?? null;
+
+  useEffect(() => {
+    if (accessToken) {
+      supabase.realtime.setAuth(accessToken);
+    }
+  }, [accessToken]);
+
   useEffect(() => {
     if (!userId) return;
+    if (accessToken) {
+      supabase.realtime.setAuth(accessToken);
+    }
+
+    const applyNoteDeletion = (deletedId: string | undefined) => {
+      if (!deletedId) return;
+      const w = getNoteWrite(deletedId);
+      w.deleted = true;
+      w.queued = null;
+      w.bufferedRemote = null;
+      w.waiters.splice(0).forEach(fn => fn(false));
+      setFolders(currentFolders =>
+        currentFolders.map(folder => ({
+          ...folder,
+          notes: folder.notes.filter(n => n.id !== deletedId),
+        }))
+      );
+    };
+
+    const applyFolderDeletion = (deletedId: string | undefined) => {
+      if (!deletedId) return;
+      setFolders(currentFolders => {
+        const updatedFolders = currentFolders.filter(f => f.id !== deletedId);
+        localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
+        return updatedFolders;
+      });
+    };
 
     const handleDbChange = (payload: RealtimePostgresChangesPayload<Record<string, unknown>>) => {
       const { eventType, table } = payload;
       const newRecord = 'new' in payload ? payload.new as unknown as Record<string, unknown> : undefined;
       const oldRecord = 'old' in payload ? payload.old as unknown as Record<string, unknown> : undefined;
+
+      // RLS-enforced delete notifications delivered through public.delete_events
+      if (table === 'delete_events' && eventType === 'INSERT' && newRecord) {
+        const entityType = newRecord.entity_type;
+        const entityId = typeof newRecord.entity_id === 'string' ? newRecord.entity_id : undefined;
+        if (entityType === 'note') {
+          applyNoteDeletion(entityId);
+        } else if (entityType === 'folder') {
+          applyFolderDeletion(entityId);
+        }
+        return;
+      }
 
       if (table === 'folders' && eventType === 'UPDATE' && newRecord) {
         const writes = folderWrites.current.get((newRecord as unknown as Folder).id);
@@ -263,20 +310,7 @@ export const useNoteTaker = (session: Session | null) => {
           return;
         }
         if (eventType === 'DELETE' && oldRecord) {
-          const deletedId = (oldRecord as unknown as Note).id;
-          if (deletedId) {
-            const w = getNoteWrite(deletedId);
-            w.deleted = true;
-            w.queued = null;
-            w.bufferedRemote = null;
-            w.waiters.splice(0).forEach(fn => fn(false));
-          }
-          setFolders(currentFolders =>
-            currentFolders.map(folder => ({
-              ...folder,
-              notes: folder.notes.filter(n => n.id !== deletedId),
-            }))
-          );
+          applyNoteDeletion((oldRecord as unknown as Note).id);
           return;
         }
         return;
@@ -307,15 +341,19 @@ export const useNoteTaker = (session: Session | null) => {
       });
     };
 
-    const channel = supabase.channel('public-changes')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notes' }, handleDbChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'folders' }, handleDbChange)
+    const userFilter = `user_id=eq.${userId}`;
+    const channel = supabase.channel(`public-changes-${userId}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notes', filter: userFilter }, handleDbChange)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notes', filter: userFilter }, handleDbChange)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'folders', filter: userFilter }, handleDbChange)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'folders', filter: userFilter }, handleDbChange)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'delete_events', filter: userFilter }, handleDbChange)
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [userId, getNoteWrite, applyServerNote]); 
+  }, [userId, accessToken, getNoteWrite, applyServerNote]); 
 
 
   const addFolder = useCallback(async (name: string): Promise<string | null> => {

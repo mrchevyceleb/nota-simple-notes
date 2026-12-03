@@ -69,8 +69,27 @@ const getPlainText = (html: string | undefined): string => {
 
 interface MfaGateState {
   status: 'checking' | 'clear' | 'required' | 'error';
-  userId: string | null;
+  accessToken: string | null;
+  sessionId: string | null;
+  aal: string | null;
   mfaEnabled: boolean;
+}
+
+function readJwtClaims(token: string | null | undefined): { sessionId: string | null; aal: string | null } {
+  if (!token) return { sessionId: null, aal: null };
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return { sessionId: null, aal: null };
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const parsed = JSON.parse(atob(padded)) as { session_id?: unknown; aal?: unknown };
+    return {
+      sessionId: typeof parsed.session_id === 'string' ? parsed.session_id : null,
+      aal: typeof parsed.aal === 'string' ? parsed.aal : null,
+    };
+  } catch {
+    return { sessionId: null, aal: null };
+  }
 }
 
 const App: React.FC = () => {
@@ -80,15 +99,26 @@ const App: React.FC = () => {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [mfaGate, setMfaGate] = useState<MfaGateState>({
     status: 'checking',
-    userId: null,
+    accessToken: null,
+    sessionId: null,
+    aal: null,
     mfaEnabled: false,
   });
   const [recoveredFromMfa, setRecoveredFromMfa] = useState(false);
+  const mfaCheckSeqRef = useRef(0);
+  const sessionRef = useRef<Session | null>(null);
+
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
 
   const addToast = useCallback((message: string, type: Toast['type'] = 'error') => {
     const id = ++toastId;
-    setToasts(prev => [...prev, { id, message, type }]);
-    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 5000);
+    setToasts(prev => {
+      const deduped = prev.filter(t => t.message !== message);
+      return [...deduped.slice(-1), { id, message, type }];
+    });
+    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4500);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
@@ -96,28 +126,51 @@ const App: React.FC = () => {
   }, []);
 
   const checkMfaAssurance = useCallback(async (activeSession: Session | null) => {
+    const checkSeq = ++mfaCheckSeqRef.current;
+
     if (!activeSession) {
-      setMfaGate({ status: 'clear', userId: null, mfaEnabled: false });
+      setMfaGate({ status: 'clear', accessToken: null, sessionId: null, aal: null, mfaEnabled: false });
       setRecoveredFromMfa(false);
       return;
     }
 
-    const uid = activeSession.user.id;
+    const token = activeSession.access_token;
+    const claims = readJwtClaims(token);
+    supabase.realtime.setAuth(token);
+
     try {
-      const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-      if (error || !data) {
-        setMfaGate({ status: 'error', userId: uid, mfaEnabled: false });
+      // Check BOTH current JWT AAL AND live GoTrue factors (never trust stale cached factors).
+      const [aalResult, factorsResult] = await Promise.all([
+        supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+        supabase.auth.mfa.listFactors(),
+      ]);
+
+      // Discard stale responses if another session/check superseded this one.
+      if (checkSeq !== mfaCheckSeqRef.current || sessionRef.current?.access_token !== token) {
         return;
       }
 
-      const needsMfa = data.nextLevel === 'aal2' && data.currentLevel !== 'aal2';
+      if (aalResult.error || !aalResult.data || factorsResult.error) {
+        setMfaGate({ status: 'error', accessToken: token, sessionId: claims.sessionId, aal: claims.aal, mfaEnabled: false });
+        return;
+      }
+
+      const liveVerifiedFactors = (factorsResult.data?.all || []).filter(f => f.status === 'verified');
+      const hasLiveMfa = liveVerifiedFactors.length > 0 || aalResult.data.nextLevel === 'aal2';
+      const needsMfa = hasLiveMfa && aalResult.data.currentLevel !== 'aal2';
+
       setMfaGate({
         status: needsMfa ? 'required' : 'clear',
-        userId: uid,
-        mfaEnabled: data.nextLevel === 'aal2',
+        accessToken: token,
+        sessionId: claims.sessionId,
+        aal: aalResult.data.currentLevel || claims.aal,
+        mfaEnabled: hasLiveMfa,
       });
     } catch {
-      setMfaGate({ status: 'error', userId: uid, mfaEnabled: false });
+      if (checkSeq !== mfaCheckSeqRef.current || sessionRef.current?.access_token !== token) {
+        return;
+      }
+      setMfaGate({ status: 'error', accessToken: token, sessionId: claims.sessionId, aal: claims.aal, mfaEnabled: false });
     }
   }, []);
 
@@ -130,6 +183,9 @@ const App: React.FC = () => {
     }
 
     supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.access_token) {
+        supabase.realtime.setAuth(session.access_token);
+      }
       setSession(session);
       setAuthLoading(false);
     }).catch(error => {
@@ -145,6 +201,9 @@ const App: React.FC = () => {
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.access_token) {
+        supabase.realtime.setAuth(session.access_token);
+      }
       setSession(session);
       if (session) setNetworkError(null);
     });
@@ -157,25 +216,42 @@ const App: React.FC = () => {
     void checkMfaAssurance(session);
   }, [authLoading, session, checkMfaAssurance]);
 
+  // Revalidate live MFA status whenever the tab returns to foreground (e.g. if 2FA was turned on from another device).
+  useEffect(() => {
+    if (authLoading || !session) return;
+    const revalidate = () => {
+      if (document.visibilityState === 'visible' && sessionRef.current) {
+        void checkMfaAssurance(sessionRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', revalidate);
+    window.addEventListener('focus', revalidate);
+    return () => {
+      document.removeEventListener('visibilitychange', revalidate);
+      window.removeEventListener('focus', revalidate);
+    };
+  }, [authLoading, session, checkMfaAssurance]);
+
   const handleMfaVerified = useCallback(async () => {
     const { data } = await supabase.auth.getSession();
     const nextSession = data.session || session;
+    if (nextSession?.access_token) {
+      supabase.realtime.setAuth(nextSession.access_token);
+    }
     setSession(nextSession);
     await checkMfaAssurance(nextSession);
-    addToast('Two-factor check passed!', 'success');
-  }, [session, checkMfaAssurance, addToast]);
+  }, [session, checkMfaAssurance]);
 
-  const handleMfaRecovered = useCallback(async (remainingCodes: number) => {
+  const handleMfaRecovered = useCallback(async () => {
     const { data } = await supabase.auth.getSession();
     const nextSession = data.session || session;
+    if (nextSession?.access_token) {
+      supabase.realtime.setAuth(nextSession.access_token);
+    }
     setSession(nextSession);
     setRecoveredFromMfa(true);
     await checkMfaAssurance(nextSession);
-    addToast(
-      `Unlocked with recovery code (${remainingCodes} unused left). Please set up 2FA again in Security.`,
-      'info'
-    );
-  }, [session, checkMfaAssurance, addToast]);
+  }, [session, checkMfaAssurance]);
 
   const handleMfaChanged = useCallback((enabled: boolean) => {
     setMfaGate(prev => ({ ...prev, mfaEnabled: enabled }));
@@ -183,6 +259,17 @@ const App: React.FC = () => {
       setRecoveredFromMfa(false);
     }
   }, []);
+
+  const currentClaims = readJwtClaims(session?.access_token);
+  // Allow seamless UI continuity ONLY across in-place non-downgrading refreshes of the exact same verified session_id
+  // (e.g. aal1->aal2 during 2FA enrollment or routine aal2->aal2 token refresh). Any different session or AAL downgrade
+  // immediately blocks behind the security gate until live verification completes for that exact token.
+  const canContinuouslyKeepClear =
+    Boolean(session)
+    && mfaGate.status === 'clear'
+    && Boolean(mfaGate.sessionId)
+    && mfaGate.sessionId === currentClaims.sessionId
+    && !(mfaGate.aal === 'aal2' && currentClaims.aal !== 'aal2');
 
   let content: React.ReactNode = null;
 
@@ -206,7 +293,7 @@ const App: React.FC = () => {
     );
   } else if (!session) {
     content = <Auth />;
-  } else if (mfaGate.userId !== session.user.id || mfaGate.status === 'checking') {
+  } else if ((mfaGate.accessToken !== session.access_token && !canContinuouslyKeepClear) || mfaGate.status === 'checking') {
     content = (
       <div className="flex flex-col items-center justify-center h-[100dvh] w-full bg-paper dark:bg-paper-dark text-center">
         <div className="animate-pulse-slow"><Logo /></div>
@@ -233,7 +320,7 @@ const App: React.FC = () => {
             <button
               type="button"
               onClick={() => void checkMfaAssurance(session)}
-              className="w-full min-h-[46px] px-4 py-2.5 bg-accent text-white font-semibold rounded-xl hover:bg-accent/90 transition-colors"
+              className="w-full min-h-[46px] px-4 py-2.5 bg-[#1D63B8] hover:bg-[#1854A0] text-white font-semibold rounded-xl transition-colors"
             >
               Try Again
             </button>
@@ -663,20 +750,20 @@ const NotaApp: React.FC<NotaAppProps> = ({
                         role="status"
                     >
                         <p className="text-xs sm:text-sm font-medium text-amber-900 dark:text-amber-200 flex-1 min-w-[12rem]">
-                            You signed in with a recovery code and your old authenticator was removed. Re-enable 2FA to protect your notes.
+                            Signed in with a recovery code. Your previous authenticator and its recovery codes were cleared, and other sessions were signed out. Set up a new authenticator app now.
                         </p>
                         <div className="flex items-center gap-2 shrink-0">
                             <button
                                 type="button"
                                 onClick={() => setIsSecurityOpen(true)}
-                                className="min-h-[38px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                                className="min-h-[44px] px-4 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-xs font-semibold transition-colors"
                             >
                                 Set Up 2FA
                             </button>
                             <button
                                 type="button"
                                 onClick={onDismissRecoveredBanner}
-                                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-amber-800/70 dark:text-amber-200/70 hover:bg-amber-500/15"
+                                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-amber-900/75 dark:text-amber-200/75 hover:bg-amber-500/15 text-lg"
                                 aria-label="Dismiss notice"
                             >
                                 &times;

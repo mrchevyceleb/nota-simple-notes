@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { ApiError } from './errors.mjs';
+import { ApiError, UUID_RE } from './errors.mjs';
 import { restRequest } from './supabase.mjs';
 
 const UNAUTHORIZED_HEADERS = { 'WWW-Authenticate': 'Bearer realm="nota-api"' };
@@ -80,14 +80,12 @@ function verifySupabaseHs256Jwt(token, jwtSecret) {
 }
 
 /**
- * Mint a short-lived HS256 Supabase `authenticated` JWT for one exact user_id.
- * PostgREST validates this JWT and applies `user_id = auth.uid() AND public.mfa_satisfied()`.
- *
- * `aal: 'aal2'` lets an authenticated agent credential continue reading/writing the owner's
- * notes & folders after the owner enables 2FA, while `iss: 'nota-api'` is explicitly blocked
- * by RLS from touching `public.api_keys`.
+ * Mint a short-lived HS256 Supabase `authenticated` JWT for one exact user_id and active api_keys.id.
+ * Postgres RLS (`public.mfa_satisfied()`) verifies BOTH `user_id = auth.uid()` AND that `key_id` is
+ * still unrevoked in `public.api_keys` at query execution time, while blocking `iss = 'nota-api'`
+ * from reading or modifying `public.api_keys`.
  */
-export function mintUserJwt(userId, jwtSecret, ttlSeconds = 60) {
+export function mintUserJwt(userId, keyId, jwtSecret, ttlSeconds = 60) {
   const now = Math.floor(Date.now() / 1000);
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payload = base64UrlEncode(JSON.stringify({
@@ -95,6 +93,7 @@ export function mintUserJwt(userId, jwtSecret, ttlSeconds = 60) {
     aud: 'authenticated',
     sub: userId,
     iss: 'nota-api',
+    key_id: keyId,
     aal: 'aal2',
     iat: now,
     exp: now + ttlSeconds,
@@ -142,7 +141,7 @@ function extractBearerToken(req, url) {
 /**
  * Authenticate an incoming agent API request strictly against SHA-256 hashes in `public.api_keys`.
  * Plaintext agent keys are NEVER stored in the API server's env, memory, or database.
- * User Supabase JWTs are refused here (they must authenticate via Supabase or `/v1/auth/*`).
+ * Keys MUST have an explicitly pinned `user_id` (never lazily bound by unverified email).
  */
 export async function authenticateRequest(req, url, config) {
   const token = extractBearerToken(req, url);
@@ -154,7 +153,7 @@ export async function authenticateRequest(req, url, config) {
 
   const rows = await restRequest(config, {
     method: 'GET',
-    path: `api_keys?select=id,user_id,owner_email,key_hash,name&key_hash=eq.${encodeURIComponent(presentedHash)}&revoked_at=is.null&limit=1`,
+    path: `api_keys?select=id,user_id,key_hash,name&key_hash=eq.${encodeURIComponent(presentedHash)}&revoked_at=is.null&limit=1`,
     bearer: config.serviceRoleKey,
   });
 
@@ -163,61 +162,36 @@ export async function authenticateRequest(req, url, config) {
   }
 
   const row = rows[0];
-  let userId = row.user_id;
-
-  // Lazily resolve & immutably pin a pre-provisioned hash-only owner key once the owner signs up.
-  if (!userId) {
-    if (!row.owner_email || !row.owner_email.trim()) {
-      throw new ApiError(503, 'owner_not_configured', 'API key has no owner binding configured.');
-    }
-
-    const resolvedId = await restRequest(config, {
-      method: 'POST',
-      path: 'rpc/resolve_user_id_by_email',
-      bearer: config.serviceRoleKey,
-      body: { target_email: row.owner_email.trim() },
-    });
-
-    if (!resolvedId || typeof resolvedId !== 'string') {
-      throw new ApiError(
-        503,
-        'owner_not_found',
-        'The configured Nota owner account has not signed up yet. Sign up at https://notes.example.com or run deploy/self-hosted/nota-api/bind-owner.sh <email>.'
-      );
-    }
-
-    userId = resolvedId;
-    restRequest(config, {
-      method: 'PATCH',
-      path: `api_keys?id=eq.${encodeURIComponent(row.id)}&user_id=is.null`,
-      bearer: config.serviceRoleKey,
-      body: { user_id: userId, owner_email: null, last_used_at: new Date().toISOString() },
-      prefer: 'return=minimal',
-    }).catch(() => {});
-  } else {
-    restRequest(config, {
-      method: 'PATCH',
-      path: `api_keys?id=eq.${encodeURIComponent(row.id)}`,
-      bearer: config.serviceRoleKey,
-      body: { last_used_at: new Date().toISOString() },
-      prefer: 'return=minimal',
-    }).catch(() => {});
+  if (!row.user_id || !UUID_RE.test(row.user_id)) {
+    throw new ApiError(
+      503,
+      'owner_not_bound',
+      'This API key is not bound to a Nota user ID yet. Sign up at https://notes.example.com, then run deploy/self-hosted/nota-api/bind-owner.sh <user-id-or-email> on self-hosted.'
+    );
   }
+
+  restRequest(config, {
+    method: 'PATCH',
+    path: `api_keys?id=eq.${encodeURIComponent(row.id)}`,
+    bearer: config.serviceRoleKey,
+    body: { last_used_at: new Date().toISOString() },
+    prefer: 'return=minimal',
+  }).catch(() => {});
 
   return {
     keyId: row.id,
     keyName: row.name,
-    userId,
-    userJwt: mintUserJwt(userId, config.jwtSecret),
+    userId: row.user_id,
+    userJwt: mintUserJwt(row.user_id, row.id, config.jwtSecret),
     authSource: 'api_key',
   };
 }
 
 /**
  * Authenticate a signed-in Nota user via their live Supabase GoTrue access JWT.
- * Verifies HS256 signature + expiry locally AND confirms the session & MFA factor state live
- * with GoTrue (`GET /auth/v1/user`), rejecting password-only (`aal1`) tokens whenever a
- * verified MFA factor exists unless `requireMfa: false` (used solely by recovery-code unlock).
+ * Verifies HS256 signature, expected issuer (`/auth/v1`), audience (`authenticated`),
+ * valid `session_id`, live GoTrue `/auth/v1/user`, AND live `auth.sessions` state + live `aal`
+ * in Postgres (so revoked or downgraded sessions are refused immediately before JWT expiry).
  */
 export async function authenticateUserJwt(req, url, config, { requireMfa = true } = {}) {
   const token = extractBearerToken(req, url);
@@ -226,7 +200,17 @@ export async function authenticateUserJwt(req, url, config, { requireMfa = true 
   }
 
   const payload = verifySupabaseHs256Jwt(token, config.jwtSecret);
-  if (!payload || payload.role !== 'authenticated' || !payload.sub || payload.iss === 'nota-api') {
+  if (
+    !payload
+    || payload.role !== 'authenticated'
+    || payload.aud !== 'authenticated'
+    || typeof payload.iss !== 'string'
+    || !payload.iss.endsWith('/auth/v1')
+    || typeof payload.sub !== 'string'
+    || !UUID_RE.test(payload.sub)
+    || typeof payload.session_id !== 'string'
+    || !UUID_RE.test(payload.session_id)
+  ) {
     throw new ApiError(401, 'unauthorized', 'Invalid or expired user session token.', UNAUTHORIZED_HEADERS);
   }
 
@@ -261,12 +245,26 @@ export async function authenticateUserJwt(req, url, config, { requireMfa = true 
     throw new ApiError(401, 'unauthorized', 'Session identity mismatch.', UNAUTHORIZED_HEADERS);
   }
 
-  const factors = Array.isArray(user.factors) ? user.factors : [];
-  const verifiedFactors = factors.filter(f => f && f.status === 'verified');
-  const hasVerifiedMfa = verifiedFactors.length > 0;
-  const aal = typeof payload.aal === 'string' ? payload.aal : 'aal1';
+  // Verify live session validity and live AAL directly against auth.sessions + auth.mfa_factors
+  const liveState = await restRequest(config, {
+    method: 'POST',
+    path: 'rpc/get_live_session_state',
+    bearer: config.serviceRoleKey,
+    body: {
+      p_session_id: payload.session_id,
+      p_user_id: user.id,
+    },
+  });
 
-  if (requireMfa && hasVerifiedMfa && aal !== 'aal2') {
+  if (!liveState || liveState.session_valid !== true) {
+    throw new ApiError(401, 'unauthorized', 'Session has expired or been signed out. Please sign in again.', UNAUTHORIZED_HEADERS);
+  }
+
+  const verifiedFactorIds = Array.isArray(liveState.verified_factor_ids) ? liveState.verified_factor_ids : [];
+  const hasVerifiedMfa = verifiedFactorIds.length > 0;
+  const liveAal = typeof liveState.live_aal === 'string' ? liveState.live_aal : 'aal1';
+
+  if (requireMfa && hasVerifiedMfa && liveAal !== 'aal2') {
     throw new ApiError(
       403,
       'mfa_required',
@@ -274,11 +272,16 @@ export async function authenticateUserJwt(req, url, config, { requireMfa = true 
     );
   }
 
+  const factors = Array.isArray(user.factors) ? user.factors : [];
+  const verifiedFactors = factors.filter(f => f && f.status === 'verified');
+
   return {
     userId: user.id,
+    sessionId: payload.session_id,
     email: typeof user.email === 'string' ? user.email : null,
-    aal,
+    aal: liveAal,
     hasVerifiedMfa,
+    verifiedFactorIds,
     factors,
     verifiedFactors,
     rawJwt: token,

@@ -8,7 +8,47 @@ import { sha256Hex, timingSafeHexEqual } from './auth.mjs';
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const RECOVERY_CODE_COUNT = 8;
 const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1 };
-const AUTH_ADMIN_TIMEOUT_MS = 10_000;
+const MAX_CONCURRENT_SCRYPT = 4;
+
+let activeScryptOps = 0;
+const scryptWaiters = [];
+
+function acquireScryptSlot() {
+  if (activeScryptOps < MAX_CONCURRENT_SCRYPT) {
+    activeScryptOps += 1;
+    return Promise.resolve();
+  }
+  return new Promise(resolve => {
+    scryptWaiters.push(resolve);
+  });
+}
+
+function releaseScryptSlot() {
+  const next = scryptWaiters.shift();
+  if (next) {
+    next();
+  } else {
+    activeScryptOps = Math.max(0, activeScryptOps - 1);
+  }
+}
+
+async function hashRecoveryCodeAsync(normalizedCode, saltHex) {
+  await acquireScryptSlot();
+  try {
+    const derived = await new Promise((resolve, reject) => {
+      crypto.scrypt(
+        normalizedCode,
+        Buffer.from(saltHex, 'hex'),
+        32,
+        SCRYPT_OPTIONS,
+        (err, buf) => (err ? reject(err) : resolve(buf))
+      );
+    });
+    return derived.toString('hex');
+  } finally {
+    releaseScryptSlot();
+  }
+}
 
 function generateRecoveryCode() {
   const bytes = crypto.randomBytes(12);
@@ -22,36 +62,6 @@ function generateRecoveryCode() {
 function normalizeRecoveryCode(raw) {
   if (typeof raw !== 'string') return '';
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
-}
-
-function hashRecoveryCode(normalizedCode, saltHex) {
-  return crypto
-    .scryptSync(normalizedCode, Buffer.from(saltHex, 'hex'), 32, SCRYPT_OPTIONS)
-    .toString('hex');
-}
-
-async function adminDeleteUserFactor(config, userId, factorId) {
-  const url = `${config.supabaseUrl.replace(/\/$/, '')}/auth/v1/admin/users/${encodeURIComponent(userId)}/factors/${encodeURIComponent(factorId)}`;
-  let res;
-  try {
-    res = await fetch(url, {
-      method: 'DELETE',
-      headers: {
-        apikey: config.serviceRoleKey,
-        Authorization: `Bearer ${config.serviceRoleKey}`,
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(AUTH_ADMIN_TIMEOUT_MS),
-    });
-  } catch (err) {
-    console.error('[nota-api] GoTrue admin factor delete error:', err?.message || 'network failure');
-    throw new ApiError(502, 'upstream_unavailable', 'Could not reach authentication service to reset 2FA.');
-  }
-
-  if (!res.ok && res.status !== 404) {
-    console.error('[nota-api] GoTrue admin factor delete status:', res.status);
-    throw new ApiError(502, 'auth_admin_error', 'Failed to remove existing 2FA factor during recovery.');
-  }
 }
 
 export async function handleRecoveryCodesStatus(config, userAuth) {
@@ -75,7 +85,7 @@ export async function handleRecoveryCodesStatus(config, userAuth) {
 }
 
 export async function handleGenerateRecoveryCodes(config, userAuth) {
-  if (!userAuth.hasVerifiedMfa || userAuth.aal !== 'aal2') {
+  if (!userAuth.hasVerifiedMfa || userAuth.aal !== 'aal2' || userAuth.verifiedFactorIds.length === 0) {
     throw new ApiError(
       400,
       'mfa_not_enabled',
@@ -83,48 +93,30 @@ export async function handleGenerateRecoveryCodes(config, userAuth) {
     );
   }
 
-  const existing = await restRequest(config, {
-    method: 'GET',
-    path: `mfa_recovery_codes?select=id&user_id=eq.${encodeURIComponent(userAuth.userId)}`,
-    bearer: config.serviceRoleKey,
-  });
-  const oldIds = Array.isArray(existing) ? existing.map(r => r.id) : [];
+  const boundFactorId = userAuth.verifiedFactorIds[0];
+  const plainCodes = Array.from({ length: RECOVERY_CODE_COUNT }, () => generateRecoveryCode());
 
-  const plainCodes = [];
-  const rowsToInsert = [];
-  for (let i = 0; i < RECOVERY_CODE_COUNT; i++) {
-    const formatted = generateRecoveryCode();
-    const normalized = normalizeRecoveryCode(formatted);
-    const saltHex = crypto.randomBytes(16).toString('hex');
-    const hashHex = hashRecoveryCode(normalized, saltHex);
-    plainCodes.push(formatted);
-    rowsToInsert.push({
-      user_id: userAuth.userId,
-      code_salt: saltHex,
-      code_hash: hashHex,
-    });
-  }
+  // Hash all 8 codes asynchronously without blocking the event loop.
+  const rowsToInsert = await Promise.all(
+    plainCodes.map(async formatted => {
+      const normalized = normalizeRecoveryCode(formatted);
+      const saltHex = crypto.randomBytes(16).toString('hex');
+      const hashHex = await hashRecoveryCodeAsync(normalized, saltHex);
+      return { code_salt: saltHex, code_hash: hashHex };
+    })
+  );
 
-  // Insert the replacement batch FIRST so an upstream error can never leave the user with zero codes.
+  // Single advisory-locked Postgres transaction replaces the entire batch bound to the active factor.
   await restRequest(config, {
     method: 'POST',
-    path: 'mfa_recovery_codes',
+    path: 'rpc/replace_mfa_recovery_codes',
     bearer: config.serviceRoleKey,
-    prefer: 'return=minimal',
-    body: rowsToInsert,
+    body: {
+      p_user_id: userAuth.userId,
+      p_factor_id: boundFactorId,
+      p_codes: rowsToInsert,
+    },
   });
-
-  if (oldIds.length > 0) {
-    const inClause = oldIds.map(id => encodeURIComponent(id)).join(',');
-    await restRequest(config, {
-      method: 'DELETE',
-      path: `mfa_recovery_codes?user_id=eq.${encodeURIComponent(userAuth.userId)}&id=in.(${inClause})`,
-      bearer: config.serviceRoleKey,
-      prefer: 'return=minimal',
-    }).catch(err => {
-      console.error('[nota-api] failed cleaning old recovery codes:', err?.message || err);
-    });
-  }
 
   return {
     status: 201,
@@ -158,7 +150,7 @@ export async function handleRecoverWithCode(config, userAuth, body) {
   const unused = Array.isArray(candidates) ? candidates : [];
   let matchedRow = null;
   for (const row of unused) {
-    const candidateHash = hashRecoveryCode(normalized, row.code_salt);
+    const candidateHash = await hashRecoveryCodeAsync(normalized, row.code_salt);
     if (timingSafeHexEqual(candidateHash, row.code_hash)) {
       matchedRow = row;
       break;
@@ -169,69 +161,40 @@ export async function handleRecoverWithCode(config, userAuth, body) {
     throw new ApiError(401, 'invalid_recovery_code', 'Invalid or already-used recovery code.');
   }
 
-  // Atomic single-use claim: only proceeds if `used_at IS NULL` at commit time.
-  const claimed = await restRequest(config, {
-    method: 'PATCH',
-    path: `mfa_recovery_codes?id=eq.${encodeURIComponent(matchedRow.id)}&used_at=is.null&select=id`,
+  // Single atomic Postgres transaction: claims the single-use code, revokes ALL OTHER sessions for
+  // this account, deletes MFA factors, and retires the old recovery batch so partial failure can
+  // never lock out the user or expose other password-only sessions.
+  const result = await restRequest(config, {
+    method: 'POST',
+    path: 'rpc/complete_mfa_recovery',
     bearer: config.serviceRoleKey,
-    prefer: 'return=representation',
-    body: { used_at: new Date().toISOString() },
+    body: {
+      p_user_id: userAuth.userId,
+      p_session_id: userAuth.sessionId,
+      p_code_id: matchedRow.id,
+    },
   });
 
-  if (!Array.isArray(claimed) || claimed.length !== 1) {
+  if (!result || result.recovered !== true) {
+    if (result?.reason === 'invalid_session') {
+      throw new ApiError(401, 'unauthorized', 'Session is no longer valid. Please sign in again.');
+    }
     throw new ApiError(401, 'invalid_recovery_code', 'This recovery code has already been used.');
   }
 
-  // Remove all MFA factors on this account so the user regains immediate access and can re-enroll.
-  for (const factor of userAuth.factors) {
-    if (factor && factor.id) {
-      await adminDeleteUserFactor(config, userAuth.userId, factor.id);
-    }
-  }
-
-  const remainingCodes = Math.max(0, unused.length - 1);
   return {
     status: 200,
     body: {
       recovered: true,
-      remaining_codes: remainingCodes,
-      message: 'Recovery code accepted and old authenticator removed. Please set up a new authenticator app in Security settings.',
+      sessions_revoked: Number(result.sessions_revoked || 0),
+      factors_removed: Number(result.factors_removed || 0),
+      remaining_codes: 0,
+      message: 'Recovery code accepted. Other sessions were signed out and your previous authenticator was removed. Set up a new authenticator app in Security & 2FA.',
     },
   };
 }
 
-/**
- * Claim any pre-provisioned hash-only owner keys matching this signed-in user's email
- * so the owner immediately sees and can revoke their self-hosted secret-store key in the UI.
- */
-async function claimPreProvisionedOwnerKeys(config, userAuth) {
-  if (!userAuth.email) return;
-  const emailLower = userAuth.email.trim().toLowerCase();
-
-  const pending = await restRequest(config, {
-    method: 'GET',
-    path: 'api_keys?select=id,owner_email&user_id=is.null&owner_email=not.is.null',
-    bearer: config.serviceRoleKey,
-  });
-
-  if (!Array.isArray(pending) || pending.length === 0) return;
-
-  for (const row of pending) {
-    if (typeof row.owner_email === 'string' && row.owner_email.trim().toLowerCase() === emailLower) {
-      await restRequest(config, {
-        method: 'PATCH',
-        path: `api_keys?id=eq.${encodeURIComponent(row.id)}&user_id=is.null`,
-        bearer: config.serviceRoleKey,
-        prefer: 'return=minimal',
-        body: { user_id: userAuth.userId, owner_email: null },
-      }).catch(() => {});
-    }
-  }
-}
-
 export async function handleListApiKeys(config, userAuth) {
-  await claimPreProvisionedOwnerKeys(config, userAuth);
-
   // Query via user's own JWT so Postgres RLS (`user_id = auth.uid() AND public.mfa_satisfied()`) is enforced too.
   const rows = await restRequest(config, {
     method: 'GET',

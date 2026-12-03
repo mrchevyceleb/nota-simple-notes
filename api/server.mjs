@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { ApiError } from './errors.mjs';
 import { authenticateRequest, authenticateUserJwt } from './auth.mjs';
-import { consumeRateLimit, getClientIp, isRateLimited } from './rate-limit.mjs';
+import { createRateLimiter, getClientIp } from './rate-limit.mjs';
 import {
   handleIndex,
   handleHealth,
@@ -32,6 +32,16 @@ const ONE_MINUTE_MS = 60_000;
 const FIVE_MINUTES_MS = 5 * 60_000;
 const FIFTEEN_MINUTES_MS = 15 * 60_000;
 
+// Isolated limiters so an IP flood or agent auth failure can NEVER evict or block
+// browser 2FA recovery or authenticated API key counters.
+const ipFloodLimiter = createRateLimiter({ maxBuckets: 10_000 });
+const agentAuthFailLimiter = createRateLimiter({ maxBuckets: 5_000 });
+const userAuthFailLimiter = createRateLimiter({ maxBuckets: 5_000 });
+const agentKeyLimiter = createRateLimiter({ maxBuckets: 2_000 });
+const recoverUserLimiter = createRateLimiter({ maxBuckets: 2_000 });
+const recoverIpLimiter = createRateLimiter({ maxBuckets: 5_000 });
+const authMgmtLimiter = createRateLimiter({ maxBuckets: 2_000 });
+
 function loadConfig() {
   const required = ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_JWT_SECRET'];
   const missing = required.filter(name => !process.env[name] || !process.env[name].trim());
@@ -61,18 +71,39 @@ function loadConfig() {
   };
 }
 
+function isLoopbackRemote(req) {
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
 function isLoopbackHost(hostHeader) {
   if (!hostHeader || typeof hostHeader !== 'string') return false;
   const hostOnly = hostHeader.trim().toLowerCase().replace(/:\d+$/, '');
   return hostOnly === '127.0.0.1' || hostOnly === 'localhost' || hostOnly === '[::1]';
 }
 
+function hasProxyHeaders(req) {
+  return Boolean(
+    req.headers['cf-visitor']
+    || req.headers['cf-connecting-ip']
+    || req.headers['cf-ray']
+    || req.headers['x-forwarded-proto']
+    || req.headers['x-forwarded-host']
+    || req.headers['x-forwarded-for']
+  );
+}
+
 /**
  * Defense-in-depth origin HTTPS enforcement (behind Cloudflare WAF plain-HTTP refusal).
- * Loopback health checks (`http://127.0.0.1:3000/health`) pass; any proxied or public-host
- * plain-HTTP request is refused with 426 Upgrade Required.
+ * - Direct local loopback health/verification calls (loopback socket + loopback Host + zero proxy headers) pass.
+ * - Any proxied request or public-host request MUST prove HTTPS via CF-Visitor / X-Forwarded-Proto;
+ *   plain HTTP is refused outright with 426 Upgrade Required.
  */
 function enforceHttps(req) {
+  if (!isLoopbackRemote(req)) {
+    throw new ApiError(426, 'https_required', 'HTTPS is required. Plain HTTP requests are refused.');
+  }
+
   const cfVisitor = typeof req.headers['cf-visitor'] === 'string' ? req.headers['cf-visitor'] : '';
   const xfp = typeof req.headers['x-forwarded-proto'] === 'string'
     ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
@@ -84,7 +115,11 @@ function enforceHttps(req) {
   if (xfp && xfp !== 'https') {
     throw new ApiError(426, 'https_required', 'HTTPS is required. Plain HTTP requests are refused.');
   }
-  if (!isLoopbackHost(req.headers.host)) {
+
+  // Only allow unproxied direct loopback traffic when socket is loopback, Host is loopback,
+  // AND zero Cloudflare/reverse-proxy headers are present.
+  const isDirectLoopback = isLoopbackHost(req.headers.host) && !hasProxyHeaders(req);
+  if (!isDirectLoopback) {
     const provenHttps = cfVisitor.includes('"scheme":"https"') || xfp === 'https';
     if (!provenHttps) {
       throw new ApiError(426, 'https_required', 'HTTPS is required. Plain HTTP requests are refused.');
@@ -102,6 +137,7 @@ function getCorsHeaders(req, pathname, config) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Expose-Headers': 'Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   };
@@ -199,11 +235,8 @@ function sendJson(res, status, body, extraHeaders = {}, headOnly = false, closeS
   res.end(headOnly || body === null ? undefined : payload);
 }
 
-async function dispatch(req, res, config) {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
+async function dispatch(req, res, config, url, pathname, corsHeaders) {
   const method = (req.method || 'GET').toUpperCase();
-  const corsHeaders = getCorsHeaders(req, pathname, config);
 
   enforceHttps(req);
 
@@ -229,13 +262,13 @@ async function dispatch(req, res, config) {
   const clientIp = getClientIp(req);
 
   // Pre-auth IP flood protection on all /v1/* traffic
-  const ipFlood = consumeRateLimit(`ip_v1:${clientIp}`, { limit: 300, windowMs: ONE_MINUTE_MS });
+  const ipFlood = ipFloodLimiter.consume(`ip_v1:${clientIp}`, { limit: 300, windowMs: ONE_MINUTE_MS });
   if (!ipFlood.allowed) {
     throw new ApiError(
       429,
       'rate_limited',
       'Too many requests from this IP address. Please wait before retrying.',
-      { ...corsHeaders, ...ipFlood.headers }
+      ipFlood.headers
     );
   }
 
@@ -245,13 +278,13 @@ async function dispatch(req, res, config) {
   if (pathname.startsWith('/v1/auth/')) {
     const isRecoverRoute = pathname === '/v1/auth/mfa/recover';
 
-    const failedAuthCheck = isRateLimited(`auth_fail:${clientIp}`, { limit: 20 });
-    if (failedAuthCheck.limited) {
+    const failedUserCheck = userAuthFailLimiter.isLimited(`user_auth_fail:${clientIp}`, { limit: 20 });
+    if (failedUserCheck.limited) {
       throw new ApiError(
         429,
         'rate_limited',
         'Too many failed authentication attempts. Please wait before retrying.',
-        { ...corsHeaders, ...failedAuthCheck.headers }
+        failedUserCheck.headers
       );
     }
 
@@ -260,105 +293,88 @@ async function dispatch(req, res, config) {
       userAuth = await authenticateUserJwt(req, url, config, { requireMfa: !isRecoverRoute });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        consumeRateLimit(`auth_fail:${clientIp}`, { limit: 20, windowMs: FIVE_MINUTES_MS });
-      }
-      if (err instanceof ApiError) {
-        err.headers = { ...corsHeaders, ...err.headers };
+        userAuthFailLimiter.consume(`user_auth_fail:${clientIp}`, { limit: 20, windowMs: FIVE_MINUTES_MS });
       }
       throw err;
     }
 
     if (isRecoverRoute) {
       if (method !== 'POST') {
-        throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { ...corsHeaders, Allow: 'POST' });
+        throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'POST' });
       }
-      const userRl = consumeRateLimit(`mfa_recover_user:${userAuth.userId}`, { limit: 5, windowMs: FIFTEEN_MINUTES_MS });
-      const ipRl = consumeRateLimit(`mfa_recover_ip:${clientIp}`, { limit: 10, windowMs: FIFTEEN_MINUTES_MS });
+      const userRl = recoverUserLimiter.consume(`mfa_recover_user:${userAuth.userId}`, { limit: 5, windowMs: FIFTEEN_MINUTES_MS });
+      const ipRl = recoverIpLimiter.consume(`mfa_recover_ip:${clientIp}`, { limit: 10, windowMs: FIFTEEN_MINUTES_MS });
       if (!userRl.allowed || !ipRl.allowed) {
         const rlHeaders = !userRl.allowed ? userRl.headers : ipRl.headers;
         throw new ApiError(
           429,
           'rate_limited',
           'Too many recovery code attempts. Please wait 15 minutes before trying again.',
-          { ...corsHeaders, ...rlHeaders }
+          rlHeaders
         );
       }
       const body = await readJsonBody(req);
-      try {
-        const result = await handleRecoverWithCode(config, userAuth, body);
-        return sendJson(res, result.status, result.body, { ...corsHeaders, ...userRl.headers });
-      } catch (err) {
-        if (err instanceof ApiError) {
-          err.headers = { ...corsHeaders, ...userRl.headers, ...err.headers };
-        }
-        throw err;
-      }
+      const result = await handleRecoverWithCode(config, userAuth, body);
+      return sendJson(res, result.status, result.body, { ...corsHeaders, ...userRl.headers });
     }
 
-    const mgmtRl = consumeRateLimit(`auth_mgmt:${userAuth.userId}`, { limit: 30, windowMs: FIVE_MINUTES_MS });
+    const mgmtRl = authMgmtLimiter.consume(`auth_mgmt:${userAuth.userId}`, { limit: 30, windowMs: FIVE_MINUTES_MS });
     if (!mgmtRl.allowed) {
       throw new ApiError(
         429,
         'rate_limited',
         'Too many security settings requests. Please wait before retrying.',
-        { ...corsHeaders, ...mgmtRl.headers }
+        mgmtRl.headers
       );
     }
     const authHeaders = { ...corsHeaders, ...mgmtRl.headers };
 
-    try {
-      if (pathname === '/v1/auth/mfa/recovery-codes/status') {
-        if (method !== 'GET') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET' });
-        const result = await handleRecoveryCodesStatus(config, userAuth);
-        return sendJson(res, result.status, result.body, authHeaders);
-      }
-
-      if (pathname === '/v1/auth/mfa/recovery-codes') {
-        if (method !== 'POST') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'POST' });
-        const result = await handleGenerateRecoveryCodes(config, userAuth);
-        return sendJson(res, result.status, result.body, authHeaders);
-      }
-
-      if (pathname === '/v1/auth/keys') {
-        if (method === 'GET') {
-          const result = await handleListApiKeys(config, userAuth);
-          return sendJson(res, result.status, result.body, authHeaders);
-        }
-        if (method === 'POST') {
-          const body = await readJsonBody(req);
-          const result = await handleCreateApiKey(config, userAuth, body);
-          return sendJson(res, result.status, result.body, authHeaders);
-        }
-        throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET, POST' });
-      }
-
-      const keyMatch = pathname.match(/^\/v1\/auth\/keys\/([^/]+)$/);
-      if (keyMatch) {
-        if (method !== 'DELETE') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'DELETE' });
-        const keyId = decodeURIComponent(keyMatch[1]);
-        const result = await handleRevokeApiKey(config, userAuth, keyId);
-        return sendJson(res, result.status, result.body, authHeaders);
-      }
-
-      throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`);
-    } catch (err) {
-      if (err instanceof ApiError) {
-        err.headers = { ...authHeaders, ...err.headers };
-      }
-      throw err;
+    if (pathname === '/v1/auth/mfa/recovery-codes/status') {
+      if (method !== 'GET') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET' });
+      const result = await handleRecoveryCodesStatus(config, userAuth);
+      return sendJson(res, result.status, result.body, authHeaders);
     }
+
+    if (pathname === '/v1/auth/mfa/recovery-codes') {
+      if (method !== 'POST') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'POST' });
+      const result = await handleGenerateRecoveryCodes(config, userAuth);
+      return sendJson(res, result.status, result.body, authHeaders);
+    }
+
+    if (pathname === '/v1/auth/keys') {
+      if (method === 'GET') {
+        const result = await handleListApiKeys(config, userAuth);
+        return sendJson(res, result.status, result.body, authHeaders);
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await handleCreateApiKey(config, userAuth, body);
+        return sendJson(res, result.status, result.body, authHeaders);
+      }
+      throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET, POST' });
+    }
+
+    const keyMatch = pathname.match(/^\/v1\/auth\/keys\/([^/]+)$/);
+    if (keyMatch) {
+      if (method !== 'DELETE') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'DELETE' });
+      const keyId = decodeURIComponent(keyMatch[1]);
+      const result = await handleRevokeApiKey(config, userAuth, keyId);
+      return sendJson(res, result.status, result.body, authHeaders);
+    }
+
+    throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`);
   }
 
   // ---------------------------------------------------------------------------
   // Agent API endpoints (/v1/me, /v1/folders, /v1/notes) — hashed DB API key ONLY
   // ---------------------------------------------------------------------------
-  const failedAuthCheck = isRateLimited(`auth_fail:${clientIp}`, { limit: 20 });
-  if (failedAuthCheck.limited) {
+  const failedAgentCheck = agentAuthFailLimiter.isLimited(`agent_auth_fail:${clientIp}`, { limit: 20 });
+  if (failedAgentCheck.limited) {
     throw new ApiError(
       429,
       'rate_limited',
-      'Too many failed authentication attempts. Please wait before retrying.',
-      failedAuthCheck.headers
+      'Too many failed API authentication attempts. Please wait before retrying.',
+      failedAgentCheck.headers
     );
   }
 
@@ -367,13 +383,12 @@ async function dispatch(req, res, config) {
     auth = await authenticateRequest(req, url, config);
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      consumeRateLimit(`auth_fail:${clientIp}`, { limit: 20, windowMs: FIVE_MINUTES_MS });
+      agentAuthFailLimiter.consume(`agent_auth_fail:${clientIp}`, { limit: 20, windowMs: FIVE_MINUTES_MS });
     }
     throw err;
   }
 
-  // Per-key rate limit for authenticated agent requests
-  const keyRl = consumeRateLimit(`agent_key:${auth.keyId}`, {
+  const keyRl = agentKeyLimiter.consume(`agent_key:${auth.keyId}`, {
     limit: config.rateLimitPerMin,
     windowMs: ONE_MINUTE_MS,
   });
@@ -477,26 +492,34 @@ async function dispatch(req, res, config) {
 const config = loadConfig();
 
 const server = http.createServer(async (req, res) => {
+  let url;
+  let pathname = '/';
+  let corsHeaders = {};
   try {
-    await dispatch(req, res, config);
+    url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
+    corsHeaders = getCorsHeaders(req, pathname, config);
+    await dispatch(req, res, config, url, pathname, corsHeaders);
   } catch (err) {
+    // Centrally attach CORS headers to EVERY `/v1/auth/*` error response so browsers always see
+    // the real status, error message, and `Retry-After` header.
     if (err instanceof ApiError) {
       sendJson(
         res,
         err.status,
         { error: err.code, message: err.message },
-        err.headers,
+        { ...corsHeaders, ...err.headers },
         false,
         err.status === 413 ? req : null
       );
       return;
     }
     if (err instanceof URIError) {
-      sendJson(res, 400, { error: 'invalid_url', message: 'Malformed URL encoding.' });
+      sendJson(res, 400, { error: 'invalid_url', message: 'Malformed URL encoding.' }, corsHeaders);
       return;
     }
     console.error('[nota-api] unexpected error:', err?.message || err);
-    sendJson(res, 500, { error: 'internal_error', message: 'Internal server error.' });
+    sendJson(res, 500, { error: 'internal_error', message: 'Internal server error.' }, corsHeaders);
   }
 });
 

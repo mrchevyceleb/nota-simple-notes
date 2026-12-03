@@ -24,6 +24,8 @@ export interface GeneratedRecoveryCodes {
 
 export interface RecoveryUnlockResult {
   recovered: boolean;
+  sessions_revoked: number;
+  factors_removed: number;
   remaining_codes: number;
   message: string;
 }
@@ -81,6 +83,16 @@ async function securityFetch<T>(path: string, init: RequestInit = {}): Promise<T
   }
 
   if (!res.ok) {
+    if (res.status === 429) {
+      const retryAfter = res.headers.get('Retry-After');
+      const seconds = retryAfter ? Number(retryAfter) : NaN;
+      if (Number.isFinite(seconds) && seconds > 0) {
+        const waitText = seconds >= 60
+          ? `${Math.ceil(seconds / 60)} minute${Math.ceil(seconds / 60) === 1 ? '' : 's'}`
+          : `${Math.ceil(seconds)} seconds`;
+        throw new Error(`Too many attempts. Please wait about ${waitText} and try again.`);
+      }
+    }
     const message = typeof json?.message === 'string'
       ? json.message
       : `Security request failed (${res.status}).`;
