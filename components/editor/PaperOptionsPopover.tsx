@@ -136,11 +136,11 @@ const PaperOptionsPopover: React.FC<PaperOptionsPopoverProps> = ({
           onClick={onClose}
           aria-hidden="true"
         />
-        <div className="absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md">
+        <div className="absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md max-h-[calc(100%-0.75rem)] flex flex-col">
           <div
             ref={popoverRef}
             style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}
-            className="w-full max-h-[calc(100%-1.5rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-t-3xl shadow-xl border border-chrome/60 dark:border-border-dark/70 px-4 pt-2.5 animate-slide-in-up"
+            className="w-full overflow-y-auto min-h-0 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-t-3xl shadow-xl border border-chrome/60 dark:border-border-dark/70 px-4 pt-2.5 animate-slide-in-up"
           >
             {innerContent}
           </div>

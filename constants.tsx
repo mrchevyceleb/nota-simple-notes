@@ -49,21 +49,22 @@ export const ICONS = {
     label: <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-7 h-7"><path strokeLinecap="round" strokeLinejoin="round" d="M9.568 3H5.25A2.25 2.25 0 003 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 005.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 009.568 3z" /><path strokeLinecap="round" strokeLinejoin="round" d="M6 6h.008v.008H6V6z" /></svg>,
 };
 
-export const PEN_COLORS = ['#2E2E2E', '#FF6B6B', '#4A90E2', '#22C55E', '#EAB308', '#A855F7'];
+export const PEN_COLORS = ['#2E2E2E', '#F8FAFC', '#FF6B6B', '#4A90E2', '#22C55E', '#EAB308', '#A855F7'];
 export const HIGHLIGHTER_COLORS = ['#FEF9E7', '#FDE7F3', '#E8F0FE', '#E6F4EA'];
 export const STROKE_WIDTHS = [2, 4, 8];
 
 export const TEXT_COLORS = [
     '#2E2E2E', // Charcoal
-    '#E2E8F0', // Light Grey
+    '#64748B', // Slate
     '#EF4444', // Red
     '#F97316', // Orange
     '#EAB308', // Yellow
     '#22C55E', // Green
+    '#14B8A6', // Teal
     '#3B82F6', // Blue
     '#A855F7', // Purple
     '#EC4899', // Pink
-    '#64748B', // Slate
+    '#CBD5E1', // Light Grey
     '#ffffff', // White
 ];
 

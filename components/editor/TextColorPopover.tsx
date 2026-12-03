@@ -29,17 +29,17 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
         style={isMobileView ? {} : popoverStyle}
         className={
           isMobileView
-            ? 'absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md'
+            ? 'absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md max-h-[calc(100%-0.75rem)] flex flex-col'
             : 'fixed z-50'
         }
       >
         <div
           ref={popoverRef}
           style={isMobileView ? { paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' } : undefined}
-          className={`mx-auto overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
+          className={`mx-auto overflow-y-auto min-h-0 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
             isMobileView
-              ? 'w-full max-h-[calc(100%-1.5rem)] rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
-              : 'w-64 max-h-[calc(100dvh-2rem)] rounded-2xl p-3.5 animate-slide-in-down'
+              ? 'w-full rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
+              : 'w-72 max-h-[calc(100dvh-2rem)] rounded-2xl p-3.5 animate-slide-in-down'
           }`}
         >
           {isMobileView && (
@@ -59,19 +59,26 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-5 gap-3 place-items-center pb-1">
-            {TEXT_COLORS.map(c => (
-              <button
-                key={c}
-                type="button"
-                aria-label={`Set text color ${c}`}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onColorChange(c)}
-                className="h-10 w-10 rounded-full border-2 border-black/10 dark:border-white/15 hover:scale-115 active:scale-95 transition-transform shadow-sm"
-                style={{ backgroundColor: c }}
-                title={c}
-              />
-            ))}
+          <div className="grid grid-cols-6 gap-2.5 place-items-center pb-1">
+            {TEXT_COLORS.map(c => {
+              const isLightSwatch = c.toLowerCase() === '#ffffff' || c.toLowerCase() === '#cbd5e1';
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={`Set text color ${c}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => onColorChange(c)}
+                  className={`h-9 w-9 rounded-full border-2 hover:scale-110 active:scale-95 transition-transform shadow-sm ${
+                    isLightSwatch
+                      ? 'border-charcoal/25 dark:border-white/35'
+                      : 'border-black/10 dark:border-white/15'
+                  }`}
+                  style={{ backgroundColor: c }}
+                  title={c}
+                />
+              );
+            })}
           </div>
         </div>
       </div>

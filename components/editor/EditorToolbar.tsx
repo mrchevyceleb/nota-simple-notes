@@ -56,209 +56,231 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
     [activeTool]
   );
 
-  const btnSize = isMobileDock ? 'min-h-[44px] min-w-[38px] px-1.5 py-2' : 'p-2.5 min-h-[38px] min-w-[36px]';
+  // Mobile dock buttons fit all 9 Text-mode tools cleanly inside 390px with >=38x44px hit targets and zero ring clipping.
+  const btnSize = isMobileDock
+    ? 'min-h-[44px] min-w-[38px] px-1 py-2'
+    : 'p-2.5 min-h-[38px] min-w-[36px]';
 
   return (
     <div
       className={`flex items-center ${
         isMobileDock
-          ? 'justify-between gap-1 px-1.5 py-1.5'
+          ? 'justify-between gap-1 px-1.5 py-1'
           : 'gap-1.5 px-3 py-1.5'
       }`}
     >
-      <div className={`flex items-center ${isMobileDock ? 'gap-0.5' : 'gap-1.5'} overflow-x-auto no-scrollbar flex-1 min-w-0 [&_svg]:h-5 [&_svg]:w-5`}>
-        <button
-          type="button"
-          onClick={() => onToolChange(Tool.Text)}
-          className={`${btnSize} flex items-center justify-center rounded-xl transition-all active:scale-90 shrink-0 ${
-            activeTool === Tool.Text
-              ? 'bg-accent/15 text-accent ring-1 ring-accent/25 dark:bg-accent/25'
-              : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
-          }`}
-          aria-label="Text tool"
-          title="Text tool"
-        >
-          {ICONS.text}
-        </button>
-
+      <div className="relative flex-1 min-w-0">
         <div
-          ref={drawingToolsRef}
-          className={`relative shrink-0 inline-flex items-center rounded-xl transition-all ${
-            isDrawingToolActive || isDrawingPopoverOpen
-              ? 'bg-accent/15 text-accent ring-1 ring-accent/25 dark:bg-accent/25'
-              : 'text-charcoal dark:text-text-dark hover:bg-black/5 dark:hover:bg-white/10'
-          }`}
+          className={`flex items-center ${
+            isMobileDock
+              ? 'justify-between sm:justify-start gap-0 sm:gap-1.5 py-0.5 px-0.5'
+              : 'gap-1.5 py-0.5 px-0.5'
+          } overflow-x-auto no-scrollbar [&_svg]:h-5 [&_svg]:w-5`}
         >
           <button
             type="button"
-            onClick={onActivateDrawingTool}
-            className={`${isMobileDock ? 'pl-2 pr-1 min-h-[44px]' : 'pl-2.5 pr-1.5 min-h-[38px]'} rounded-l-xl active:scale-95 transition-transform flex items-center`}
-            aria-label="Draw"
-            title={
-              isDrawingToolActive
-                ? 'Open drawing options'
-                : displayDrawingTool === Tool.Highlighter
-                  ? 'Switch to highlighter'
-                  : 'Switch to pen'
-            }
+            onClick={() => onToolChange(Tool.Text)}
+            className={`${btnSize} flex items-center justify-center rounded-xl transition-all active:scale-90 shrink-0 ${
+              activeTool === Tool.Text
+                ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35 dark:bg-accent/25'
+                : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+            }`}
+            aria-label="Text tool"
+            title="Text tool"
           >
-            {displayDrawingTool === Tool.Eraser
-              ? ICONS.eraser
-              : displayDrawingTool === Tool.Highlighter
-                ? ICONS.highlighter
-                : ICONS.pen}
+            {ICONS.text}
           </button>
+
+          <div
+            ref={drawingToolsRef}
+            className={`relative shrink-0 inline-flex items-center rounded-xl transition-all ${
+              isDrawingToolActive || isDrawingPopoverOpen
+                ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35 dark:bg-accent/25'
+                : 'text-charcoal dark:text-text-dark hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={onActivateDrawingTool}
+              className={`${
+                isMobileDock ? 'min-w-[38px] min-h-[44px] px-1.5' : 'pl-2.5 pr-1.5 min-h-[38px]'
+              } rounded-l-xl active:scale-95 transition-transform flex items-center justify-center`}
+              aria-label="Draw"
+              title={
+                isDrawingToolActive
+                  ? 'Open drawing options'
+                  : displayDrawingTool === Tool.Highlighter
+                    ? 'Switch to highlighter'
+                    : 'Switch to pen'
+              }
+            >
+              {displayDrawingTool === Tool.Eraser
+                ? ICONS.eraser
+                : displayDrawingTool === Tool.Highlighter
+                  ? ICONS.highlighter
+                  : ICONS.pen}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleDrawingPopover}
+              className={`${
+                isMobileDock ? 'min-w-[28px] min-h-[44px] pl-1 pr-1' : 'pl-1 pr-2 min-h-[38px]'
+              } rounded-r-xl active:scale-95 transition-transform flex items-center justify-center gap-0.5 border-l border-current/15`}
+              aria-label="Drawing tools"
+              aria-expanded={isDrawingPopoverOpen}
+              title="Drawing tools & ink options"
+            >
+              {displayDrawingTool !== Tool.Eraser && (
+                <span
+                  className="h-2.5 w-2.5 rounded-full ring-1 ring-black/20 dark:ring-white/30 shrink-0"
+                  style={{ backgroundColor: drawingColor }}
+                />
+              )}
+              <svg
+                className={`!h-3 !w-3 opacity-65 transition-transform ${isMobileDock ? 'rotate-180' : ''}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+          </div>
+
+          {isDrawingToolActive && isMobileDock && (
+            <button
+              type="button"
+              onClick={() => onToolChange(activeTool === Tool.Eraser ? Tool.Pen : Tool.Eraser)}
+              className={`${btnSize} flex items-center justify-center rounded-xl transition-all active:scale-90 shrink-0 ${
+                activeTool === Tool.Eraser
+                  ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35 dark:bg-accent/25'
+                  : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+              }`}
+              aria-label={activeTool === Tool.Eraser ? 'Switch to pen' : 'Eraser'}
+              title={activeTool === Tool.Eraser ? 'Switch to pen' : 'Eraser'}
+            >
+              {activeTool === Tool.Eraser ? ICONS.pen : ICONS.eraser}
+            </button>
+          )}
+
+          {isDrawingToolActive && (
+            <button
+              type="button"
+              onClick={onUndoDrawing}
+              disabled={!canUndoDrawing}
+              className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 disabled:opacity-35 disabled:cursor-not-allowed transition-all shrink-0 text-charcoal dark:text-text-dark`}
+              aria-label="Undo last stroke"
+              title="Undo last stroke (Ctrl/Cmd+Z)"
+            >
+              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" />
+              </svg>
+            </button>
+          )}
+
+          <div className={`${isMobileDock ? 'hidden sm:block' : ''} h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0`} />
+
+          {activeTool === Tool.Text && (
+            <>
+              <button
+                type="button"
+                aria-label="Bold"
+                title="Bold"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onTextCommand('bold')}
+                className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+              >
+                {ICONS.bold}
+              </button>
+              <button
+                type="button"
+                aria-label="Italic"
+                title="Italic"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onTextCommand('italic')}
+                className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+              >
+                {ICONS.italic}
+              </button>
+              <button
+                type="button"
+                aria-label="Strikethrough"
+                title="Strikethrough"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onTextCommand('strikeThrough')}
+                className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+              >
+                {ICONS.strikethrough}
+              </button>
+              <button
+                type="button"
+                aria-label="Text color"
+                title="Text color"
+                ref={textColorButtonRef}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onToggleTextColorPopover}
+                className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 ${
+                  isTextColorPopoverOpen
+                    ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35 dark:bg-accent/25'
+                    : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+                }`}
+              >
+                {ICONS.textColor}
+              </button>
+              <button
+                type="button"
+                aria-label="Bullet list"
+                title="Bullet list"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onTextCommand('insertUnorderedList')}
+                className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+              >
+                {ICONS.bulletList}
+              </button>
+
+              <div className={`${isMobileDock ? 'hidden sm:block' : ''} h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0`} />
+            </>
+          )}
+
           <button
             type="button"
-            onClick={onToggleDrawingPopover}
-            className={`${isMobileDock ? 'pl-1 pr-1.5 min-h-[44px]' : 'pl-1 pr-2 min-h-[38px]'} rounded-r-xl active:scale-95 transition-transform flex items-center gap-0.5 border-l border-current/15`}
-            aria-label="Drawing tools"
-            aria-expanded={isDrawingPopoverOpen}
-            title="Drawing tools & ink options"
+            onClick={onImageUploadClick}
+            className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+            aria-label="Add image"
+            title="Add image"
           >
-            {displayDrawingTool !== Tool.Eraser && (
-              <span
-                className="h-3 w-3 rounded-full ring-1 ring-black/15 dark:ring-white/25 shrink-0"
-                style={{ backgroundColor: drawingColor }}
-              />
-            )}
-            <svg
-              className={`!h-3.5 !w-3.5 opacity-65 transition-transform ${isMobileDock ? 'rotate-180' : ''}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
+            {ICONS.image}
+          </button>
+          <input type="file" accept="image/*" ref={imageInputRef} onChange={onImageUpload} className="hidden" />
+
+          <button
+            type="button"
+            onClick={onRecordToggle}
+            className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 ${
+              isRecording
+                ? 'text-coral bg-coral/10 pulse-rec-animation'
+                : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+            }`}
+            aria-label={isRecording ? 'Stop recording' : 'Start recording'}
+            title={isRecording ? 'Stop recording' : 'Voice memo'}
+          >
+            {isRecording ? ICONS.stop : ICONS.mic}
           </button>
         </div>
 
-        {isDrawingToolActive && isMobileDock && (
-          <button
-            type="button"
-            onClick={() => onToolChange(activeTool === Tool.Eraser ? Tool.Pen : Tool.Eraser)}
-            className={`${btnSize} flex items-center justify-center rounded-xl transition-all active:scale-90 shrink-0 ${
-              activeTool === Tool.Eraser
-                ? 'bg-accent/15 text-accent ring-1 ring-accent/25 dark:bg-accent/25'
-                : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
-            }`}
-            aria-label={activeTool === Tool.Eraser ? 'Switch to pen' : 'Eraser'}
-            title={activeTool === Tool.Eraser ? 'Switch to pen' : 'Eraser'}
-          >
-            {activeTool === Tool.Eraser ? ICONS.pen : ICONS.eraser}
-          </button>
+        {isMobileDock && isKeyboardOpen && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-paper/95 dark:from-paper-dark/95 to-transparent sm:hidden"
+          />
         )}
-
-        {isDrawingToolActive && (
-          <button
-            type="button"
-            onClick={onUndoDrawing}
-            disabled={!canUndoDrawing}
-            className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 disabled:opacity-35 disabled:cursor-not-allowed transition-all shrink-0 text-charcoal dark:text-text-dark`}
-            aria-label="Undo last stroke"
-            title="Undo last stroke (Ctrl/Cmd+Z)"
-          >
-            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" />
-            </svg>
-          </button>
-        )}
-
-        <div className="h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0" />
-
-        {activeTool === Tool.Text && (
-          <>
-            <button
-              type="button"
-              aria-label="Bold"
-              title="Bold"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onTextCommand('bold')}
-              className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
-            >
-              {ICONS.bold}
-            </button>
-            <button
-              type="button"
-              aria-label="Italic"
-              title="Italic"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onTextCommand('italic')}
-              className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
-            >
-              {ICONS.italic}
-            </button>
-            <button
-              type="button"
-              aria-label="Strikethrough"
-              title="Strikethrough"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onTextCommand('strikeThrough')}
-              className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
-            >
-              {ICONS.strikethrough}
-            </button>
-            <button
-              type="button"
-              aria-label="Text color"
-              title="Text color"
-              ref={textColorButtonRef}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={onToggleTextColorPopover}
-              className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 ${
-                isTextColorPopoverOpen
-                  ? 'bg-accent/15 text-accent dark:bg-accent/25'
-                  : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
-              }`}
-            >
-              {ICONS.textColor}
-            </button>
-            <button
-              type="button"
-              aria-label="Bullet list"
-              title="Bullet list"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onTextCommand('insertUnorderedList')}
-              className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
-            >
-              {ICONS.bulletList}
-            </button>
-
-            <div className="h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0" />
-          </>
-        )}
-
-        <button
-          type="button"
-          onClick={onImageUploadClick}
-          className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
-          aria-label="Add image"
-          title="Add image"
-        >
-          {ICONS.image}
-        </button>
-        <input type="file" accept="image/*" ref={imageInputRef} onChange={onImageUpload} className="hidden" />
-
-        <button
-          type="button"
-          onClick={onRecordToggle}
-          className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 ${
-            isRecording
-              ? 'text-coral bg-coral/10 pulse-rec-animation'
-              : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
-          }`}
-          aria-label={isRecording ? 'Stop recording' : 'Start recording'}
-          title={isRecording ? 'Stop recording' : 'Voice memo'}
-        >
-          {isRecording ? ICONS.stop : ICONS.mic}
-        </button>
       </div>
 
       {isMobileDock && isKeyboardOpen && onDismissKeyboard && (
         <button
           type="button"
           onClick={onDismissKeyboard}
-          className="min-h-[44px] min-w-[44px] ml-1 flex items-center justify-center rounded-xl bg-chrome/45 dark:bg-charcoal-dark text-charcoal/75 dark:text-text-dark/80 active:scale-90 transition-all shrink-0"
+          className="min-h-[44px] min-w-[44px] ml-0.5 flex items-center justify-center rounded-xl bg-chrome/45 dark:bg-charcoal-dark text-charcoal/75 dark:text-text-dark/80 active:scale-90 transition-all shrink-0"
           aria-label="Hide keyboard"
           title="Hide keyboard"
         >

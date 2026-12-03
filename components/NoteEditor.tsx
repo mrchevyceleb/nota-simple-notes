@@ -9,14 +9,70 @@ import PaperOptionsPopover from './editor/PaperOptionsPopover';
 import { usePopover } from '../hooks/usePopover';
 import { useAudioRecorder } from '../hooks/useAudioRecorder';
 import { useVisualViewport } from '../hooks/useVisualViewport';
+import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
 
 interface NoteEditorProps {
   note: Note;
   folderName: string;
+  autoFocusOnMount?: boolean;
   onBack: () => void;
   onUpdateNote: (note: Note) => Promise<boolean>;
 }
+
+const DRAFT_STORAGE_PREFIX = 'nota_unsaved_draft_';
+
+interface StoredDraft {
+  title: string;
+  paper_style: PaperStyle;
+  paper_color: 'white' | 'yellow';
+  font_size: FontSize;
+  content: CanvasBlock[];
+  savedAt: number;
+}
+
+const readStoredDraft = (noteId: string): StoredDraft | null => {
+  try {
+    const raw = window.localStorage.getItem(`${DRAFT_STORAGE_PREFIX}${noteId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredDraft;
+    if (!parsed || !Array.isArray(parsed.content) || typeof parsed.savedAt !== 'number') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const writeStoredDraft = (note: Note): void => {
+  try {
+    const draft: StoredDraft = {
+      title: note.title,
+      paper_style: note.paper_style,
+      paper_color: note.paper_color,
+      font_size: note.font_size,
+      content: note.content as CanvasBlock[],
+      savedAt: Date.now(),
+    };
+    window.localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${note.id}`, JSON.stringify(draft));
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+};
+
+const clearStoredDraft = (noteId: string): void => {
+  try {
+    window.localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${noteId}`);
+  } catch {
+    // Ignore storage errors
+  }
+};
+
+const detectCompactMobileViewport = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  if (window.innerWidth < 768) return true;
+  const isTouchDevice = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  return isTouchDevice && window.innerHeight < 520;
+};
 
 const debounce = <T extends (...args: any[]) => any,>(func: T, delay: number) => {
   let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -132,7 +188,8 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
   };
 };
 
-const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpdateNote }) => {
+const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote }) => {
+  const [theme] = useTheme();
   const migratedContent = useMemo(() => {
     try {
       if (!note.content || !Array.isArray(note.content)) {
@@ -150,36 +207,46 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     }
   }, [note.id]);
 
-  const [currentNote, setCurrentNote] = useState<Note>({ ...note, content: migratedContent });
+  // Recover any locally persisted unsaved draft newer than the server timestamp
+  const initialDraftRecovery = useMemo(() => {
+    const baseNote: Note = { ...note, content: migratedContent };
+    const stored = readStoredDraft(note.id);
+    if (!stored) return { note: baseNote, recovered: false };
+    const serverTs = Date.parse(note.updated_at || '') || 0;
+    if (stored.savedAt > serverTs) {
+      return {
+        note: {
+          ...baseNote,
+          title: stored.title,
+          paper_style: stored.paper_style,
+          paper_color: stored.paper_color,
+          font_size: stored.font_size,
+          content: stored.content,
+        },
+        recovered: true,
+      };
+    }
+    clearStoredDraft(note.id);
+    return { note: baseNote, recovered: false };
+  }, [note.id]);
+
+  const [currentNote, setCurrentNote] = useState<Note>(initialDraftRecovery.note);
   const [activeTool, setActiveTool] = useState<Tool>(Tool.Text);
   const [lastDrawingTool, setLastDrawingTool] = useState<Tool>(Tool.Pen);
-  const [penColor, setPenColor] = useState(PEN_COLORS[0]);
+  const [penColor, setPenColor] = useState(() =>
+    theme === 'dark' && initialDraftRecovery.note.paper_color === 'white' ? PEN_COLORS[1] : PEN_COLORS[0]
+  );
   const [highlighterColor, setHighlighterColor] = useState(HIGHLIGHTER_COLORS[0]);
   const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTHS[1]);
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
-  const [isMobileView, setIsMobileView] = useState(window.innerWidth < 768);
-  const [isTouchViewport, setIsTouchViewport] = useState(() =>
-    typeof window !== 'undefined' &&
-    (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches || window.innerHeight < 520)
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>(
+    initialDraftRecovery.recovered ? 'saving' : 'saved'
   );
+  const [isMobileView, setIsMobileView] = useState(detectCompactMobileViewport);
   const [isInteracting, setIsInteracting] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [undoDepth, setUndoDepth] = useState(0);
-  const { viewportHeight, offsetTop, isKeyboardOpen } = useVisualViewport(isMobileView || isTouchViewport);
+  const { viewportHeight, offsetTop, isKeyboardOpen } = useVisualViewport(isMobileView);
   const edgeSwipeRef = useRef<{ id: number; x: number; y: number } | null>(null);
-
-  const isBrandNewEmptyNote = useMemo(() => {
-    const normalizedTitle = (note.title || '').trim();
-    const hasCustomTitle = Boolean(normalizedTitle && normalizedTitle !== 'Untitled Note');
-    const hasBody = migratedContent.some(
-      b =>
-        (b.type === 'canvas-text' && Boolean((b as CanvasTextBlock).content.replace(/<[^>]+>/g, '').trim())) ||
-        (b.type === 'canvas-drawing' && (b as CanvasDrawingBlock).paths.length > 0) ||
-        b.type === 'canvas-image' ||
-        b.type === 'audio'
-    );
-    return !hasCustomTitle && !hasBody;
-  }, [note.id]);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
@@ -230,8 +297,11 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
       }
       if (ok) {
         savedVersionRef.current = Math.max(savedVersionRef.current, version);
-        if (mountedRef.current && savedVersionRef.current >= dirtyVersionRef.current) {
-          setSaveStatus('saved');
+        if (savedVersionRef.current >= dirtyVersionRef.current) {
+          clearStoredDraft(noteToSave.id);
+          if (mountedRef.current) {
+            setSaveStatus('saved');
+          }
         }
         return true;
       }
@@ -251,10 +321,20 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     }, 500)
   ).current;
 
+  // Immediately persist any recovered local draft on mount
+  useEffect(() => {
+    if (!initialDraftRecovery.recovered) return;
+    dirtyVersionRef.current += 1;
+    const version = dirtyVersionRef.current;
+    draftRef.current = initialDraftRecovery.note;
+    void persistNote(initialDraftRecovery.note, version);
+  }, [initialDraftRecovery, persistNote]);
+
   useEffect(() => {
     mountedRef.current = true;
     const flushIfDirty = () => {
       if (dirtyVersionRef.current > savedVersionRef.current) {
+        writeStoredDraft(draftRef.current);
         debouncedOnUpdateNote.flush();
       }
     };
@@ -365,6 +445,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     setCurrentNote(prev => {
       const updatedNote = updater(prev);
       draftRef.current = updatedNote;
+      writeStoredDraft(updatedNote);
       debouncedOnUpdateNote(updatedNote, version);
       return updatedNote;
     });
@@ -451,12 +532,21 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
 
   const handlePaperStyleChange = (style: PaperStyle) => {
     updateNote(prev => ({ ...prev, paper_style: style }));
-    paperPopover.close();
+    if (!isMobileView) {
+      paperPopover.close();
+    }
   };
 
   const handlePaperColorChange = (color: 'white' | 'yellow') => {
     updateNote(prev => ({ ...prev, paper_color: color }));
-    paperPopover.close();
+    if (color === 'yellow' && penColor === PEN_COLORS[1]) {
+      setPenColor(PEN_COLORS[0]);
+    } else if (color === 'white' && theme === 'dark' && penColor === PEN_COLORS[0]) {
+      setPenColor(PEN_COLORS[1]);
+    }
+    if (!isMobileView) {
+      paperPopover.close();
+    }
   };
 
   const handleFontSizeChange = (size: FontSize) => {
@@ -608,12 +698,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
 
   useEffect(() => {
     const handleResize = () => {
-      setIsMobileView(window.innerWidth < 768);
-      setIsTouchViewport(
-        window.innerWidth < 768 ||
-        window.matchMedia('(pointer: coarse)').matches ||
-        window.innerHeight < 520
-      );
+      setIsMobileView(detectCompactMobileViewport());
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
@@ -669,7 +754,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     }
   };
 
-  const useFixedVisualViewport = isMobileView || (isTouchViewport && isKeyboardOpen);
+  const useFixedVisualViewport = isMobileView;
   const editorContainerStyle: React.CSSProperties | undefined = useFixedVisualViewport
     ? {
         height: viewportHeight ? `${viewportHeight}px` : '100dvh',
@@ -846,7 +931,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         isMobileView={isMobileView}
         isKeyboardOpen={isKeyboardOpen}
         viewportHeight={viewportHeight}
-        autoFocusOnMount={isBrandNewEmptyNote}
+        autoFocusOnMount={autoFocusOnMount}
         onInteractionStart={() => setIsInteracting(true)}
         onInteractionEnd={() => setIsInteracting(false)}
       />

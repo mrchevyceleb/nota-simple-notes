@@ -152,6 +152,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
   
   const [activeFolderId, setActiveFolderId] = useState<string>('all');
   const [activeNote, setActiveNote] = useState<NoteWithFolder | null>(null);
+  const [justCreatedNoteId, setJustCreatedNoteId] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
@@ -299,6 +300,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
   }, [allNotes, activeFolderId, folders, debouncedSearchQuery, searchTextMap]);
 
   const handleSelectNote = (note: NoteWithFolder) => {
+    setJustCreatedNoteId(null);
     setActiveNote(note);
     window.location.hash = `#/note/${note.id}`;
   };
@@ -330,8 +332,19 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
         folderName: folder?.name ?? 'Notes',
         folderColorIndex: folder?.color_index ?? (nonNegativeFolderIndex % FOLDER_COLOR_VALUES.length)
     };
+    setJustCreatedNoteId(newNoteWithFolder.id);
     setActiveNote(newNoteWithFolder);
-    window.location.hash = `#/note/${newNoteWithFolder.id}`;
+
+    // Consume any pending ?action=new query param and update the hash in one clean URL update
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('action')) {
+        params.delete('action');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}#/note/${newNoteWithFolder.id}`;
+        window.history.replaceState(null, '', nextUrl);
+    } else {
+        window.location.hash = `#/note/${newNoteWithFolder.id}`;
+    }
     return true;
   }, [activeFolderId, folders, addNote, onToast]);
 
@@ -342,14 +355,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
     if (params.get('action') === 'new') {
       initialActionChecked.current = true;
       initialUrlChecked.current = true;
-      void handleAddNote().then((created) => {
-        if (!created) return;
-        const nextParams = new URLSearchParams(window.location.search);
-        nextParams.delete('action');
-        const nextSearch = nextParams.toString();
-        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
-        window.history.replaceState(null, '', nextUrl);
-      });
+      void handleAddNote();
     } else {
       initialActionChecked.current = true;
     }
@@ -393,6 +399,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
   }
 
   const handleBackFromEditor = useCallback(() => {
+    setJustCreatedNoteId(null);
     setActiveNote(null);
     window.location.hash = '';
   }, []);
@@ -438,6 +445,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
             key={activeNote.id}
             note={activeNote}
             folderName={noteEditorFolderName}
+            autoFocusOnMount={activeNote.id === justCreatedNoteId}
             onBack={handleBackFromEditor}
             onUpdateNote={handleUpdateNote}
         />

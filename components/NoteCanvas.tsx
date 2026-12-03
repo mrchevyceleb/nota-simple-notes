@@ -98,6 +98,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   const textBlockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const textWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const sharedActivePointersRef = useRef<Set<number>>(new Set());
+  const sharedMultiTouchRef = useRef<boolean>(false);
   const previousToolRef = useRef<Tool>(activeTool);
   const hasAutoFocusedOnMountRef = useRef(false);
   const scaleRef = useRef(scale);
@@ -284,6 +285,30 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, [activeTool, isTextToolActive, firstTextBlockId, autoFocusOnMount, ensureCaretVisible]);
 
+  // Global pointer cleanup guarantees sharedActivePointersRef never retains stale IDs
+  // if a canvas segment unmounts mid-erase or a finger lifts outside the canvas.
+  useEffect(() => {
+    const clearPointer = (e: PointerEvent) => {
+      if (sharedActivePointersRef.current.delete(e.pointerId)) {
+        if (sharedActivePointersRef.current.size === 0) {
+          sharedMultiTouchRef.current = false;
+        }
+      }
+    };
+    const clearAllOnBlur = () => {
+      sharedActivePointersRef.current.clear();
+      sharedMultiTouchRef.current = false;
+    };
+    window.addEventListener('pointerup', clearPointer);
+    window.addEventListener('pointercancel', clearPointer);
+    window.addEventListener('blur', clearAllOnBlur);
+    return () => {
+      window.removeEventListener('pointerup', clearPointer);
+      window.removeEventListener('pointercancel', clearPointer);
+      window.removeEventListener('blur', clearAllOnBlur);
+    };
+  }, []);
+
   // Two-finger pan & midpoint-anchored pinch-to-zoom on touch screens
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -301,6 +326,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
 
     const handleTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 2) {
+        sharedMultiTouchRef.current = true;
         const { dist, midX, midY } = getTouchMetrics(e.touches[0], e.touches[1]);
         pinchStateRef.current = {
           startDist: Math.max(1, dist),
@@ -320,34 +346,43 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
 
       e.preventDefault();
       const { dist, midX, midY } = getTouchMetrics(e.touches[0], e.touches[1]);
-
-      const panDx = pinch.lastMidX - midX;
-      const panDy = pinch.lastMidY - midY;
-      scroller.scrollLeft += panDx;
-      scroller.scrollTop += panDy;
+      const prevMidX = pinch.lastMidX;
+      const prevMidY = pinch.lastMidY;
       pinch.lastMidX = midX;
       pinch.lastMidY = midY;
 
       const ratio = dist / pinch.startDist;
-      if (pinch.isZooming || Math.abs(ratio - 1) > 0.06) {
-        pinch.isZooming = true;
-        const prevScale = scaleRef.current;
-        const nextScale = Math.max(0.5, Math.min(3, Number((pinch.startScale * ratio).toFixed(3))));
-        if (Math.abs(nextScale - prevScale) > 0.002) {
-          // Keep the exact paper coordinate under the two-finger midpoint anchored as scale changes
-          const rect = scroller.getBoundingClientRect();
-          const viewX = midX - rect.left;
-          const viewY = midY - rect.top;
-          const contentX = (scroller.scrollLeft + viewX) / prevScale;
-          const contentY = (scroller.scrollTop + viewY) / prevScale;
+      const prevScale = scaleRef.current;
+      const shouldZoom = pinch.isZooming || Math.abs(ratio - 1) > 0.06;
 
+      if (shouldZoom) {
+        pinch.isZooming = true;
+        const nextScale = Math.max(0.5, Math.min(3, Number((pinch.startScale * ratio).toFixed(3))));
+        // Anchor directly from previous midpoint before panning so boundary clamping at prevScale never causes drift.
+        const rect = scroller.getBoundingClientRect();
+        const prevViewX = prevMidX - rect.left;
+        const prevViewY = prevMidY - rect.top;
+        const nextViewX = midX - rect.left;
+        const nextViewY = midY - rect.top;
+        const contentX = (scroller.scrollLeft + prevViewX) / prevScale;
+        const contentY = (scroller.scrollTop + prevViewY) / prevScale;
+        const targetLeft = Math.max(0, contentX * nextScale - nextViewX);
+        const targetTop = Math.max(0, contentY * nextScale - nextViewY);
+
+        if (Math.abs(nextScale - prevScale) > 0.002) {
           scaleRef.current = nextScale;
           setScale(nextScale);
           window.requestAnimationFrame(() => {
-            scroller.scrollLeft = Math.max(0, contentX * nextScale - viewX);
-            scroller.scrollTop = Math.max(0, contentY * nextScale - viewY);
+            scroller.scrollLeft = targetLeft;
+            scroller.scrollTop = targetTop;
           });
+        } else {
+          scroller.scrollLeft = targetLeft;
+          scroller.scrollTop = targetTop;
         }
+      } else {
+        scroller.scrollLeft += prevMidX - midX;
+        scroller.scrollTop += prevMidY - midY;
       }
     };
 
@@ -635,6 +670,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                   yOffset={yOffset}
                   scale={scale}
                   sharedActivePointersRef={sharedActivePointersRef}
+                  sharedMultiTouchRef={sharedMultiTouchRef}
                   className={`z-10 ${isDrawingToolActive && !isPopoverOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}
                   onDrawStart={onInteractionStart}
                   onDrawEnd={onInteractionEnd}

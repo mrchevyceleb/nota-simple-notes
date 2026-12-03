@@ -52,16 +52,16 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
         style={isMobileView ? {} : popoverStyle}
         className={
           isMobileView
-            ? 'absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md'
+            ? 'absolute bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md max-h-[calc(100%-0.75rem)] flex flex-col'
             : 'fixed z-50 w-72'
         }
       >
         <div
           ref={popoverRef}
           style={isMobileView ? { paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' } : undefined}
-          className={`w-full overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
+          className={`w-full overflow-y-auto min-h-0 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
             isMobileView
-              ? 'max-h-[calc(100%-1.5rem)] rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
+              ? 'rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
               : 'max-h-[calc(100dvh-2rem)] rounded-2xl p-3.5 animate-slide-in-down'
           }`}
         >
@@ -126,8 +126,10 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
               <div className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 mb-2 px-1">
                 Ink Color
               </div>
-              <div className="flex items-center justify-between gap-2 mb-3.5 px-1">
-                {palette.map(c => (
+              <div className="flex items-center justify-between gap-1.5 mb-3.5 px-0.5">
+                {palette.map(c => {
+                  const isLightSwatch = c.toLowerCase() === '#f8fafc' || c.toLowerCase() === '#fef9e7';
+                  return (
                   <button
                     key={c}
                     type="button"
@@ -141,14 +143,17 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
                         setActiveTool(Tool.Pen);
                       }
                     }}
-                    className={`h-9 w-9 rounded-full border-2 transition-all active:scale-90 ${
+                    className={`h-8 w-8 sm:h-9 sm:w-9 rounded-full border-2 transition-all active:scale-90 ${
                       currentDrawingColor === c
                         ? 'border-accent scale-110 ring-2 ring-accent/25 shadow-sm'
-                        : 'border-black/10 dark:border-white/15 hover:scale-110'
+                        : isLightSwatch
+                          ? 'border-charcoal/25 dark:border-white/35 hover:scale-110'
+                          : 'border-black/10 dark:border-white/15 hover:scale-110'
                     }`}
                     style={{ backgroundColor: c }}
                   />
-                ))}
+                  );
+                })}
               </div>
             </>
           )}
