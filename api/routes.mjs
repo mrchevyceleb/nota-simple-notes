@@ -85,9 +85,28 @@ function parseBoolean(value, fieldName) {
 
 async function listUserFolders(config, auth) {
   return restSelectAll(config, {
-    path: 'folders?select=id,name,color_index,created_at&order=created_at.asc',
+    path: 'folders?select=id,name,color_index,created_at&order=created_at.asc,id.asc',
     bearer: auth.userJwt,
   });
+}
+
+function findFolderByName(folders, rawName) {
+  const trimmed = rawName.trim();
+  const exact = folders.find(f => f.name.trim() === trimmed);
+  if (exact) return exact;
+
+  const lower = trimmed.toLowerCase();
+  const matches = folders.filter(f => f.name.trim().toLowerCase() === lower);
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    const labels = matches.map(f => `"${f.name}" (${f.id})`).join(', ');
+    throw new ApiError(
+      409,
+      'ambiguous_folder_name',
+      `Multiple folders match "${trimmed}" case-insensitively (${labels}). Pass exact casing or folder_id.`
+    );
+  }
+  return null;
 }
 
 async function resolveTargetFolder(config, auth, { folder_id, folder, allowDefault = false }) {
@@ -108,8 +127,7 @@ async function resolveTargetFolder(config, auth, { folder_id, folder, allowDefau
 
   if (folder !== undefined) {
     const name = parseFolderName(folder);
-    const needle = name.toLowerCase();
-    const found = folders.find(f => f.name.trim().toLowerCase() === needle);
+    const found = findFolderByName(folders, name);
     if (!found) {
       throw new ApiError(404, 'folder_not_found', `Folder "${name}" was not found.`);
     }
@@ -202,8 +220,8 @@ export async function handleListFolders(config, auth, url) {
     listUserFolders(config, auth),
     restSelectAll(config, {
       path: includeNotes
-        ? 'notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&order=is_pinned.desc,updated_at.desc'
-        : 'notes?select=id,folder_id',
+        ? 'notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&order=is_pinned.desc,updated_at.desc,id.asc'
+        : 'notes?select=id,folder_id&order=id.asc',
       bearer: auth.userJwt,
     }),
   ]);
@@ -286,7 +304,7 @@ export async function handleGetFolder(config, auth, folderId) {
       bearer: auth.userJwt,
     }),
     restSelectAll(config, {
-      path: `notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&folder_id=eq.${encodeURIComponent(id)}&order=is_pinned.desc,updated_at.desc`,
+      path: `notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&folder_id=eq.${encodeURIComponent(id)}&order=is_pinned.desc,updated_at.desc,id.asc`,
       bearer: auth.userJwt,
     }),
   ]);
@@ -408,7 +426,7 @@ export async function handleListNotes(config, auth, url) {
   if (folderIdParam) {
     resolvedFolderId = assertUuid(folderIdParam, 'folder_id');
   } else if (folderNameParam) {
-    const match = folders.find(f => f.name.trim().toLowerCase() === folderNameParam.trim().toLowerCase());
+    const match = findFolderByName(folders, folderNameParam);
     if (!match) {
       return { status: 200, body: { notes: [], total: 0, limit, offset } };
     }
@@ -417,7 +435,7 @@ export async function handleListNotes(config, auth, url) {
 
   const filters = [
     'select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at',
-    'order=is_pinned.desc,updated_at.desc',
+    'order=is_pinned.desc,updated_at.desc,id.asc',
   ];
   if (resolvedFolderId) {
     filters.push(`folder_id=eq.${encodeURIComponent(resolvedFolderId)}`);

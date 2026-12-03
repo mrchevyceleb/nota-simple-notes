@@ -82,10 +82,12 @@ export async function restRequest(config, {
 
 /**
  * Fetch all matching rows across PostgREST page boundaries (`PGRST_DB_MAX_ROWS=1000`)
- * so large notebooks never silently truncate.
+ * with stable deduplication by `id` and explicit failure if the safety cap is exceeded
+ * (so large notebooks never silently truncate).
  */
 export async function restSelectAll(config, { path, bearer, pageSize = 1000 }) {
   const all = [];
+  const seenIds = new Set();
   let start = 0;
 
   while (start < MAX_PAGINATED_ROWS) {
@@ -94,6 +96,7 @@ export async function restSelectAll(config, { path, bearer, pageSize = 1000 }) {
       method: 'GET',
       path,
       bearer,
+      prefer: 'count=exact',
       extraHeaders: {
         'Range-Unit': 'items',
         Range: `${start}-${end}`,
@@ -101,18 +104,30 @@ export async function restSelectAll(config, { path, bearer, pageSize = 1000 }) {
       returnMeta: true,
     });
     const rows = Array.isArray(data) ? data : [];
-    all.push(...rows);
-    if (rows.length < pageSize) break;
+    for (const row of rows) {
+      if (row && typeof row.id === 'string') {
+        if (seenIds.has(row.id)) continue;
+        seenIds.add(row.id);
+      }
+      all.push(row);
+    }
 
-    // Stop immediately if Content-Range reports we reached the total.
-    if (contentRange) {
-      const m = contentRange.match(/\/(\d+)$/);
-      if (m && all.length >= Number(m[1])) break;
+    const totalMatch = contentRange ? contentRange.match(/\/(\d+)$/) : null;
+    const reportedTotal = totalMatch ? Number(totalMatch[1]) : null;
+    if (rows.length < pageSize) {
+      return all;
+    }
+    if (reportedTotal !== null && start + rows.length >= reportedTotal) {
+      return all;
     }
     start += rows.length;
   }
 
-  return all;
+  throw new ApiError(
+    503,
+    'result_set_too_large',
+    `Account exceeds the ${MAX_PAGINATED_ROWS}-row scan limit; narrow your request with folder_id or pagination.`
+  );
 }
 
 /**

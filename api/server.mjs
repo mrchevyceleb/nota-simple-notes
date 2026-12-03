@@ -45,7 +45,7 @@ function loadConfig() {
 async function readJsonBody(req) {
   const contentLength = Number(req.headers['content-length']);
   if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
-    req.resume();
+    req.pause();
     throw new ApiError(
       413,
       'payload_too_large',
@@ -57,24 +57,18 @@ async function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
-    let oversized = false;
+    let settled = false;
 
-    req.on('data', chunk => {
+    const onData = chunk => {
+      if (settled) return;
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
-        oversized = true;
+        settled = true;
         chunks.length = 0;
-        return;
-      }
-      if (!oversized) {
-        chunks.push(chunk);
-      }
-    });
-
-    req.on('error', err => reject(err));
-
-    req.on('end', () => {
-      if (oversized) {
+        req.removeListener('data', onData);
+        req.removeListener('end', onEnd);
+        req.removeListener('error', onError);
+        req.pause();
         reject(new ApiError(
           413,
           'payload_too_large',
@@ -83,6 +77,18 @@ async function readJsonBody(req) {
         ));
         return;
       }
+      chunks.push(chunk);
+    };
+
+    const onError = err => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
       if (total === 0) {
         resolve({});
         return;
@@ -97,11 +103,15 @@ async function readJsonBody(req) {
       } catch {
         reject(new ApiError(400, 'invalid_json', 'Request body must be valid JSON.'));
       }
-    });
+    };
+
+    req.on('data', onData);
+    req.on('error', onError);
+    req.on('end', onEnd);
   });
 }
 
-function sendJson(res, status, body, extraHeaders = {}, headOnly = false) {
+function sendJson(res, status, body, extraHeaders = {}, headOnly = false, closeSocketAfter = null) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -111,6 +121,11 @@ function sendJson(res, status, body, extraHeaders = {}, headOnly = false) {
     'X-Frame-Options': 'DENY',
     ...extraHeaders,
   });
+  if (closeSocketAfter) {
+    res.once('finish', () => {
+      if (!closeSocketAfter.destroyed) closeSocketAfter.destroy();
+    });
+  }
   res.end(headOnly ? undefined : payload);
 }
 
@@ -231,7 +246,14 @@ const server = http.createServer(async (req, res) => {
     await dispatch(req, res, config);
   } catch (err) {
     if (err instanceof ApiError) {
-      sendJson(res, err.status, { error: err.code, message: err.message }, err.headers);
+      sendJson(
+        res,
+        err.status,
+        { error: err.code, message: err.message },
+        err.headers,
+        false,
+        err.status === 413 ? req : null
+      );
       return;
     }
     if (err instanceof URIError) {

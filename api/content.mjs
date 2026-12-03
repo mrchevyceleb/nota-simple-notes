@@ -11,8 +11,10 @@ const ALLOWED_HTML_TAGS = new Set([
   'blockquote', 'pre', 'code', 'hr', 'sub', 'sup',
 ]);
 const VOID_TAGS = new Set(['br', 'hr', 'img']);
+// Only non-void elements whose inner text should be dropped until their closing tag.
+// Void elements like <embed> are excluded here (and excluded from ALLOWED_HTML_TAGS) so they are dropped safely as a single tag.
 const DROP_CONTENT_TAGS = new Set([
-  'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'noscript', 'template',
+  'script', 'style', 'iframe', 'object', 'svg', 'math', 'noscript', 'template',
 ]);
 const ALLOWED_HTML_ATTRS = new Set(['style', 'class', 'href', 'src', 'alt', 'target', 'rel', 'data-checked']);
 
@@ -71,9 +73,9 @@ function sanitizeAttribute(name, rawVal) {
 
 /**
  * Strict linear-time O(N) state-machine HTML sanitizer.
- * - Never backtracks (immune to ReDoS on malformed input).
- * - Emits only structural allowlisted tags and escaped text (cannot reconstruct
- *   active tags like `<scr<script>ipt>` across stripped fragments).
+ * - Tracks last-seen positions for missing quotes so repeated malformed tags never rescan the suffix (strict O(N)).
+ * - Drops void disallowed elements (such as <embed>) cleanly without eating subsequent paragraphs.
+ * - Cannot reconstruct active markup across stripped tags.
  */
 export function sanitizeHtml(rawHtml) {
   if (typeof rawHtml !== 'string') {
@@ -84,6 +86,9 @@ export function sanitizeHtml(rawHtml) {
   const out = [];
   let i = 0;
   let skipUntilCloseTag = null;
+  let noDoubleQuoteFrom = Infinity;
+  let noSingleQuoteFrom = Infinity;
+  let noCommentCloseFrom = Infinity;
 
   while (i < len) {
     const ch = rawHtml[i];
@@ -99,12 +104,20 @@ export function sanitizeHtml(rawHtml) {
 
     // HTML comments: <!-- ... -->
     if (rawHtml.startsWith('<!--', i)) {
+      if (i + 4 >= noCommentCloseFrom) {
+        i = len;
+        continue;
+      }
       const closeIdx = rawHtml.indexOf('-->', i + 4);
-      i = closeIdx === -1 ? len : closeIdx + 3;
+      if (closeIdx === -1) {
+        noCommentCloseFrom = i + 4;
+        i = len;
+      } else {
+        i = closeIdx + 3;
+      }
       continue;
     }
 
-    // Check closing or opening tag structure starting at i
     let j = i + 1;
     let isClosing = false;
     if (j < len && rawHtml[j] === '/') {
@@ -122,13 +135,15 @@ export function sanitizeHtml(rawHtml) {
     while (j < len && isTagNameChar(rawHtml[j])) j += 1;
     const tag = rawHtml.slice(nameStart, j).toLowerCase();
 
-    // Parse attributes linearly until '>' (or unclosed EOF / stray '<')
     const attrs = [];
     let aborted = false;
+    let unclosedEof = false;
+
     while (j < len) {
       while (j < len && isWhitespace(rawHtml[j])) j += 1;
       if (j >= len) {
         aborted = true;
+        unclosedEof = true;
         break;
       }
       if (rawHtml[j] === '>') {
@@ -161,9 +176,18 @@ export function sanitizeHtml(rawHtml) {
           const quote = rawHtml[j];
           j += 1;
           const valStart = j;
-          const closeQ = rawHtml.indexOf(quote, j);
+          const noMoreFrom = quote === '"' ? noDoubleQuoteFrom : noSingleQuoteFrom;
+          let closeQ = -1;
+          if (j < noMoreFrom) {
+            closeQ = rawHtml.indexOf(quote, j);
+            if (closeQ === -1) {
+              if (quote === '"') noDoubleQuoteFrom = j;
+              else noSingleQuoteFrom = j;
+            }
+          }
           if (closeQ === -1) {
             aborted = true;
+            unclosedEof = true;
             break;
           }
           attrVal = rawHtml.slice(valStart, closeQ);
@@ -184,14 +208,22 @@ export function sanitizeHtml(rawHtml) {
     }
 
     if (aborted) {
-      // Malformed / unclosed tag: emit literal escaped '<' and advance past only '<'
-      // (or skip if inside dropped content tag).
-      if (!skipUntilCloseTag) out.push('&lt;');
-      i += 1;
+      if (!skipUntilCloseTag) {
+        if (unclosedEof) {
+          // Unclosed tag/quote runs to EOF: escape the remainder in one O(N) slice so we never rescan it.
+          out.push(escapeHtml(rawHtml.slice(i)));
+          i = len;
+        } else {
+          // Stray '<' before '>': escape this fragment up to the next '<' in one O(1) advance.
+          out.push(escapeHtml(rawHtml.slice(i, j)));
+          i = j;
+        }
+      } else {
+        i = unclosedEof ? len : j;
+      }
       continue;
     }
 
-    // Complete tag consumed [i..j)
     i = j;
 
     if (skipUntilCloseTag) {
@@ -226,18 +258,47 @@ export function sanitizeHtml(rawHtml) {
   return out.join('');
 }
 
+/**
+ * Convert Nota HTML (both API-generated `<p>/<br>` and browser contentEditable
+ * `Line 1<div>Line 2</div><div><br></div><div>Line 3</div>`) into faithful plain text
+ * preserving single line breaks and blank-line paragraph breaks for lossless round-tripping.
+ */
 export function htmlToPlainText(html) {
   if (!html || typeof html !== 'string') return '';
-  return html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6]|blockquote|pre)>/gi, '\n')
+  let text = html;
+
+  // 1. Blank lines inserted by contentEditable (`<div><br></div>`, `<p><br></p>`)
+  text = text.replace(/<(div|p)\b[^>]*>\s*<br\s*\/?>\s*<\/\1>/gi, '\u0000PARA\u0000');
+
+  // 2. Adjacent closing+opening div/li/h1-6/blockquote/pre = single newline (NOT paragraph gap!)
+  text = text.replace(/<\/(div|li|h[1-6]|blockquote|pre)>\s*<(div|li|h[1-6]|blockquote|pre)\b[^>]*>/gi, '\n');
+
+  // 3. Paragraph boundaries = double newline
+  text = text.replace(/<\/p>\s*<p\b[^>]*>/gi, '\n\n');
+  text = text.replace(/<p\b[^>]*>/gi, '\n\n');
+  text = text.replace(/<\/p>/gi, '\n\n');
+
+  // 4. Opening or closing line-level block next to inline text (`Buy milk<div>Call Sam</div>`) = single newline
+  text = text.replace(/<(div|li|h[1-6]|blockquote|pre)\b[^>]*>/gi, '\n');
+  text = text.replace(/<\/(div|li|h[1-6]|blockquote|pre)>/gi, '\n');
+  text = text.replace(/<hr\s*\/?>/gi, '\n\n');
+  text = text.replace(/<br\s*\/?>/gi, '\n');
+
+  // 5. Restore blank-line placeholders
+  text = text.replace(/\u0000PARA\u0000/g, '\n\n');
+
+  // 6. Strip remaining inline tags & decode entities
+  text = text
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&#39;/gi, "'");
+
+  return text
+    .replace(/\r\n?/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -254,6 +315,45 @@ export function makeCanvasTextBlock(html = '') {
     content: html,
     style: { bold: false, italic: false },
   };
+}
+
+/**
+ * Normalize any legacy DB blocks (`text` / `drawing`) to canvas blocks before applying API mutations
+ * so mixed legacy+canvas notes never hide content in the browser editor.
+ */
+export function normalizeExistingBlocks(existingBlocks) {
+  if (!Array.isArray(existingBlocks)) return [];
+  return existingBlocks.map((b, idx) => {
+    if (!b || typeof b !== 'object') return b;
+    if (b.type === 'text') {
+      return {
+        id: b.id || `text-${Date.now()}-${idx}`,
+        type: 'canvas-text',
+        x: 0,
+        y: 0,
+        width: 1600,
+        height: 800,
+        zIndex: 10,
+        content: typeof b.content === 'string' ? b.content : '',
+        style: b.style && typeof b.style === 'object'
+          ? { bold: Boolean(b.style.bold), italic: Boolean(b.style.italic) }
+          : { bold: false, italic: false },
+      };
+    }
+    if (b.type === 'drawing') {
+      return {
+        id: b.id || `drawing-${Date.now()}-${idx}`,
+        type: 'canvas-drawing',
+        x: 0,
+        y: 0,
+        width: typeof b.width === 'number' && b.width > 0 ? b.width : 1600,
+        height: typeof b.height === 'number' && b.height > 0 ? b.height : 2000,
+        zIndex: 5,
+        paths: Array.isArray(b.paths) ? b.paths : [],
+      };
+    }
+    return { ...b };
+  });
 }
 
 function parseGeometry(block, idx, defaults) {
@@ -319,6 +419,11 @@ export function validateStrokes(strokes) {
   });
 }
 
+/**
+ * Strictly accepts documented Nota canvas block types only (`canvas-text`, `canvas-drawing`,
+ * `canvas-image`, `audio`). Rejects legacy `text`/`drawing` types so agents cannot create
+ * mixed-format notes that hide content in the browser editor.
+ */
 export function validateRawContentBlocks(content) {
   if (!Array.isArray(content)) {
     throw new ApiError(400, 'invalid_content', 'content must be an array of Nota blocks.');
@@ -348,38 +453,11 @@ export function validateRawContentBlocks(content) {
       };
     }
 
-    if (block.type === 'text') {
-      if (block.content !== undefined && typeof block.content !== 'string') {
-        throw new ApiError(400, 'invalid_content', `Block ${idx} (text) content must be a string.`);
-      }
-      return {
-        id,
-        type: 'text',
-        content: sanitizeHtml(block.content || ''),
-        style: parseTextStyle(block.style, idx),
-      };
-    }
-
     if (block.type === 'canvas-drawing') {
       return {
         id,
         type: 'canvas-drawing',
         ...parseGeometry(block, idx, { x: 0, y: 0, width: 1600, height: 2000, zIndex: 5 }),
-        paths: validateStrokes(Array.isArray(block.paths) ? block.paths : []),
-      };
-    }
-
-    if (block.type === 'drawing') {
-      const width = block.width === undefined ? 1600 : block.width;
-      const height = block.height === undefined ? 2000 : block.height;
-      if (typeof width !== 'number' || !Number.isFinite(width) || width <= 0 || typeof height !== 'number' || !Number.isFinite(height) || height <= 0) {
-        throw new ApiError(400, 'invalid_content', `Block ${idx} (drawing) width and height must be positive numbers.`);
-      }
-      return {
-        id,
-        type: 'drawing',
-        width,
-        height,
         paths: validateStrokes(Array.isArray(block.paths) ? block.paths : []),
       };
     }
@@ -409,13 +487,17 @@ export function validateRawContentBlocks(content) {
       return { id, type: 'audio', src };
     }
 
-    throw new ApiError(400, 'invalid_content', `Block ${idx} has unsupported type "${block.type}".`);
+    throw new ApiError(
+      400,
+      'invalid_content',
+      `Block ${idx} has unsupported type "${block.type}". Use "canvas-text", "canvas-drawing", "canvas-image", or "audio".`
+    );
   });
 }
 
 export function applyTextUpdateToBlocks(existingBlocks, { mode, html }) {
-  const blocks = Array.isArray(existingBlocks) ? existingBlocks.map(b => ({ ...b })) : [];
-  const idx = blocks.findIndex(b => b && (b.type === 'canvas-text' || b.type === 'text'));
+  const blocks = normalizeExistingBlocks(existingBlocks);
+  const idx = blocks.findIndex(b => b && b.type === 'canvas-text');
   if (idx === -1) {
     return [makeCanvasTextBlock(html), ...blocks];
   }
@@ -428,8 +510,8 @@ export function applyTextUpdateToBlocks(existingBlocks, { mode, html }) {
 }
 
 export function appendStrokesToBlocks(existingBlocks, strokes) {
-  const blocks = Array.isArray(existingBlocks) ? existingBlocks.map(b => ({ ...b })) : [];
-  const idx = blocks.findIndex(b => b && (b.type === 'canvas-drawing' || b.type === 'drawing'));
+  const blocks = normalizeExistingBlocks(existingBlocks);
+  const idx = blocks.findIndex(b => b && b.type === 'canvas-drawing');
   if (idx === -1) {
     blocks.push({
       id: `drawing-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
@@ -450,7 +532,7 @@ export function appendStrokesToBlocks(existingBlocks, strokes) {
 
 export function clearDrawingsFromBlocks(existingBlocks) {
   if (!Array.isArray(existingBlocks)) return [];
-  return existingBlocks.filter(b => b && b.type !== 'canvas-drawing' && b.type !== 'drawing');
+  return normalizeExistingBlocks(existingBlocks).filter(b => b && b.type !== 'canvas-drawing');
 }
 
 export function extractNotePlainText(note) {
