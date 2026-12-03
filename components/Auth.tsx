@@ -29,11 +29,11 @@ const Auth: React.FC = () => {
     setMessage(null);
     setLoading('signup');
 
-    const { error } = await supabase.auth.signUp({ email, password });
+    const { data, error } = await supabase.auth.signUp({ email, password });
 
     if (error) {
       setError(error.message);
-    } else {
+    } else if (!data.session) {
       setMessage('Check your email for the confirmation link!');
     }
     setLoading(null);

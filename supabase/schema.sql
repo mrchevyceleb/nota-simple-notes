@@ -28,6 +28,8 @@ create index if not exists notes_folder_id_idx on public.notes (folder_id);
 alter table public.folders enable row level security;
 alter table public.notes enable row level security;
 
+revoke all on table public.folders, public.notes from anon;
+
 drop policy if exists "own folders" on public.folders;
 create policy "own folders" on public.folders
   for all to authenticated

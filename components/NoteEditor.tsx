@@ -18,11 +18,33 @@ interface NoteEditorProps {
 }
 
 const debounce = <T extends (...args: any[]) => any,>(func: T, delay: number) => {
-  let timeout: ReturnType<typeof setTimeout>;
-  return (...args: Parameters<T>): void => {
-    clearTimeout(timeout);
-    timeout = setTimeout(() => func(...args), delay);
+  let timeout: ReturnType<typeof setTimeout> | null = null;
+  let pendingArgs: Parameters<T> | null = null;
+
+  const debounced = (...args: Parameters<T>): void => {
+    pendingArgs = args;
+    if (timeout) clearTimeout(timeout);
+    timeout = setTimeout(() => {
+      timeout = null;
+      const argsToRun = pendingArgs;
+      pendingArgs = null;
+      if (argsToRun) func(...argsToRun);
+    }, delay);
   };
+
+  debounced.flush = (): void => {
+    if (timeout) {
+      clearTimeout(timeout);
+      timeout = null;
+    }
+    if (pendingArgs) {
+      const argsToRun = pendingArgs;
+      pendingArgs = null;
+      func(...argsToRun);
+    }
+  };
+
+  return debounced;
 };
 
 const areNotesEqual = (a: Note, b: Note) => {
@@ -88,12 +110,26 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const onUpdateNoteRef = useRef(onUpdateNote);
   useEffect(() => { onUpdateNoteRef.current = onUpdateNote; }, [onUpdateNote]);
 
+  const mountedRef = useRef(true);
   const debouncedOnUpdateNote = useRef(
     debounce((noteToSave: Note) => {
       onUpdateNoteRef.current(noteToSave);
-      setSaveStatus('saved');
+      if (mountedRef.current) setSaveStatus('saved');
     }, 1000)
   ).current;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      debouncedOnUpdateNote.flush();
+    };
+  }, [debouncedOnUpdateNote]);
+
+  const handleBack = useCallback(() => {
+    debouncedOnUpdateNote.flush();
+    onBack();
+  }, [debouncedOnUpdateNote, onBack]);
 
   useEffect(() => {
     if (isInteracting || saveStatus === 'saving') return;
@@ -212,7 +248,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         isRecording={isRecording}
         isDrawingPopoverOpen={drawingPopover.isOpen}
         isTextColorPopoverOpen={textColorPopover.isOpen}
-        onBack={onBack}
+        onBack={handleBack}
         onTitleChange={handleTitleChange}
         onToolChange={setActiveTool}
         onToggleDrawingPopover={drawingPopover.toggle}

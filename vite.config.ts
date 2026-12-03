@@ -25,10 +25,10 @@ export default defineConfig(() => {
             navigateFallback: '/index.html',
             // Cache all static assets
             globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-            // Network-first strategy for API calls (Supabase)
+            // Network-first strategy for Supabase REST/Storage API calls
             runtimeCaching: [
               {
-                urlPattern: /^https:\/\/.*\.supabase\.co\/.*/i,
+                urlPattern: /^https:\/\/(notadb\.stonelabs\.app|.*\.supabase\.co)\/(rest|storage)\/v1\/.*/i,
                 handler: 'NetworkFirst',
                 options: {
                   cacheName: 'supabase-api',

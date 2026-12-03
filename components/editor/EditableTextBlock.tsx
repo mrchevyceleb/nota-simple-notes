@@ -22,13 +22,24 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   registerRef,
 }) => {
   const ref = useRef<HTMLDivElement | null>(null);
+  const lastLocalContentRef = useRef<string | null>(null);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    if (block.content === lastLocalContentRef.current) return;
+    lastLocalContentRef.current = block.content;
     const sanitized = sanitizeHtml(block.content);
-    if (el.innerHTML !== sanitized && document.activeElement !== el) {
+    if (el.innerHTML !== sanitized) {
       el.innerHTML = sanitized;
+      if (document.activeElement === el) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
     }
   }, [block.content]);
 
@@ -53,7 +64,9 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
       onFocus={onFocus}
       onBlur={onBlur}
       onInput={(e) => {
-        onUpdate({ ...block, content: e.currentTarget.innerHTML });
+        const html = e.currentTarget.innerHTML;
+        lastLocalContentRef.current = html;
+        onUpdate({ ...block, content: html });
       }}
       data-placeholder="Start typing..."
       className={`prose prose-stone dark:prose-invert prose-img:rounded-xl prose-img:shadow-md prose-img:my-4 w-full max-w-4xl focus:outline-none font-body break-words min-h-[3em] rounded-md transition-all ${fontSizeClass}

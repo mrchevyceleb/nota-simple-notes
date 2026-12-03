@@ -6,7 +6,7 @@ Clean, minimal note-taking PWA with folders, canvas drawing, and real-time Supab
 
 - React 19 + TypeScript + Vite 6
 - Tailwind CSS v4 (via `@tailwindcss/postcss`) + `@tailwindcss/typography`
-- Supabase JS 2.44 (auth + realtime + storage)
+- Supabase JS 2.44 (auth + realtime + storage), backed by self-hosted Supabase (`notadb`) on self-hosted
 - `dompurify` for sanitizing rich text, `sharp` for image processing
 - PWA via `vite-plugin-pwa`
 - Express (`server.js`) for serving the production build (`npm start`)
@@ -25,6 +25,8 @@ components/
   editor/             Editor subcomponents
 hooks/                useTheme, useNoteTaker, useAudioRecorder, etc.
 services/contentMigration.ts   One-off content shape migrations
+supabase/             Schema and SQL migrations
+deploy/self-hosted/notadb/  Self-hosted Supabase stack kit for self-hosted
 supabaseClient.ts     Supabase client singleton
 constants.tsx         Default folders / icons / labels
 types.ts              Shared TS types
@@ -45,11 +47,19 @@ npm start         # Node/Express serve of dist/ (used when self-hosting)
 
 ## Env / Secrets
 
-`.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY`. Copy it to `.env.local` and fill in the values from the Supabase project (the `SB_` prefix convention dodges Vercel's "supabase" filter). Both are public browser values (the anon key is meant for browsers). The no-secret-in-bundle rule covers secrets only, so never put a secret, such as a service_role key, in a `VITE_` name.
+- Master secrets live in **secret-store on self-hosted** (`NOTADB_SUPABASE_*`, rendered to `0600` `~/.config/self-hosted-services/notadb.env` by `deploy/self-hosted/notadb/install.sh`). Never commit, print, or store secrets in GitHub.
+- `.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY` (the `SB_` prefix dodges Vercel's `supabase` env filter). Both are public browser values (`NOTADB_SUPABASE_URL` and `NOTADB_SUPABASE_ANON_KEY`); Postgres RLS enforces per-user access. Never put private secrets (such as `NOTADB_SUPABASE_SERVICE_ROLE_KEY`) in a `VITE_` variable or Vercel env.
+
+## Backend (Self-Hosted Supabase on self-hosted)
+
+- Dedicated `notadb` Docker Compose stack in `~/.local/share/notadb` (managed via `deploy/self-hosted/notadb/install.sh` and `deploy/self-hosted/notadb/dc`), isolated on subnet `192.0.2.0/24`, gateway `127.0.0.1:3000`, Postgres `127.0.0.1:3000`.
+- Exposed over public HTTPS at `https://supabase.example.com` via the `self-hosted-apps` Cloudflare tunnel (API paths `/rest/v1/`, `/auth/v1/`, `/storage/v1/`, `/realtime/v1/` only; Studio is not publicly exposed).
+- Email/password signups are open with `ENABLE_EMAIL_AUTOCONFIRM=true` so signup works without outbound SMTP.
 
 ## Deploy
 
-Vercel. `vercel.json` builds with Vite, output `dist/`, SPA rewrites for non-`/assets/` paths, and sets `git.deploymentEnabled` to false, so a merge to `main` does not start a build. The project's own Git connection is a dashboard setting that this file does not change. Deploy with the Vercel CLI from a git archive.
+- Hosted on the **Stone Labs** Vercel team (`team: "personal"` in assistant-mcp `vercel` router), live at `https://notes.example.com`.
+- `vercel.json` builds with Vite (`dist/`), configures SPA rewrites for non-`/assets/` paths, and sets `git.deploymentEnabled: false` so pushes do not trigger unintended Git builds; deploy from `main` via assistant-mcp `vercel` (`deploy_repo`) or Vercel CLI.
 
 ## Quirks
 

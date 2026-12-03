@@ -4,26 +4,31 @@
 
 # Nota - Simple Notes
 
-A clean, minimal note-taking app with folders, canvas drawing, and real-time sync powered by Supabase.
+A clean, minimal note-taking PWA with folders, infinite-canvas drawing, and real-time sync powered by self-hosted Supabase.
 
-## Setup
+## Architecture
 
-1. Clone the repository
-2. Install dependencies: `npm install`
-3. Copy `.env.example` to `.env.local` and fill in your Supabase project URL and anon key:
-   ```
-   cp .env.example .env.local
-   ```
-4. Start development server: `npm run dev`
-5. Build for production: `npm run build`
-6. Start production server: `npm start`
+- **Frontend:** React + TypeScript + Vite PWA deployed on the Stone Labs Vercel team (`https://notes.example.com`).
+- **Backend / Database:** Dedicated self-hosted Supabase stack (`notadb`) on self-hosted, exposed over HTTPS at `https://supabase.example.com` via the `self-hosted-apps` Cloudflare tunnel. See [`deploy/self-hosted/notadb/README.md`](deploy/self-hosted/notadb/README.md).
+- **Secrets:** Stored in secret-store on self-hosted (`NOTADB_SUPABASE_*`). Only the public `VITE_SB_URL` and `VITE_SB_ANON_KEY` are placed in Vercel environment variables or local `.env.local`.
 
 ## Run Locally
 
 **Prerequisites:** Node.js
 
-1. Install dependencies:
-   `npm install`
-2. Copy `.env.example` to `.env.local` and configure your Supabase credentials
-3. Run the app:
-   `npm run dev`
+1. Clone the repository and install dependencies:
+   ```bash
+   npm install
+   ```
+2. Copy `.env.example` to `.env.local` and set `VITE_SB_URL` and `VITE_SB_ANON_KEY` (public client values from secret-store on self-hosted: `NOTADB_SUPABASE_URL` and `NOTADB_SUPABASE_ANON_KEY`):
+   ```bash
+   cp .env.example .env.local
+   ```
+3. Start the development server:
+   ```bash
+   npm run dev
+   ```
+4. Build for production:
+   ```bash
+   npm run build
+   ```
