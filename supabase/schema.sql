@@ -71,9 +71,26 @@ create table if not exists public.mfa_recovery_codes (
   used_at timestamptz
 );
 
--- Ensure column exists if re-running schema.sql over an earlier mfa_recovery_codes table
+-- Ensure factor_id exists, backfilled unambiguously, and NOT NULL when re-running schema.sql over an earlier table
 alter table public.mfa_recovery_codes
   add column if not exists factor_id uuid references auth.mfa_factors (id) on delete cascade;
+
+update public.mfa_recovery_codes rc
+set factor_id = single_factor.factor_id
+from (
+  select user_id, min(id::text)::uuid as factor_id
+  from auth.mfa_factors
+  where status = 'verified'
+  group by user_id
+  having count(*) = 1
+) as single_factor
+where rc.factor_id is null
+  and rc.user_id = single_factor.user_id;
+
+delete from public.mfa_recovery_codes where factor_id is null;
+
+alter table public.mfa_recovery_codes
+  alter column factor_id set not null;
 
 create index if not exists mfa_recovery_codes_user_id_idx on public.mfa_recovery_codes (user_id);
 create index if not exists mfa_recovery_codes_factor_id_idx on public.mfa_recovery_codes (factor_id);

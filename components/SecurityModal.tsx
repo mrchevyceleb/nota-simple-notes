@@ -189,16 +189,25 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     });
 
     return () => {
-      const prev = previousFocusRef.current;
-      if (prev && document.contains(prev)) {
-        const rect = prev.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth) {
-          prev.focus();
+      const isVisibleTarget = (el: HTMLElement | null): el is HTMLElement => {
+        if (!el || !document.contains(el)) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth;
+      };
+      if (isVisibleTarget(previousFocusRef.current)) {
+        previousFocusRef.current.focus();
+        return;
+      }
+      const candidates = [
+        document.querySelector<HTMLElement>('button[data-security-trigger="true"]'),
+        document.querySelector<HTMLElement>('button[aria-label="Open menu"]'),
+      ];
+      for (const candidate of candidates) {
+        if (isVisibleTarget(candidate)) {
+          candidate.focus();
           return;
         }
       }
-      const fallbackMenuBtn = document.querySelector<HTMLElement>('button[aria-label="Open menu"]');
-      fallbackMenuBtn?.focus();
     };
   }, [isOpen, loadMfaState, loadApiKeys]);
 
@@ -294,13 +303,18 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
   };
 
   const mintRecoveryBatch = async () => {
-    const codes = await generateRecoveryCodes();
-    setFreshRecoveryCodes(codes.recovery_codes);
-    setPendingRecoveryRetry(false);
-    setRecoveryRemaining(codes.remaining_count);
-    setRecoveryTotal(codes.total_count);
-    setCopiedCodes(false);
-    setDownloadedCodes(false);
+    setGeneratingRecoveryCodes(true);
+    try {
+      const codes = await generateRecoveryCodes();
+      setFreshRecoveryCodes(codes.recovery_codes);
+      setPendingRecoveryRetry(false);
+      setRecoveryRemaining(codes.remaining_count);
+      setRecoveryTotal(codes.total_count);
+      setCopiedCodes(false);
+      setDownloadedCodes(false);
+    } finally {
+      setGeneratingRecoveryCodes(false);
+    }
   };
 
   const handleVerifyEnrollment = async (e: React.FormEvent) => {
@@ -1038,7 +1052,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                         key={k.id}
                         className={`p-3.5 rounded-2xl border flex flex-col gap-2 ${
                           isRevoked
-                            ? 'bg-paper/50 dark:bg-paper-dark/40 border-chrome/40 dark:border-border-dark/40 opacity-65'
+                            ? 'bg-chrome/25 dark:bg-paper-dark/55 border-chrome/55 dark:border-border-dark/45'
                             : 'bg-paper dark:bg-paper-dark border-chrome/70 dark:border-border-dark/70'
                         }`}
                       >
@@ -1050,13 +1064,13 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                               </span>
                               <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
                                 isRevoked
-                                  ? 'bg-charcoal/10 dark:bg-white/10 text-charcoal/65 dark:text-text-dark/65'
+                                  ? 'bg-charcoal/12 dark:bg-white/12 text-charcoal/80 dark:text-text-dark/80'
                                   : 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
                               }`}>
                                 {isRevoked ? 'Revoked' : 'Active'}
                               </span>
                             </div>
-                            <div className="flex items-center gap-2 mt-1 text-xs text-charcoal/55 dark:text-text-dark/55 flex-wrap">
+                            <div className="flex items-center gap-2 mt-1 text-xs text-charcoal/75 dark:text-text-dark/75 flex-wrap">
                               <code className="font-mono">{k.key_prefix}…</code>
                               <span>·</span>
                               <span>

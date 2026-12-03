@@ -353,6 +353,7 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
                     {onOpenSecurity && (
                         <button
                             type="button"
+                            data-security-trigger="true"
                             onClick={onOpenSecurity}
                             className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/75 dark:bg-charcoal-dark/75 border border-chrome/65 dark:border-border-dark/60 hover:border-accent/50 hover:bg-white dark:hover:bg-charcoal-dark active:scale-[0.98] transition-all text-left"
                         >
