@@ -263,8 +263,10 @@ export async function authenticateUserJwt(req, url, config, { requireMfa = true 
   const verifiedFactorIds = Array.isArray(liveState.verified_factor_ids) ? liveState.verified_factor_ids : [];
   const hasVerifiedMfa = verifiedFactorIds.length > 0;
   const liveAal = typeof liveState.live_aal === 'string' ? liveState.live_aal : 'aal1';
+  const tokenAal = typeof payload.aal === 'string' ? payload.aal : 'aal1';
+  const effectiveAal = (tokenAal === 'aal2' && liveAal === 'aal2') ? 'aal2' : 'aal1';
 
-  if (requireMfa && hasVerifiedMfa && liveAal !== 'aal2') {
+  if (requireMfa && hasVerifiedMfa && effectiveAal !== 'aal2') {
     throw new ApiError(
       403,
       'mfa_required',
@@ -279,7 +281,7 @@ export async function authenticateUserJwt(req, url, config, { requireMfa = true 
     userId: user.id,
     sessionId: payload.session_id,
     email: typeof user.email === 'string' ? user.email : null,
-    aal: liveAal,
+    aal: effectiveAal,
     hasVerifiedMfa,
     verifiedFactorIds,
     factors,

@@ -275,7 +275,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
         )}
 
         {error && (
-          <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-coral/10 border border-coral/25 text-center text-xs font-medium text-coral">
+          <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800/70 text-center text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
             {error}
           </div>
         )}

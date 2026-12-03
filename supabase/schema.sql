@@ -64,12 +64,16 @@ create unique index if not exists api_keys_one_active_managed_slot_idx
 create table if not exists public.mfa_recovery_codes (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users (id) on delete cascade,
-  factor_id uuid references auth.mfa_factors (id) on delete cascade,
+  factor_id uuid not null references auth.mfa_factors (id) on delete cascade,
   code_salt text not null,
   code_hash text not null,
   created_at timestamptz not null default now(),
   used_at timestamptz
 );
+
+-- Ensure column exists if re-running schema.sql over an earlier mfa_recovery_codes table
+alter table public.mfa_recovery_codes
+  add column if not exists factor_id uuid references auth.mfa_factors (id) on delete cascade;
 
 create index if not exists mfa_recovery_codes_user_id_idx on public.mfa_recovery_codes (user_id);
 create index if not exists mfa_recovery_codes_factor_id_idx on public.mfa_recovery_codes (factor_id);
@@ -167,7 +171,10 @@ as $$
             and s.user_id = auth.uid()
             and (s.not_after is null or s.not_after > now())
             and (
-              s.aal = 'aal2'
+              (
+                coalesce(auth.jwt() ->> 'aal', '') = 'aal2'
+                and s.aal = 'aal2'
+              )
               or not exists (
                 select 1
                 from auth.mfa_factors f
@@ -223,8 +230,11 @@ $$;
 revoke all on function public.get_live_session_state(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.get_live_session_state(uuid, uuid) to service_role;
 
+drop function if exists public.replace_mfa_recovery_codes(uuid, uuid, jsonb);
+
 create or replace function public.replace_mfa_recovery_codes(
   p_user_id uuid,
+  p_session_id uuid,
   p_factor_id uuid,
   p_codes jsonb
 )
@@ -237,6 +247,17 @@ declare
   v_count integer := 0;
 begin
   perform pg_advisory_xact_lock(hashtext('mfa_rc:' || p_user_id::text));
+
+  if not exists (
+    select 1
+    from auth.sessions s
+    where s.id = p_session_id
+      and s.user_id = p_user_id
+      and s.aal = 'aal2'
+      and (s.not_after is null or s.not_after > now())
+  ) then
+    raise exception 'live aal2 session required to replace recovery codes' using errcode = '42501';
+  end if;
 
   if not exists (
     select 1
@@ -267,8 +288,8 @@ begin
 end;
 $$;
 
-revoke all on function public.replace_mfa_recovery_codes(uuid, uuid, jsonb) from public, anon, authenticated;
-grant execute on function public.replace_mfa_recovery_codes(uuid, uuid, jsonb) to service_role;
+revoke all on function public.replace_mfa_recovery_codes(uuid, uuid, uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.replace_mfa_recovery_codes(uuid, uuid, uuid, jsonb) to service_role;
 
 create or replace function public.complete_mfa_recovery(
   p_user_id uuid,
@@ -302,12 +323,9 @@ begin
   where rc.id = p_code_id
     and rc.user_id = p_user_id
     and rc.used_at is null
-    and (
-      rc.factor_id is null
-      or exists (
-        select 1 from auth.mfa_factors f
-        where f.id = rc.factor_id and f.user_id = p_user_id and f.status = 'verified'
-      )
+    and exists (
+      select 1 from auth.mfa_factors f
+      where f.id = rc.factor_id and f.user_id = p_user_id and f.status = 'verified'
     )
   returning rc.id into v_claimed;
 
@@ -358,14 +376,14 @@ create or replace function public.record_delete_event()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, auth
 as $$
 begin
-  if old.user_id is not null then
+  if old.user_id is not null and exists (select 1 from auth.users where id = old.user_id) then
     insert into public.delete_events (user_id, entity_type, entity_id)
     values (old.user_id, tg_argv[0], old.id);
+    delete from public.delete_events where created_at < now() - interval '1 hour';
   end if;
-  delete from public.delete_events where created_at < now() - interval '1 hour';
   return old;
 end;
 $$;
@@ -416,8 +434,31 @@ create policy "own notes" on public.notes
   );
 
 drop policy if exists "own api keys" on public.api_keys;
-create policy "own api keys" on public.api_keys
-  for all to authenticated
+drop policy if exists "own api keys select" on public.api_keys;
+drop policy if exists "own api keys insert" on public.api_keys;
+drop policy if exists "own api keys update" on public.api_keys;
+drop policy if exists "own api keys delete" on public.api_keys;
+
+create policy "own api keys select" on public.api_keys
+  for select to authenticated
+  using (
+    user_id = auth.uid()
+    and public.mfa_satisfied()
+    and coalesce(auth.jwt() ->> 'iss', '') <> 'nota-api'
+  );
+
+create policy "own api keys insert" on public.api_keys
+  for insert to authenticated
+  with check (
+    user_id = auth.uid()
+    and owner_email is null
+    and managed_slot is null
+    and public.mfa_satisfied()
+    and coalesce(auth.jwt() ->> 'iss', '') <> 'nota-api'
+  );
+
+create policy "own api keys update" on public.api_keys
+  for update to authenticated
   using (
     user_id = auth.uid()
     and public.mfa_satisfied()
@@ -425,7 +466,14 @@ create policy "own api keys" on public.api_keys
   )
   with check (
     user_id = auth.uid()
-    and owner_email is null
+    and public.mfa_satisfied()
+    and coalesce(auth.jwt() ->> 'iss', '') <> 'nota-api'
+  );
+
+create policy "own api keys delete" on public.api_keys
+  for delete to authenticated
+  using (
+    user_id = auth.uid()
     and managed_slot is null
     and public.mfa_satisfied()
     and coalesce(auth.jwt() ->> 'iss', '') <> 'nota-api'

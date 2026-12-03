@@ -125,6 +125,16 @@ const App: React.FC = () => {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
+  const setRecoveredState = useCallback((userId: string | null, value: boolean) => {
+    setRecoveredFromMfa(value);
+    if (!userId) return;
+    try {
+      const key = `nota_mfa_recovered_${userId}`;
+      if (value) sessionStorage.setItem(key, '1');
+      else sessionStorage.removeItem(key);
+    } catch {}
+  }, []);
+
   const checkMfaAssurance = useCallback(async (activeSession: Session | null) => {
     const checkSeq = ++mfaCheckSeqRef.current;
 
@@ -159,6 +169,15 @@ const App: React.FC = () => {
       const hasLiveMfa = liveVerifiedFactors.length > 0 || aalResult.data.nextLevel === 'aal2';
       const needsMfa = hasLiveMfa && aalResult.data.currentLevel !== 'aal2';
 
+      if (hasLiveMfa) {
+        setRecoveredState(activeSession.user.id, false);
+      } else {
+        try {
+          const remembered = sessionStorage.getItem(`nota_mfa_recovered_${activeSession.user.id}`) === '1';
+          if (remembered) setRecoveredFromMfa(true);
+        } catch {}
+      }
+
       setMfaGate({
         status: needsMfa ? 'required' : 'clear',
         accessToken: token,
@@ -172,7 +191,7 @@ const App: React.FC = () => {
       }
       setMfaGate({ status: 'error', accessToken: token, sessionId: claims.sessionId, aal: claims.aal, mfaEnabled: false });
     }
-  }, []);
+  }, [setRecoveredState]);
 
   useEffect(() => {
     if (supabaseInitError) {
@@ -249,16 +268,16 @@ const App: React.FC = () => {
       supabase.realtime.setAuth(nextSession.access_token);
     }
     setSession(nextSession);
-    setRecoveredFromMfa(true);
+    setRecoveredState(nextSession?.user?.id ?? null, true);
     await checkMfaAssurance(nextSession);
-  }, [session, checkMfaAssurance]);
+  }, [session, checkMfaAssurance, setRecoveredState]);
 
   const handleMfaChanged = useCallback((enabled: boolean) => {
     setMfaGate(prev => ({ ...prev, mfaEnabled: enabled }));
     if (enabled) {
-      setRecoveredFromMfa(false);
+      setRecoveredState(sessionRef.current?.user?.id ?? null, false);
     }
-  }, []);
+  }, [setRecoveredState]);
 
   const currentClaims = readJwtClaims(session?.access_token);
   // Allow seamless UI continuity ONLY across in-place non-downgrading refreshes of the exact same verified session_id
@@ -342,7 +361,7 @@ const App: React.FC = () => {
         onToast={addToast}
         mfaEnabled={mfaGate.mfaEnabled}
         recoveredFromMfa={recoveredFromMfa}
-        onDismissRecoveredBanner={() => setRecoveredFromMfa(false)}
+        onDismissRecoveredBanner={() => setRecoveredState(session.user.id, false)}
         onMfaChanged={handleMfaChanged}
       />
     );

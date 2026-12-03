@@ -218,6 +218,8 @@ export const useNoteTaker = (session: Session | null) => {
   
 
   const accessToken = session?.access_token ?? null;
+  const accessTokenRef = useRef<string | null>(accessToken);
+  accessTokenRef.current = accessToken;
 
   useEffect(() => {
     if (accessToken) {
@@ -227,8 +229,8 @@ export const useNoteTaker = (session: Session | null) => {
 
   useEffect(() => {
     if (!userId) return;
-    if (accessToken) {
-      supabase.realtime.setAuth(accessToken);
+    if (accessTokenRef.current) {
+      supabase.realtime.setAuth(accessTokenRef.current);
     }
 
     const applyNoteDeletion = (deletedId: string | undefined) => {
@@ -353,7 +355,7 @@ export const useNoteTaker = (session: Session | null) => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [userId, accessToken, getNoteWrite, applyServerNote]); 
+  }, [userId, getNoteWrite, applyServerNote]); 
 
 
   const addFolder = useCallback(async (name: string): Promise<string | null> => {

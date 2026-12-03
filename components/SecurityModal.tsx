@@ -90,6 +90,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
 
   // One-time recovery codes reveal / retry gate (cannot be accidentally dismissed!)
   const [freshRecoveryCodes, setFreshRecoveryCodes] = useState<string[] | null>(null);
+  const [generatingRecoveryCodes, setGeneratingRecoveryCodes] = useState(false);
   const [pendingRecoveryRetry, setPendingRecoveryRetry] = useState(false);
   const [copiedCodes, setCopiedCodes] = useState(false);
   const [downloadedCodes, setDownloadedCodes] = useState(false);
@@ -111,8 +112,9 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
   const hasVerifiedMfa = verifiedFactors.length > 0;
-  // Block closing modal while one-time recovery codes are waiting to be generated or acknowledged
-  const dismissLocked = Boolean(freshRecoveryCodes || pendingRecoveryRetry || (mfaBusy && enrollment));
+  // Block closing modal while recovery codes are actively generating or shown for one-time saving.
+  // On retry failure, the retry screen provides an explicit exit button so the user is never trapped.
+  const dismissLocked = Boolean(freshRecoveryCodes || generatingRecoveryCodes || pendingRecoveryRetry);
 
   const loadMfaState = useCallback(async () => {
     setMfaLoading(true);
@@ -169,6 +171,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     setEnrollment(null);
     setVerifyCode('');
     setFreshRecoveryCodes(null);
+    setGeneratingRecoveryCodes(false);
     setPendingRecoveryRetry(false);
     setCopiedCodes(false);
     setDownloadedCodes(false);
@@ -186,7 +189,16 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     });
 
     return () => {
-      previousFocusRef.current?.focus();
+      const prev = previousFocusRef.current;
+      if (prev && document.contains(prev)) {
+        const rect = prev.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth) {
+          prev.focus();
+          return;
+        }
+      }
+      const fallbackMenuBtn = document.querySelector<HTMLElement>('button[aria-label="Open menu"]');
+      fallbackMenuBtn?.focus();
     };
   }, [isOpen, loadMfaState, loadApiKeys]);
 
@@ -296,6 +308,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
     if (!enrollment || verifyCode.length !== 6 || mfaBusy) return;
 
     setMfaBusy(true);
+    setGeneratingRecoveryCodes(true);
     setMfaError(null);
     try {
       const { error: verifyError } = await supabase.auth.mfa.challengeAndVerify({
@@ -303,6 +316,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
         code: verifyCode,
       });
       if (verifyError) {
+        setGeneratingRecoveryCodes(false);
         throw new Error('That 6-digit code did not match. Wait for the next code and try again.');
       }
 
@@ -315,14 +329,17 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
       setVerifyCode('');
       await loadMfaState();
 
-      // Immediately mint 8 single-use recovery codes; keep modal locked until saved or retried!
+      // Immediately mint 8 single-use recovery codes while dismiss remains locked!
       try {
         await mintRecoveryBatch();
       } catch (rcErr) {
         setPendingRecoveryRetry(true);
         setMfaError(rcErr instanceof Error ? rcErr.message : 'Could not generate recovery codes.');
+      } finally {
+        setGeneratingRecoveryCodes(false);
       }
     } catch (err) {
+      setGeneratingRecoveryCodes(false);
       setMfaError(err instanceof Error ? err.message : 'Verification failed.');
       setVerifyCode('');
     } finally {
@@ -561,7 +578,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
           {activeTab === '2fa' || dismissLocked ? (
             <>
               {mfaError && (
-                <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-coral/10 border border-coral/25 text-xs font-medium text-coral">
+                <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800/70 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
                   {mfaError}
                 </div>
               )}
@@ -571,7 +588,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                   Loading two-factor status…
                 </div>
               ) : pendingRecoveryRetry ? (
-                /* Explicit recovery-code generation retry so enrollment never strands user without codes */
+                /* Explicit recovery-code generation retry with safe exit so user is never trapped */
                 <div className="space-y-4">
                   <div className="p-4 rounded-2xl bg-amber-500/12 border border-amber-500/35 space-y-2">
                     <h3 className="text-sm font-bold text-amber-900 dark:text-amber-200">
@@ -581,14 +598,27 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                       Your authenticator app is active, but we couldn&apos;t finish creating your backup recovery codes. Retry below so you always have a way back in if you lose your phone.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={mfaBusy}
-                    onClick={handleRetryRecoveryGeneration}
-                    className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-[#1D63B8] hover:bg-[#1854A0] text-white font-semibold text-sm shadow-sm active:scale-[0.98] disabled:opacity-50 transition-all"
-                  >
-                    {mfaBusy ? 'Generating recovery codes…' : 'Retry Generating Recovery Codes'}
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={mfaBusy}
+                      onClick={handleRetryRecoveryGeneration}
+                      className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-[#1D63B8] hover:bg-[#1854A0] text-white font-semibold text-sm shadow-sm active:scale-[0.98] disabled:opacity-50 transition-all"
+                    >
+                      {mfaBusy ? 'Generating recovery codes…' : 'Retry Generating Recovery Codes'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mfaBusy}
+                      onClick={() => {
+                        setPendingRecoveryRetry(false);
+                        setMfaError(null);
+                      }}
+                      className="w-full min-h-[44px] py-2 px-4 rounded-xl border border-chrome dark:border-border-dark text-xs font-semibold text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                    >
+                      Continue for now (generate codes later)
+                    </button>
+                  </div>
                 </div>
               ) : freshRecoveryCodes ? (
                 /* One-time Recovery Codes Reveal (protected across every dismissal path) */
@@ -748,7 +778,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                         Two-Factor Authentication is On
                       </h3>
                       <p className="text-xs text-emerald-900/80 dark:text-emerald-200/80 leading-relaxed">
-                        Every sign-in requires your authenticator code. Password-only tokens are refused by both the database and API.
+                        Every sign-in needs your authenticator code. Nobody can get into your notes with just a password.
                       </p>
                     </div>
                   </div>
@@ -900,7 +930,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                       Protect your notes with an authenticator app
                     </h3>
                     <p className="text-xs sm:text-sm text-charcoal/70 dark:text-text-dark/70 leading-relaxed">
-                      Once turned on, signing in takes your password plus a 6-digit code from your phone. Direct API and database calls with only a password are automatically blocked, and you&apos;ll get 8 recovery codes so you can never lock yourself out.
+                      Once turned on, signing in takes your password plus a 6-digit code from your phone. Nobody can get in with only a password, and you&apos;ll get 8 backup recovery codes so you can never lock yourself out.
                     </p>
                     <button
                       type="button"
@@ -918,32 +948,32 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
             /* Agent API Keys Tab */
             <div className="space-y-4">
               {keysError && (
-                <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-coral/10 border border-coral/25 text-xs font-medium text-coral">
+                <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800/70 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
                   {keysError}
                 </div>
               )}
 
               <p className="text-xs text-charcoal/65 dark:text-text-dark/65 leading-relaxed">
-                Agent API keys let tools like TARDIS read and edit only your notes over HTTPS. Only SHA-256 hashes are stored on the server — revoking a key stops it immediately.
+                API keys let your agents like TARDIS read and edit only your notes over HTTPS. We never save your full key, and revoking one stops it right away.
               </p>
 
               {/* One-time reveal of newly created API key */}
               {createdSecret && (
-                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                  <div className="flex items-center justify-between gap-2 -my-1.5">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300 truncate">
                       New Key: {createdSecret.name}
                     </h3>
                     <button
                       type="button"
                       onClick={() => setCreatedSecret(null)}
-                      className="min-h-[44px] px-3 -mr-2 rounded-xl text-xs font-semibold text-amber-900/80 dark:text-amber-200/80 hover:bg-amber-500/15 transition-colors"
+                      className="shrink-0 min-h-[44px] px-2.5 -mr-1.5 rounded-xl text-xs font-semibold text-amber-900/80 dark:text-amber-200/80 hover:bg-amber-500/15 transition-colors"
                     >
                       Dismiss
                     </button>
                   </div>
-                  <p className="text-xs text-amber-900/80 dark:text-amber-200/80">
-                    Copy this credential now — it is hashed on the server and will never be displayed again.
+                  <p className="text-xs text-amber-900/80 dark:text-amber-200/80 leading-relaxed">
+                    Copy this key now — you won&apos;t be able to view it again once you close this box.
                   </p>
                   <div className="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-charcoal-dark border border-amber-500/30">
                     <code className="flex-1 text-xs font-mono text-charcoal dark:text-text-dark break-all select-all">
@@ -1029,7 +1059,13 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                             <div className="flex items-center gap-2 mt-1 text-xs text-charcoal/55 dark:text-text-dark/55 flex-wrap">
                               <code className="font-mono">{k.key_prefix}…</code>
                               <span>·</span>
-                              <span>{formatRelativeDate(k.last_used_at)}</span>
+                              <span>
+                                {isRevoked
+                                  ? `Revoked ${formatRelativeDate(k.revoked_at)}`
+                                  : k.last_used_at
+                                    ? `Last used ${formatRelativeDate(k.last_used_at)}`
+                                    : 'Never used'}
+                              </span>
                             </div>
                           </div>
 

@@ -106,13 +106,14 @@ export async function handleGenerateRecoveryCodes(config, userAuth) {
     })
   );
 
-  // Single advisory-locked Postgres transaction replaces the entire batch bound to the active factor.
+  // Single advisory-locked Postgres transaction verifies the live aal2 session and replaces the entire batch bound to the active factor.
   await restRequest(config, {
     method: 'POST',
     path: 'rpc/replace_mfa_recovery_codes',
     bearer: config.serviceRoleKey,
     body: {
       p_user_id: userAuth.userId,
+      p_session_id: userAuth.sessionId,
       p_factor_id: boundFactorId,
       p_codes: rowsToInsert,
     },

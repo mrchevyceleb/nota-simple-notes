@@ -13,13 +13,20 @@ alter table public.api_keys
 
 update public.api_keys
 set managed_slot = 'self-hosted_secret-store'
-where managed_slot is null
-  and name = 'secret-store (self-hosted)'
-  and revoked_at is null
-  and not exists (
-    select 1 from public.api_keys k2
-    where k2.managed_slot = 'self-hosted_secret-store' and k2.revoked_at is null
-  );
+where id = (
+  select k.id
+  from public.api_keys k
+  where k.managed_slot is null
+    and k.name = 'secret-store (self-hosted)'
+    and k.revoked_at is null
+    and (k.user_id is null or k.owner_email is not null)
+    and not exists (
+      select 1 from public.api_keys k2
+      where k2.managed_slot = 'self-hosted_secret-store' and k2.revoked_at is null
+    )
+  order by k.created_at asc
+  limit 1
+);
 
 create unique index if not exists api_keys_one_active_managed_slot_idx
   on public.api_keys (managed_slot)
