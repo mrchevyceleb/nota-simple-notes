@@ -86,6 +86,52 @@ const drawSmoothedPath = (ctx: CanvasRenderingContext2D, path: DrawingPath) => {
 };
 
 
+const pointToSegmentDistance = (
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number => {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+};
+
+const segmentsIntersect = (
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  c: { x: number; y: number },
+  d: { x: number; y: number }
+): boolean => {
+  const orient = (p: { x: number; y: number }, q: { x: number; y: number }, r: { x: number; y: number }) =>
+    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
+};
+
+const segmentToSegmentDistance = (
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  c: { x: number; y: number },
+  d: { x: number; y: number }
+): number => {
+  if (segmentsIntersect(a, b, c, d)) return 0;
+  return Math.min(
+    pointToSegmentDistance(a.x, a.y, c.x, c.y, d.x, d.y),
+    pointToSegmentDistance(b.x, b.y, c.x, c.y, d.x, d.y),
+    pointToSegmentDistance(c.x, c.y, a.x, a.y, b.x, b.y),
+    pointToSegmentDistance(d.x, d.y, a.x, a.y, b.x, b.y)
+  );
+};
+
 const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   paths,
   onPathAdd,
@@ -106,6 +152,7 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   
   const isDrawingRef = useRef(false);
   const currentPathRef = useRef<DrawingPath | null>(null);
+  const lastEraserPointRef = useRef<{ x: number; y: number } | null>(null);
 
   const visiblePaths = useMemo(() => {
     return paths.filter(path => {
@@ -190,6 +237,34 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     };
   }, []); // Empty dependency array ensures this runs only on mount and unmount.
 
+  const eraseAlongSegment = (
+    fromPt: { x: number; y: number },
+    toPt: { x: number; y: number }
+  ) => {
+    const eraserRadius = Math.max(12, strokeWidth * 2);
+    const idsToDelete = new Set<string>();
+    for (const path of transformedVisiblePaths) {
+      const pts = path.points;
+      if (pts.length === 0) continue;
+      const threshold = eraserRadius + (path.strokeWidth || 2) / 2;
+      if (pts.length === 1) {
+        if (pointToSegmentDistance(pts[0].x, pts[0].y, fromPt.x, fromPt.y, toPt.x, toPt.y) <= threshold) {
+          idsToDelete.add(path.originalId);
+        }
+        continue;
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (segmentToSegmentDistance(fromPt, toPt, pts[i], pts[i + 1]) <= threshold) {
+          idsToDelete.add(path.originalId);
+          break;
+        }
+      }
+    }
+    if (idsToDelete.size > 0) {
+      onPathsDelete(Array.from(idsToDelete));
+    }
+  };
+
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     event.stopPropagation();
     onDrawStart?.();
@@ -200,8 +275,6 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     isDrawingRef.current = true;
     
     const activeTool = isPenEraser ? Tool.Eraser : tool;
-    
-    if (activeTool === Tool.Eraser) return;
 
     const canvas = drawingCanvasRef.current;
     if (!canvas) return;
@@ -211,6 +284,12 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
         x: (event.clientX - rect.left) * invScale,
         y: (event.clientY - rect.top) * invScale,
     };
+
+    if (activeTool === Tool.Eraser) {
+      lastEraserPointRef.current = localPoint;
+      eraseAlongSegment(localPoint, localPoint);
+      return;
+    }
     const absolutePoint = {
         x: localPoint.x,
         y: localPoint.y + yOffset,
@@ -267,22 +346,12 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     const activeTool = isPenEraser ? Tool.Eraser : tool;
 
     if (activeTool === Tool.Eraser) {
-        const idsToDelete = new Set<string>();
+        let prevPt = lastEraserPointRef.current ?? coalescedLocalPoints[0];
         for (const localEraserPoint of coalescedLocalPoints) {
-            for (const path of transformedVisiblePaths) {
-                for (const pathPoint of path.points) {
-                    const distance = Math.hypot(localEraserPoint.x - pathPoint.x, localEraserPoint.y - pathPoint.y);
-                    const collisionThreshold = strokeWidth / 2;
-                    if (distance < collisionThreshold) {
-                        idsToDelete.add(path.originalId);
-                        break;
-                    }
-                }
-            }
+            eraseAlongSegment(prevPt, localEraserPoint);
+            prevPt = localEraserPoint;
         }
-        if (idsToDelete.size > 0) {
-            onPathsDelete(Array.from(idsToDelete));
-        }
+        lastEraserPointRef.current = prevPt;
         return;
     }
 
@@ -321,6 +390,7 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     }
 
     currentPathRef.current = null;
+    lastEraserPointRef.current = null;
     onDrawEnd?.();
   };
 

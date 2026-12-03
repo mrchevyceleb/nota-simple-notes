@@ -52,7 +52,7 @@ const SketchBadge: React.FC = () => (
     </span>
 );
 
-const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; relativeDate: string; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, relativeDate }) => {
+const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; relativeDate: string; onOpen: (e: React.MouseEvent<HTMLButtonElement>) => void; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, relativeDate, onOpen }) => {
     const textPreview = getNoteTextPreview(note);
     const hasSketch = noteHasDrawing(note);
 
@@ -63,7 +63,13 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
             )}
             <div className="p-3.5 sm:p-4 flex-grow flex flex-col min-h-0">
                 <h3 className="font-semibold font-sans text-[14.5px] sm:text-[15px] leading-snug text-charcoal dark:text-text-dark mb-1.5 line-clamp-2 pr-7">
-                    {note.title || 'Untitled Note'}
+                    <button
+                        type="button"
+                        onClick={onOpen}
+                        className="text-left cursor-pointer md:cursor-grab active:md:cursor-grabbing focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
+                    >
+                        {note.title || 'Untitled Note'}
+                    </button>
                 </h3>
                 <p className="text-[12.5px] sm:text-[13px] text-charcoal/65 dark:text-text-dark/65 line-clamp-3 leading-relaxed flex-grow">
                     {textPreview || (hasSketch
@@ -94,7 +100,7 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
     );
 });
 
-const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; relativeDate: string; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, relativeDate }) => {
+const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; relativeDate: string; onOpen: (e: React.MouseEvent<HTMLButtonElement>) => void; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, relativeDate, onOpen }) => {
     const textPreview = getNoteTextPreview(note);
     const hasSketch = noteHasDrawing(note);
 
@@ -107,7 +113,13 @@ const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; sho
                 <div className="flex-grow min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
                         <h3 className="font-semibold font-sans text-[15px] truncate text-charcoal dark:text-text-dark">
-                            {note.title || 'Untitled Note'}
+                            <button
+                                type="button"
+                                onClick={onOpen}
+                                className="text-left max-w-full truncate cursor-pointer md:cursor-grab active:md:cursor-grabbing focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
+                            >
+                                {note.title || 'Untitled Note'}
+                            </button>
                         </h3>
                         {hasSketch && <SketchBadge />}
                     </div>
@@ -236,10 +248,12 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
         items[next]?.focus();
     };
 
-    const handleClick = () => {
+    const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
         if (longPressed.current) {
             longPressed.current = false;
-            return;
+            if (e.detail > 0) {
+                return;
+            }
         }
         onSelect();
     };
@@ -256,16 +270,11 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
             onContextMenu={handleContextMenu}
             style={{ WebkitTouchCallout: 'none' }}
         >
-            <button
-                type="button"
-                aria-label={`Open note ${note.title || 'Untitled Note'}`}
-                onClick={handleClick}
-                className="block w-full h-full text-left cursor-pointer md:cursor-grab active:md:cursor-grabbing rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent transform transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.99]"
-            >
+            <div className="w-full h-full text-left rounded-2xl transform transition-transform duration-200 group-hover:-translate-y-0.5 group-active:scale-[0.99]">
                 {viewMode === 'grid'
-                    ? <NotePreviewGrid note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} relativeDate={relativeDate} />
-                    : <NotePreviewList note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} relativeDate={relativeDate} />}
-            </button>
+                    ? <NotePreviewGrid note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} relativeDate={relativeDate} onOpen={handleClick} />
+                    : <NotePreviewList note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} relativeDate={relativeDate} onOpen={handleClick} />}
+            </div>
 
             {/* Desktop hover action buttons */}
             <div className={`hidden md:flex absolute items-center gap-1.5 z-[1] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-all duration-200 pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${

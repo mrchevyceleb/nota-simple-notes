@@ -68,19 +68,44 @@ const canonicalStringify = (value: unknown): string => {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalStringify(v)}`).join(',')}}`;
 };
 
+const compactHash = (input: string): string => {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x01000193);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+};
+
 type DrawingUndoEntry = {
   block: CanvasDrawingBlock;
-  nextNonDrawingId: string | null;
+  followingIds: string[];
 };
 
 const noteFingerprint = (n: Note): string =>
-  canonicalStringify({
-    title: n.title,
-    paper_style: n.paper_style,
-    paper_color: n.paper_color,
-    font_size: n.font_size,
-    content: n.content,
-  });
+  compactHash(
+    canonicalStringify({
+      title: n.title,
+      paper_style: n.paper_style,
+      paper_color: n.paper_color,
+      font_size: n.font_size,
+      content: n.content,
+    })
+  );
+
+const compareUpdatedAt = (a?: string, b?: string): number => {
+  if (!a && !b) return 0;
+  if (!a) return -1;
+  if (!b) return 1;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+    return ta - tb;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+};
 
 const defaultCanvasBlock = (): CanvasBlock[] => [{
   id: `text-${Date.now()}`,
@@ -139,7 +164,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
   const lastSeenNotePropRef = useRef<Note>(note);
-  const pendingLocalFingerprintsRef = useRef<Set<string>>(new Set());
+  const lastServerUpdatedAtRef = useRef<string>(note.updated_at);
+  const pendingLocalFingerprintsRef = useRef<string[]>([]);
   const clearCancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const clearConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -163,7 +189,11 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     }
 
     const promise = (async () => {
-      pendingLocalFingerprintsRef.current.add(noteFingerprint(noteToSave));
+      const saveFp = noteFingerprint(noteToSave);
+      pendingLocalFingerprintsRef.current = [
+        ...pendingLocalFingerprintsRef.current.filter(fp => fp !== saveFp).slice(-7),
+        saveFp,
+      ];
       let ok = false;
       try {
         ok = await onUpdateNoteRef.current(noteToSave);
@@ -171,6 +201,9 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         console.error('Failed to save note:', err);
         ok = false;
       } finally {
+        if (!ok) {
+          pendingLocalFingerprintsRef.current = pendingLocalFingerprintsRef.current.filter(fp => fp !== saveFp);
+        }
         if (inFlightSaveRef.current?.promise === promise) {
           inFlightSaveRef.current = null;
         }
@@ -245,6 +278,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     if (note === lastSeenNotePropRef.current) return;
     lastSeenNotePropRef.current = note;
 
+    if (compareUpdatedAt(note.updated_at, lastServerUpdatedAtRef.current) < 0) {
+      return;
+    }
+
     const newContent = isLegacyContent(note.content)
       ? migrateLegacyToCanvas(note.content, getDefaultCanvasWidth())
       : note.content as CanvasBlock[];
@@ -253,15 +290,17 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     const draftFp = noteFingerprint(draftRef.current);
 
     if (incomingFp === draftFp) {
-      pendingLocalFingerprintsRef.current.clear();
+      lastServerUpdatedAtRef.current = note.updated_at;
+      pendingLocalFingerprintsRef.current = pendingLocalFingerprintsRef.current.filter(fp => fp !== incomingFp);
       return;
     }
-    if (pendingLocalFingerprintsRef.current.has(incomingFp)) {
-      pendingLocalFingerprintsRef.current.delete(incomingFp);
+    if (pendingLocalFingerprintsRef.current.includes(incomingFp)) {
+      lastServerUpdatedAtRef.current = note.updated_at;
+      pendingLocalFingerprintsRef.current = pendingLocalFingerprintsRef.current.filter(fp => fp !== incomingFp);
       return;
     }
 
-    pendingLocalFingerprintsRef.current.clear();
+    lastServerUpdatedAtRef.current = note.updated_at;
     const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
     const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
     if (canonicalStringify(prevDrawings) !== canonicalStringify(nextDrawings)) {
@@ -296,16 +335,9 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
       if (b.type === 'canvas-drawing') {
-        let nextNonDrawingId: string | null = null;
-        for (let j = i + 1; j < blocks.length; j++) {
-          if (blocks[j].type !== 'canvas-drawing') {
-            nextNonDrawingId = blocks[j].id;
-            break;
-          }
-        }
         snapshot.push({
           block: { ...b, paths: [...b.paths] },
-          nextNonDrawingId,
+          followingIds: blocks.slice(i + 1).map(next => next.id),
         });
       }
     }
@@ -317,7 +349,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     drawingUndoStackRef.current = [];
     setUndoDepth(0);
     lastSeenNotePropRef.current = note;
-    pendingLocalFingerprintsRef.current.clear();
+    lastServerUpdatedAtRef.current = note.updated_at;
+    pendingLocalFingerprintsRef.current = [];
   }, [note.id]);
 
   const handleBlockUpdate = useCallback((block: CanvasBlock) => {
@@ -400,15 +433,15 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     setUndoDepth(drawingUndoStackRef.current.length);
     updateNote(prev => {
       const restored: CanvasBlock[] = (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing');
-      for (const entry of snapshot) {
-        if (entry.nextNonDrawingId) {
-          const insertIdx = restored.findIndex(b => b.id === entry.nextNonDrawingId);
-          if (insertIdx >= 0) {
-            restored.splice(insertIdx, 0, entry.block);
-            continue;
-          }
+      for (let i = snapshot.length - 1; i >= 0; i--) {
+        const entry = snapshot[i];
+        const followingSet = new Set(entry.followingIds);
+        const insertIdx = restored.findIndex(b => followingSet.has(b.id));
+        if (insertIdx >= 0) {
+          restored.splice(insertIdx, 0, entry.block);
+        } else {
+          restored.push(entry.block);
         }
-        restored.push(entry.block);
       }
       return { ...prev, content: restored };
     });
