@@ -174,7 +174,9 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
     const pinButtonClasses = `${commonButtonClasses} hover:bg-accent/10 hover:text-accent hover:scale-105 active:scale-95`;
     const deleteButtonClasses = `${commonButtonClasses} hover:bg-coral/10 hover:text-coral hover:scale-105 active:scale-95`;
 
-    const accentColor = FOLDER_COLOR_VALUES[note.folderColorIndex ?? 0];
+    const rawColorIndex = note.folderColorIndex ?? 0;
+    const safeColorIndex = ((rawColorIndex % FOLDER_COLOR_VALUES.length) + FOLDER_COLOR_VALUES.length) % FOLDER_COLOR_VALUES.length;
+    const accentColor = FOLDER_COLOR_VALUES[safeColorIndex];
 
     const handleDragStart = (e: React.DragEvent) => {
         e.dataTransfer.setData('text/plain', note.id);

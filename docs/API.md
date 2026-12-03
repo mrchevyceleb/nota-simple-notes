@@ -29,9 +29,9 @@ curl -H "Authorization: Bearer $NOTA_API_KEY" https://api.example.com/v1/me
 | `GET` | `/health` | Health check (no auth) |
 | `GET` | `/v1/me` | Verify auth + get `user_id`, `folder_count`, `note_count` |
 | `GET` | `/v1/folders` | List folders (`?include_notes=true` to embed notes) |
-| `POST` | `/v1/folders` | Create folder (`name`, optional `color_index` `0..5`) |
+| `POST` | `/v1/folders` | Create folder (`name`, optional `color_index` `0..3`) |
 | `GET` | `/v1/folders/:id` | Get one folder with its notes |
-| `PATCH` | `/v1/folders/:id` | Rename (`name`) or recolor (`color_index`: `0..5` or `null`) |
+| `PATCH` | `/v1/folders/:id` | Rename (`name`) or recolor (`color_index`: `0..3` or `null`) |
 | `DELETE` | `/v1/folders/:id` | Delete folder and its notes |
 | `GET` | `/v1/notes` | List/search notes (`q`, `folder_id`, `folder`, `pinned`, `limit`, `offset`) |
 | `POST` | `/v1/notes` | Create note (`title`, `text` / `html` / `content`, `folder_id` or `folder`, paper/pin options) |
@@ -114,5 +114,5 @@ curl -sS -X DELETE -H "Authorization: Bearer $NOTA_API_KEY" \
   - `html` / `append_html` — sanitized HTML subset (`p`, `br`, `b`, `i`, `u`, `s`, `ul`, `ol`, `li`, `h1`–`h6`, `a`, `img`, `code`, `pre`, `blockquote`).
   - `content` — full Nota `CanvasBlock[]` array (`canvas-text`, `canvas-drawing`, `canvas-image`, `audio`).
 - **Drawings:** `add_strokes` accepts `[{ points: [{ x, y }, ...], color?: "#1E293B", strokeWidth?: 4, tool?: "pen" | "highlighter" }]`; `clear_drawings: true` clears drawing blocks without touching text.
-- **Paper & styling:** `paper_style` (`blank` | `wide` | `college` | `grid` | `dotted`), `paper_color` (`white` | `yellow`), `font_size` (`small` | `medium` | `large`), `is_pinned` (`boolean`), folder `color_index` (`0`–`5` or `null`).
+- **Paper & styling:** `paper_style` (`blank` | `wide` | `college` | `grid` | `dotted`), `paper_color` (`white` | `yellow`), `font_size` (`small` | `medium` | `large`), `is_pinned` (`boolean`), folder `color_index` (`0` = blue, `1` = yellow, `2` = green, `3` = pink, or `null`).
 - **Errors:** JSON `{ "error": "<code>", "message": "<human explanation>" }` with standard HTTP codes (`400`, `401`, `404`, `405`, `409`, `413`, `502`, `503`).

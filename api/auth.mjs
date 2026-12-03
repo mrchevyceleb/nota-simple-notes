@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { ApiError } from './errors.mjs';
+import { ApiError, UUID_RE } from './errors.mjs';
 import { restRequest } from './supabase.mjs';
 
 const UNAUTHORIZED_HEADERS = { 'WWW-Authenticate': 'Bearer realm="nota-api"' };
@@ -92,7 +92,6 @@ export async function authenticateRequest(req, url, config) {
 
   if (Array.isArray(rows) && rows.length === 1 && timingSafeHexEqual(rows[0].key_hash, presentedHash)) {
     const row = rows[0];
-    // Fire-and-forget last_used_at update; never block or fail the request if touch fails.
     restRequest(config, {
       method: 'PATCH',
       path: `api_keys?id=eq.${encodeURIComponent(row.id)}`,
@@ -108,8 +107,20 @@ export async function authenticateRequest(req, url, config) {
     };
   }
 
-  // 2. Check secret-store owner API key (`NOTA_API_KEY` bound strictly to `NOTA_API_OWNER_EMAIL`).
+  // 2. Check secret-store owner API key (`NOTA_API_KEY`).
+  // Prefer immutable pinned `NOTA_API_OWNER_USER_ID` when configured; otherwise resolve `NOTA_API_OWNER_EMAIL`.
   if (config.ownerApiKeyHash && timingSafeHexEqual(config.ownerApiKeyHash, presentedHash)) {
+    if (config.ownerUserId) {
+      if (!UUID_RE.test(config.ownerUserId)) {
+        throw new ApiError(503, 'owner_not_configured', 'NOTA_API_OWNER_USER_ID is invalid.');
+      }
+      return {
+        userId: config.ownerUserId.toLowerCase(),
+        userJwt: mintUserJwt(config.ownerUserId.toLowerCase(), config.jwtSecret),
+        authSource: 'owner_key',
+      };
+    }
+
     if (!config.ownerEmail) {
       throw new ApiError(
         503,

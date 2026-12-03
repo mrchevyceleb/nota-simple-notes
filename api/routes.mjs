@@ -1,5 +1,5 @@
 import { ApiError, assertUuid } from './errors.mjs';
-import { restRequest } from './supabase.mjs';
+import { restRequest, restSelectAll, restCount } from './supabase.mjs';
 import {
   PAPER_STYLES,
   PAPER_COLORS,
@@ -14,6 +14,10 @@ import {
   clearDrawingsFromBlocks,
   formatNoteResponse,
 } from './content.mjs';
+
+// Matches `FOLDER_COLORS_DATA` in constants.tsx (0=blue, 1=yellow, 2=green, 3=pink).
+const MAX_FOLDER_COLOR_INDEX = 3;
+const MAX_CAS_RETRIES = 3;
 
 function parseFolderName(value) {
   if (typeof value !== 'string') {
@@ -31,8 +35,12 @@ function parseFolderName(value) {
 
 function parseColorIndex(value) {
   if (value === null) return null;
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 5) {
-    throw new ApiError(400, 'invalid_color_index', 'color_index must be an integer from 0 to 5, or null.');
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > MAX_FOLDER_COLOR_INDEX) {
+    throw new ApiError(
+      400,
+      'invalid_color_index',
+      `color_index must be an integer from 0 to ${MAX_FOLDER_COLOR_INDEX} (0=blue, 1=yellow, 2=green, 3=pink), or null.`
+    );
   }
   return value;
 }
@@ -76,12 +84,10 @@ function parseBoolean(value, fieldName) {
 }
 
 async function listUserFolders(config, auth) {
-  const rows = await restRequest(config, {
-    method: 'GET',
+  return restSelectAll(config, {
     path: 'folders?select=id,name,color_index,created_at&order=created_at.asc',
     bearer: auth.userJwt,
   });
-  return Array.isArray(rows) ? rows : [];
 }
 
 async function resolveTargetFolder(config, auth, { folder_id, folder, allowDefault = false }) {
@@ -114,25 +120,24 @@ async function resolveTargetFolder(config, auth, { folder_id, folder, allowDefau
     throw new ApiError(400, 'missing_folder', 'Provide folder_id or folder (name).');
   }
 
+  // Always default to "Quick Notes" (matching docs/API.md), creating it if absent.
   const quick = folders.find(f => f.name.trim().toLowerCase() === 'quick notes');
   if (quick) return { folder: quick, folders };
-  if (folders.length > 0) return { folder: folders[0], folders };
 
-  // Auto-create Quick Notes if the user has zero folders yet (matches app behavior).
   try {
     const created = await restRequest(config, {
       method: 'POST',
       path: 'folders',
       bearer: auth.userJwt,
       prefer: 'return=representation',
-      body: { name: 'Quick Notes', color_index: 3 },
+      body: { name: 'Quick Notes', color_index: 1 },
     });
     const row = Array.isArray(created) ? created[0] : created;
-    return { folder: row, folders: [row] };
+    return { folder: row, folders: [...folders, row] };
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {
       const refreshed = await listUserFolders(config, auth);
-      const retryQuick = refreshed.find(f => f.name.trim().toLowerCase() === 'quick notes') || refreshed[0];
+      const retryQuick = refreshed.find(f => f.name.trim().toLowerCase() === 'quick notes');
       if (retryQuick) return { folder: retryQuick, folders: refreshed };
     }
     throw err;
@@ -177,30 +182,25 @@ export function handleHealth() {
 }
 
 export async function handleMe(config, auth) {
-  const [folders, notes] = await Promise.all([
-    listUserFolders(config, auth),
-    restRequest(config, {
-      method: 'GET',
-      path: 'notes?select=id',
-      bearer: auth.userJwt,
-    }),
+  const [folderCount, noteCount] = await Promise.all([
+    restCount(config, { path: 'folders?select=id', bearer: auth.userJwt }),
+    restCount(config, { path: 'notes?select=id', bearer: auth.userJwt }),
   ]);
   return {
     status: 200,
     body: {
       user_id: auth.userId,
-      folder_count: folders.length,
-      note_count: Array.isArray(notes) ? notes.length : 0,
+      folder_count: folderCount,
+      note_count: noteCount,
     },
   };
 }
 
 export async function handleListFolders(config, auth, url) {
   const includeNotes = url.searchParams.get('include_notes') === 'true';
-  const [folders, notes] = await Promise.all([
+  const [folders, noteRows] = await Promise.all([
     listUserFolders(config, auth),
-    restRequest(config, {
-      method: 'GET',
+    restSelectAll(config, {
       path: includeNotes
         ? 'notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&order=is_pinned.desc,updated_at.desc'
         : 'notes?select=id,folder_id',
@@ -209,7 +209,6 @@ export async function handleListFolders(config, auth, url) {
   ]);
 
   const folderNameMap = buildFolderNameMap(folders);
-  const noteRows = Array.isArray(notes) ? notes : [];
   const counts = new Map();
   const byFolder = new Map();
 
@@ -247,13 +246,22 @@ export async function handleCreateFolder(config, auth, body) {
     payload.color_index = parseColorIndex(body.color_index);
   }
 
-  const created = await restRequest(config, {
-    method: 'POST',
-    path: 'folders',
-    bearer: auth.userJwt,
-    prefer: 'return=representation',
-    body: payload,
-  });
+  let created;
+  try {
+    created = await restRequest(config, {
+      method: 'POST',
+      path: 'folders',
+      bearer: auth.userJwt,
+      prefer: 'return=representation',
+      body: payload,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      throw new ApiError(409, 'folder_exists', `A folder named "${name}" already exists.`);
+    }
+    throw err;
+  }
+
   const row = Array.isArray(created) ? created[0] : created;
   return {
     status: 201,
@@ -277,8 +285,7 @@ export async function handleGetFolder(config, auth, folderId) {
       path: `folders?select=id,name,color_index,created_at&id=eq.${encodeURIComponent(id)}&limit=1`,
       bearer: auth.userJwt,
     }),
-    restRequest(config, {
-      method: 'GET',
+    restSelectAll(config, {
       path: `notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&folder_id=eq.${encodeURIComponent(id)}&order=is_pinned.desc,updated_at.desc`,
       bearer: auth.userJwt,
     }),
@@ -289,7 +296,7 @@ export async function handleGetFolder(config, auth, folderId) {
   }
   const folder = folders[0];
   const folderNameMap = new Map([[folder.id, folder.name]]);
-  const formattedNotes = (Array.isArray(notes) ? notes : []).map(n => formatNoteResponse(n, folderNameMap));
+  const formattedNotes = notes.map(n => formatNoteResponse(n, folderNameMap));
   return {
     status: 200,
     body: {
@@ -321,13 +328,21 @@ export async function handleUpdateFolder(config, auth, folderId, body) {
     throw new ApiError(400, 'empty_update', 'Provide at least one field to update: name or color_index.');
   }
 
-  const updated = await restRequest(config, {
-    method: 'PATCH',
-    path: `folders?id=eq.${encodeURIComponent(id)}&select=id,name,color_index,created_at`,
-    bearer: auth.userJwt,
-    prefer: 'return=representation',
-    body: updates,
-  });
+  let updated;
+  try {
+    updated = await restRequest(config, {
+      method: 'PATCH',
+      path: `folders?id=eq.${encodeURIComponent(id)}&select=id,name,color_index,created_at`,
+      bearer: auth.userJwt,
+      prefer: 'return=representation',
+      body: updates,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409 && updates.name) {
+      throw new ApiError(409, 'folder_exists', `A folder named "${updates.name}" already exists.`);
+    }
+    throw err;
+  }
 
   if (!Array.isArray(updated) || updated.length === 0) {
     throw new ApiError(404, 'folder_not_found', `Folder ${id} was not found.`);
@@ -411,20 +426,46 @@ export async function handleListNotes(config, auth, url) {
     filters.push(`is_pinned=eq.${pinnedFilter}`);
   }
 
-  const rawNotes = await restRequest(config, {
-    method: 'GET',
+  // Fast server-side slice when no text search query `q` is provided.
+  if (!q) {
+    const { data, contentRange } = await restRequest(config, {
+      method: 'GET',
+      path: `notes?${filters.join('&')}`,
+      bearer: auth.userJwt,
+      prefer: 'count=exact',
+      extraHeaders: {
+        'Range-Unit': 'items',
+        Range: `${offset}-${offset + limit - 1}`,
+      },
+      returnMeta: true,
+    });
+    const rows = Array.isArray(data) ? data : [];
+    const totalMatch = contentRange ? contentRange.match(/\/(\d+)$/) : null;
+    const total = totalMatch ? Number(totalMatch[1]) : rows.length;
+    return {
+      status: 200,
+      body: {
+        notes: rows.map(n => formatNoteResponse(n, folderNameMap)),
+        total,
+        limit,
+        offset,
+      },
+    };
+  }
+
+  // Full paginated scan when filtering by extracted plain text / title / folder name.
+  const rawNotes = await restSelectAll(config, {
     path: `notes?${filters.join('&')}`,
     bearer: auth.userJwt,
   });
 
-  let formatted = (Array.isArray(rawNotes) ? rawNotes : []).map(n => formatNoteResponse(n, folderNameMap));
-  if (q) {
-    formatted = formatted.filter(n =>
+  const formatted = rawNotes
+    .map(n => formatNoteResponse(n, folderNameMap))
+    .filter(n =>
       (n.title || '').toLowerCase().includes(q)
       || (n.text || '').toLowerCase().includes(q)
       || (n.folder_name || '').toLowerCase().includes(q)
     );
-  }
 
   const total = formatted.length;
   const page = formatted.slice(offset, offset + limit);
@@ -439,18 +480,13 @@ export async function handleCreateNote(config, auth, body) {
     throw new ApiError(400, 'invalid_body', 'Request body must be a JSON object.');
   }
 
+  // Validate ALL note fields BEFORE resolving/auto-creating any folder so invalid 400s have zero side effects.
   const hasContent = body.content !== undefined;
   const hasText = body.text !== undefined;
   const hasHtml = body.html !== undefined;
   if ((hasContent && (hasText || hasHtml)) || (hasText && hasHtml)) {
     throw new ApiError(400, 'conflicting_content', 'Provide at most one of: text, html, or content.');
   }
-
-  const { folder, folders } = await resolveTargetFolder(config, auth, {
-    folder_id: body.folder_id,
-    folder: body.folder,
-    allowDefault: true,
-  });
 
   const title = body.title !== undefined ? parseNoteTitle(body.title) : 'Untitled Note';
   const paper_style = body.paper_style !== undefined ? parsePaperStyle(body.paper_style) : 'blank';
@@ -472,6 +508,12 @@ export async function handleCreateNote(config, auth, body) {
   if (body.add_strokes !== undefined) {
     blocks = appendStrokesToBlocks(blocks, validateStrokes(body.add_strokes));
   }
+
+  const { folder, folders } = await resolveTargetFolder(config, auth, {
+    folder_id: body.folder_id,
+    folder: body.folder,
+    allowDefault: true,
+  });
 
   const created = await restRequest(config, {
     method: 'POST',
@@ -537,13 +579,41 @@ export async function handleUpdateNote(config, auth, noteId, body) {
     throw new ApiError(400, 'conflicting_drawings', 'Cannot pass both clear_drawings: true and add_strokes.');
   }
 
-  const updates = {};
-  if (body.title !== undefined) updates.title = parseNoteTitle(body.title);
-  if (body.paper_style !== undefined) updates.paper_style = parsePaperStyle(body.paper_style);
-  if (body.paper_color !== undefined) updates.paper_color = parsePaperColor(body.paper_color);
-  if (body.font_size !== undefined) updates.font_size = parseFontSize(body.font_size);
-  if (body.is_pinned !== undefined) updates.is_pinned = parseBoolean(body.is_pinned, 'is_pinned');
+  const baseUpdates = {};
+  if (body.title !== undefined) baseUpdates.title = parseNoteTitle(body.title);
+  if (body.paper_style !== undefined) baseUpdates.paper_style = parsePaperStyle(body.paper_style);
+  if (body.paper_color !== undefined) baseUpdates.paper_color = parsePaperColor(body.paper_color);
+  if (body.font_size !== undefined) baseUpdates.font_size = parseFontSize(body.font_size);
+  if (body.is_pinned !== undefined) baseUpdates.is_pinned = parseBoolean(body.is_pinned, 'is_pinned');
 
+  // Pre-validate all content payloads before reading or writing.
+  const validatedTextHtml = body.text !== undefined ? textToHtml(body.text) : null;
+  const validatedAppendTextHtml = body.append_text !== undefined ? textToHtml(body.append_text) : null;
+  const validatedHtml = body.html !== undefined ? sanitizeHtml(body.html) : null;
+  const validatedAppendHtml = body.append_html !== undefined ? sanitizeHtml(body.append_html) : null;
+  const validatedStrokes = body.add_strokes !== undefined ? validateStrokes(body.add_strokes) : null;
+  let explicitContent = null;
+  if (body.content !== undefined) {
+    explicitContent = validateRawContentBlocks(body.content);
+    if (body.clear_drawings === true) {
+      explicitContent = clearDrawingsFromBlocks(explicitContent);
+    } else if (validatedStrokes !== null) {
+      explicitContent = appendStrokesToBlocks(explicitContent, validatedStrokes);
+    }
+  }
+
+  const needsReadModifyWrite =
+    explicitContent === null
+    && (
+      validatedTextHtml !== null
+      || validatedAppendTextHtml !== null
+      || validatedHtml !== null
+      || validatedAppendHtml !== null
+      || validatedStrokes !== null
+      || body.clear_drawings === true
+    );
+
+  // Fetch folder list BEFORE writing so a committed write is never failed by a metadata lookup.
   let folders;
   if (body.folder_id !== undefined || body.folder !== undefined) {
     const resolved = await resolveTargetFolder(config, auth, {
@@ -551,82 +621,87 @@ export async function handleUpdateNote(config, auth, noteId, body) {
       folder: body.folder,
       allowDefault: false,
     });
-    updates.folder_id = resolved.folder.id;
+    baseUpdates.folder_id = resolved.folder.id;
     folders = resolved.folders;
+  } else {
+    folders = await listUserFolders(config, auth);
   }
+  const folderNameMap = buildFolderNameMap(folders);
 
-  const needsExistingContent =
-    body.text !== undefined
-    || body.append_text !== undefined
-    || body.html !== undefined
-    || body.append_html !== undefined
-    || body.add_strokes !== undefined
-    || body.clear_drawings === true;
-
-  if (body.content !== undefined) {
-    let nextBlocks = validateRawContentBlocks(body.content);
-    if (body.clear_drawings === true) {
-      nextBlocks = clearDrawingsFromBlocks(nextBlocks);
-    } else if (body.add_strokes !== undefined) {
-      nextBlocks = appendStrokesToBlocks(nextBlocks, validateStrokes(body.add_strokes));
-    }
-    updates.content = nextBlocks;
-  } else if (needsExistingContent) {
-    const existingRows = await restRequest(config, {
-      method: 'GET',
-      path: `notes?select=id,content&id=eq.${encodeURIComponent(id)}&limit=1`,
-      bearer: auth.userJwt,
-    });
-    if (!Array.isArray(existingRows) || existingRows.length === 0) {
-      throw new ApiError(404, 'note_not_found', `Note ${id} was not found.`);
-    }
-    let nextBlocks = Array.isArray(existingRows[0].content) ? existingRows[0].content : [];
-
-    if (body.text !== undefined) {
-      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'replace', html: textToHtml(body.text) });
-    } else if (body.append_text !== undefined) {
-      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'append', html: textToHtml(body.append_text) });
-    } else if (body.html !== undefined) {
-      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'replace', html: sanitizeHtml(body.html) });
-    } else if (body.append_html !== undefined) {
-      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'append', html: sanitizeHtml(body.append_html) });
+  if (!needsReadModifyWrite) {
+    const updates = explicitContent !== null ? { ...baseUpdates, content: explicitContent } : baseUpdates;
+    if (Object.keys(updates).length === 0) {
+      throw new ApiError(
+        400,
+        'empty_update',
+        'Provide at least one field to update (title, text, append_text, html, append_html, content, folder_id, folder, is_pinned, paper_style, paper_color, font_size, add_strokes, clear_drawings).'
+      );
     }
 
-    if (body.clear_drawings === true) {
-      nextBlocks = clearDrawingsFromBlocks(nextBlocks);
-    } else if (body.add_strokes !== undefined) {
-      nextBlocks = appendStrokesToBlocks(nextBlocks, validateStrokes(body.add_strokes));
-    }
-
-    updates.content = nextBlocks;
-  }
-
-  if (Object.keys(updates).length === 0) {
-    throw new ApiError(
-      400,
-      'empty_update',
-      'Provide at least one field to update (title, text, append_text, html, append_html, content, folder_id, folder, is_pinned, paper_style, paper_color, font_size, add_strokes, clear_drawings).'
-    );
-  }
-
-  const [updated, resolvedFolders] = await Promise.all([
-    restRequest(config, {
+    const updated = await restRequest(config, {
       method: 'PATCH',
       path: `notes?id=eq.${encodeURIComponent(id)}&select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at`,
       bearer: auth.userJwt,
       prefer: 'return=representation',
       body: updates,
-    }),
-    folders ? Promise.resolve(folders) : listUserFolders(config, auth),
-  ]);
-
-  if (!Array.isArray(updated) || updated.length === 0) {
-    throw new ApiError(404, 'note_not_found', `Note ${id} was not found.`);
+    });
+    if (!Array.isArray(updated) || updated.length === 0) {
+      throw new ApiError(404, 'note_not_found', `Note ${id} was not found.`);
+    }
+    return {
+      status: 200,
+      body: { note: formatNoteResponse(updated[0], folderNameMap) },
+    };
   }
-  return {
-    status: 200,
-    body: { note: formatNoteResponse(updated[0], buildFolderNameMap(resolvedFolders)) },
-  };
+
+  // Optimistic CAS retry loop using monotonic server `updated_at` so concurrent edits never clobber each other.
+  for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+    const existingRows = await restRequest(config, {
+      method: 'GET',
+      path: `notes?select=id,content,updated_at&id=eq.${encodeURIComponent(id)}&limit=1`,
+      bearer: auth.userJwt,
+    });
+    if (!Array.isArray(existingRows) || existingRows.length === 0) {
+      throw new ApiError(404, 'note_not_found', `Note ${id} was not found.`);
+    }
+
+    const expectedUpdatedAt = existingRows[0].updated_at;
+    let nextBlocks = Array.isArray(existingRows[0].content) ? existingRows[0].content : [];
+
+    if (validatedTextHtml !== null) {
+      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'replace', html: validatedTextHtml });
+    } else if (validatedAppendTextHtml !== null) {
+      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'append', html: validatedAppendTextHtml });
+    } else if (validatedHtml !== null) {
+      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'replace', html: validatedHtml });
+    } else if (validatedAppendHtml !== null) {
+      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'append', html: validatedAppendHtml });
+    }
+
+    if (body.clear_drawings === true) {
+      nextBlocks = clearDrawingsFromBlocks(nextBlocks);
+    } else if (validatedStrokes !== null) {
+      nextBlocks = appendStrokesToBlocks(nextBlocks, validatedStrokes);
+    }
+
+    const updated = await restRequest(config, {
+      method: 'PATCH',
+      path: `notes?id=eq.${encodeURIComponent(id)}&updated_at=eq.${encodeURIComponent(expectedUpdatedAt)}&select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at`,
+      bearer: auth.userJwt,
+      prefer: 'return=representation',
+      body: { ...baseUpdates, content: nextBlocks },
+    });
+
+    if (Array.isArray(updated) && updated.length > 0) {
+      return {
+        status: 200,
+        body: { note: formatNoteResponse(updated[0], folderNameMap) },
+      };
+    }
+    // 0 rows matched: either the note was deleted or updated concurrently; loop re-reads and retries.
+  }
+
+  throw new ApiError(409, 'concurrent_modification', 'This note was modified concurrently. Please retry your update.');
 }
 
 export async function handleMoveNote(config, auth, noteId, body) {

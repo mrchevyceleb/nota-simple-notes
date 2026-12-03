@@ -47,7 +47,9 @@ const clampPopoverPos = (rect: DOMRect, width: number, height: number) => {
 };
 
 const NavItem: React.FC<NavItemProps> = React.memo(({ folder, index, totalFolders, isActive, onSelectFolder, onOpenActionMenu, onMoveFolder, onDropNote }) => {
-    const color = FOLDER_COLORS[folder.color_index ?? index % FOLDER_COLORS.length];
+    const rawColorIndex = folder.color_index ?? index;
+    const safeColorIndex = ((rawColorIndex % FOLDER_COLORS.length) + FOLDER_COLORS.length) % FOLDER_COLORS.length;
+    const color = FOLDER_COLORS[safeColorIndex];
     const [isDragOver, setIsDragOver] = useState(false);
 
     const handleDragOver = (e: React.DragEvent) => {

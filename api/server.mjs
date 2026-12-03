@@ -28,6 +28,7 @@ function loadConfig() {
   }
   const ownerApiKey = (process.env.NOTA_API_KEY || '').trim();
   const ownerEmail = (process.env.NOTA_API_OWNER_EMAIL || '').trim();
+  const ownerUserId = (process.env.NOTA_API_OWNER_USER_ID || '').trim();
   return {
     host: (process.env.NOTA_API_HOST || '127.0.0.1').trim(),
     port: Number(process.env.NOTA_API_PORT || 8802),
@@ -37,30 +38,70 @@ function loadConfig() {
     jwtSecret: process.env.SUPABASE_JWT_SECRET.trim(),
     ownerApiKeyHash: ownerApiKey ? sha256Hex(ownerApiKey) : null,
     ownerEmail: ownerEmail || null,
+    ownerUserId: ownerUserId || null,
   };
 }
 
 async function readJsonBody(req) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > MAX_BODY_BYTES) {
-      throw new ApiError(413, 'payload_too_large', `Request body exceeds maximum size of ${MAX_BODY_BYTES} bytes.`);
-    }
-    chunks.push(chunk);
+  const contentLength = Number(req.headers['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    req.resume();
+    throw new ApiError(
+      413,
+      'payload_too_large',
+      `Request body exceeds maximum size of ${MAX_BODY_BYTES} bytes.`,
+      { Connection: 'close' }
+    );
   }
-  if (total === 0) return {};
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new ApiError(400, 'invalid_json', 'Request body must be valid JSON.');
-  }
+
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let oversized = false;
+
+    req.on('data', chunk => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        oversized = true;
+        chunks.length = 0;
+        return;
+      }
+      if (!oversized) {
+        chunks.push(chunk);
+      }
+    });
+
+    req.on('error', err => reject(err));
+
+    req.on('end', () => {
+      if (oversized) {
+        reject(new ApiError(
+          413,
+          'payload_too_large',
+          `Request body exceeds maximum size of ${MAX_BODY_BYTES} bytes.`,
+          { Connection: 'close' }
+        ));
+        return;
+      }
+      if (total === 0) {
+        resolve({});
+        return;
+      }
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new ApiError(400, 'invalid_json', 'Request body must be valid JSON.'));
+      }
+    });
+  });
 }
 
-function sendJson(res, status, body, extraHeaders = {}) {
+function sendJson(res, status, body, extraHeaders = {}, headOnly = false) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -70,7 +111,7 @@ function sendJson(res, status, body, extraHeaders = {}) {
     'X-Frame-Options': 'DENY',
     ...extraHeaders,
   });
-  res.end(payload);
+  res.end(headOnly ? undefined : payload);
 }
 
 async function dispatch(req, res, config) {
@@ -79,13 +120,13 @@ async function dispatch(req, res, config) {
   const method = (req.method || 'GET').toUpperCase();
 
   // Public unauthenticated endpoints (no user data)
-  if (pathname === '/' && method === 'GET') {
+  if (pathname === '/' && (method === 'GET' || method === 'HEAD')) {
     const result = handleIndex();
-    return sendJson(res, result.status, result.body);
+    return sendJson(res, result.status, result.body, {}, method === 'HEAD');
   }
-  if (pathname === '/health' && method === 'GET') {
+  if (pathname === '/health' && (method === 'GET' || method === 'HEAD')) {
     const result = handleHealth();
-    return sendJson(res, result.status, result.body);
+    return sendJson(res, result.status, result.body, {}, method === 'HEAD');
   }
 
   // All /v1/* endpoints require a valid bearer credential
