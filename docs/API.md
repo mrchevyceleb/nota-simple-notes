@@ -115,4 +115,4 @@ curl -sS -X DELETE -H "Authorization: Bearer $NOTA_API_KEY" \
   - `content` — full Nota `CanvasBlock[]` array (`canvas-text`, `canvas-drawing`, `canvas-image`, `audio`).
 - **Drawings:** `add_strokes` accepts `[{ points: [{ x, y }, ...], color?: "#1E293B", strokeWidth?: 4, tool?: "pen" | "highlighter" }]`; `clear_drawings: true` clears drawing blocks without touching text.
 - **Paper & styling:** `paper_style` (`blank` | `wide` | `college` | `grid` | `dotted`), `paper_color` (`white` | `yellow`), `font_size` (`small` | `medium` | `large`), `is_pinned` (`boolean`), folder `color_index` (`0` = blue, `1` = yellow, `2` = green, `3` = pink, or `null`).
-- **Errors:** JSON `{ "error": "<code>", "message": "<human explanation>" }` with standard HTTP codes (`400`, `401`, `404`, `405`, `409`, `413`, `502`, `503`).
+- **Errors:** JSON `{ "error": "<code>", "message": "<human explanation>" }` with standard HTTP codes (`400`, `401`, `404`, `405`, `409`, `413`, `502`, `503`). A `409` with `"error": "concurrent_modification"` means another tab or agent updated the note at the same instant and is safe to retry.

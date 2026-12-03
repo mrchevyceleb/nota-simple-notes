@@ -81,53 +81,51 @@ export async function restRequest(config, {
 }
 
 /**
- * Fetch all matching rows across PostgREST page boundaries (`PGRST_DB_MAX_ROWS=1000`)
- * with stable deduplication by `id` and explicit failure if the safety cap is exceeded
- * (so large notebooks never silently truncate).
+ * Fetch all matching rows using stable keyset pagination (`order=id.asc` + `id=gt.<lastId>`)
+ * so concurrent writes or pin-status changes never shift rows across page boundaries.
+ * Fails loudly with 503 if the safety cap is exceeded rather than silently truncating.
  */
 export async function restSelectAll(config, { path, bearer, pageSize = 1000 }) {
   const all = [];
-  const seenIds = new Set();
-  let start = 0;
+  let lastId = null;
 
-  while (start < MAX_PAGINATED_ROWS) {
-    const end = start + pageSize - 1;
-    const { data, contentRange } = await restRequest(config, {
+  while (all.length < MAX_PAGINATED_ROWS) {
+    const sep = path.includes('?') ? '&' : '?';
+    const cursor = lastId ? `&id=gt.${encodeURIComponent(lastId)}` : '';
+    const pagedPath = `${path}${sep}order=id.asc&limit=${pageSize}${cursor}`;
+    const rows = await restRequest(config, {
       method: 'GET',
-      path,
+      path: pagedPath,
       bearer,
-      prefer: 'count=exact',
-      extraHeaders: {
-        'Range-Unit': 'items',
-        Range: `${start}-${end}`,
-      },
-      returnMeta: true,
     });
-    const rows = Array.isArray(data) ? data : [];
-    for (const row of rows) {
-      if (row && typeof row.id === 'string') {
-        if (seenIds.has(row.id)) continue;
-        seenIds.add(row.id);
-      }
-      all.push(row);
-    }
+    const list = Array.isArray(rows) ? rows : [];
+    all.push(...list);
 
-    const totalMatch = contentRange ? contentRange.match(/\/(\d+)$/) : null;
-    const reportedTotal = totalMatch ? Number(totalMatch[1]) : null;
-    if (rows.length < pageSize) {
+    if (list.length < pageSize) {
       return all;
     }
-    if (reportedTotal !== null && start + rows.length >= reportedTotal) {
+    const nextCursor = list[list.length - 1]?.id;
+    if (!nextCursor || nextCursor === lastId) {
       return all;
     }
-    start += rows.length;
+    lastId = nextCursor;
   }
 
-  throw new ApiError(
-    503,
-    'result_set_too_large',
-    `Account exceeds the ${MAX_PAGINATED_ROWS}-row scan limit; narrow your request with folder_id or pagination.`
-  );
+  // Probe for one more row beyond the cap so we never silently truncate.
+  const sep = path.includes('?') ? '&' : '?';
+  const probe = await restRequest(config, {
+    method: 'GET',
+    path: `${path}${sep}order=id.asc&limit=1&id=gt.${encodeURIComponent(lastId)}`,
+    bearer,
+  });
+  if (Array.isArray(probe) && probe.length > 0) {
+    throw new ApiError(
+      503,
+      'result_set_too_large',
+      `Account exceeds the ${MAX_PAGINATED_ROWS}-row scan limit; narrow your request with folder_id or pagination.`
+    );
+  }
+  return all;
 }
 
 /**

@@ -91,6 +91,33 @@ export function sanitizeHtml(rawHtml) {
   let noCommentCloseFrom = Infinity;
 
   while (i < len) {
+    // Inside raw-text dropped blocks (<script>, <style>, etc.), scan linearly for the literal
+    // closing tag `</tag>` without parsing script/CSS quotes as HTML attributes.
+    if (skipUntilCloseTag) {
+      const closeNeedle = `</${skipUntilCloseTag}`;
+      const lowerRest = rawHtml.slice(i).toLowerCase();
+      let searchPos = 0;
+      let matchedEnd = -1;
+      while (searchPos < lowerRest.length) {
+        const hit = lowerRest.indexOf(closeNeedle, searchPos);
+        if (hit === -1) break;
+        let k = hit + closeNeedle.length;
+        while (k < lowerRest.length && isWhitespace(lowerRest[k])) k += 1;
+        if (k < lowerRest.length && lowerRest[k] === '>') {
+          matchedEnd = i + k + 1;
+          break;
+        }
+        searchPos = hit + closeNeedle.length;
+      }
+      if (matchedEnd === -1) {
+        i = len;
+      } else {
+        i = matchedEnd;
+        skipUntilCloseTag = null;
+      }
+      continue;
+    }
+
     const ch = rawHtml[i];
     if (ch !== '<') {
       const nextLt = rawHtml.indexOf('<', i);
@@ -323,14 +350,17 @@ export function makeCanvasTextBlock(html = '') {
  */
 export function normalizeExistingBlocks(existingBlocks) {
   if (!Array.isArray(existingBlocks)) return [];
+  let nextTextY = 0;
   return existingBlocks.map((b, idx) => {
     if (!b || typeof b !== 'object') return b;
     if (b.type === 'text') {
+      const y = nextTextY;
+      nextTextY += 800;
       return {
         id: b.id || `text-${Date.now()}-${idx}`,
         type: 'canvas-text',
         x: 0,
-        y: 0,
+        y,
         width: 1600,
         height: 800,
         zIndex: 10,

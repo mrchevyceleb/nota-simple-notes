@@ -83,17 +83,58 @@ function parseBoolean(value, fieldName) {
   return value;
 }
 
-async function listUserFolders(config, auth) {
-  return restSelectAll(config, {
-    path: 'folders?select=id,name,color_index,created_at&order=created_at.asc,id.asc',
-    bearer: auth.userJwt,
+function sortFolders(folders) {
+  return [...folders].sort((a, b) => {
+    const t = String(a.created_at || '').localeCompare(String(b.created_at || ''));
+    return t !== 0 ? t : String(a.id).localeCompare(String(b.id));
   });
 }
 
+function sortNotes(notes) {
+  return [...notes].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.is_pinned)) - Number(Boolean(a.is_pinned));
+    if (pinDiff !== 0) return pinDiff;
+    const t = String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+    return t !== 0 ? t : String(a.id).localeCompare(String(b.id));
+  });
+}
+
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+async function listUserFolders(config, auth) {
+  const rows = await restSelectAll(config, {
+    path: 'folders?select=id,name,color_index,created_at',
+    bearer: auth.userJwt,
+  });
+  return sortFolders(rows);
+}
+
 function findFolderByName(folders, rawName) {
+  const rawExact = folders.find(f => f.name === rawName);
+  if (rawExact) return rawExact;
+
   const trimmed = rawName.trim();
-  const exact = folders.find(f => f.name.trim() === trimmed);
-  if (exact) return exact;
+  const trimmedMatches = folders.filter(f => f.name.trim() === trimmed);
+  if (trimmedMatches.length === 1) return trimmedMatches[0];
+  if (trimmedMatches.length > 1) {
+    const labels = trimmedMatches.map(f => `"${f.name}" (${f.id})`).join(', ');
+    throw new ApiError(
+      409,
+      'ambiguous_folder_name',
+      `Multiple folders match "${trimmed}" (${labels}). Pass exact name or folder_id.`
+    );
+  }
 
   const lower = trimmed.toLowerCase();
   const matches = folders.filter(f => f.name.trim().toLowerCase() === lower);
@@ -216,40 +257,57 @@ export async function handleMe(config, auth) {
 
 export async function handleListFolders(config, auth, url) {
   const includeNotes = url.searchParams.get('include_notes') === 'true';
-  const [folders, noteRows] = await Promise.all([
-    listUserFolders(config, auth),
-    restSelectAll(config, {
-      path: includeNotes
-        ? 'notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&order=is_pinned.desc,updated_at.desc,id.asc'
-        : 'notes?select=id,folder_id&order=id.asc',
-      bearer: auth.userJwt,
-    }),
-  ]);
+  const folders = await listUserFolders(config, auth);
+
+  if (!includeNotes) {
+    // O(1) exact count per folder so GET /v1/folders works cleanly regardless of total note count.
+    const counts = await mapWithConcurrency(folders, 8, f =>
+      restCount(config, {
+        path: `notes?select=id&folder_id=eq.${encodeURIComponent(f.id)}`,
+        bearer: auth.userJwt,
+      })
+    );
+    return {
+      status: 200,
+      body: {
+        folders: folders.map((f, i) => ({
+          id: f.id,
+          name: f.name,
+          color_index: f.color_index,
+          created_at: f.created_at,
+          note_count: counts[i] || 0,
+        })),
+      },
+    };
+  }
+
+  const noteRows = sortNotes(await restSelectAll(config, {
+    path: 'notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at',
+    bearer: auth.userJwt,
+  }));
 
   const folderNameMap = buildFolderNameMap(folders);
-  const counts = new Map();
   const byFolder = new Map();
-
   for (const n of noteRows) {
-    counts.set(n.folder_id, (counts.get(n.folder_id) || 0) + 1);
-    if (includeNotes) {
-      const list = byFolder.get(n.folder_id) || [];
-      list.push(formatNoteResponse(n, folderNameMap));
-      byFolder.set(n.folder_id, list);
-    }
+    const list = byFolder.get(n.folder_id) || [];
+    list.push(formatNoteResponse(n, folderNameMap));
+    byFolder.set(n.folder_id, list);
   }
 
   return {
     status: 200,
     body: {
-      folders: folders.map(f => ({
-        id: f.id,
-        name: f.name,
-        color_index: f.color_index,
-        created_at: f.created_at,
-        note_count: counts.get(f.id) || 0,
-        ...(includeNotes ? { notes: byFolder.get(f.id) || [] } : {}),
-      })),
+      folders: folders.map(f => {
+        const folderNotes = byFolder.get(f.id) || [];
+        return {
+          id: f.id,
+          name: f.name,
+          color_index: f.color_index,
+          created_at: f.created_at,
+          note_count: folderNotes.length,
+          notes: folderNotes,
+        };
+      }),
     },
   };
 }
@@ -304,7 +362,7 @@ export async function handleGetFolder(config, auth, folderId) {
       bearer: auth.userJwt,
     }),
     restSelectAll(config, {
-      path: `notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&folder_id=eq.${encodeURIComponent(id)}&order=is_pinned.desc,updated_at.desc,id.asc`,
+      path: `notes?select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at&folder_id=eq.${encodeURIComponent(id)}`,
       bearer: auth.userJwt,
     }),
   ]);
@@ -314,7 +372,7 @@ export async function handleGetFolder(config, auth, folderId) {
   }
   const folder = folders[0];
   const folderNameMap = new Map([[folder.id, folder.name]]);
-  const formattedNotes = notes.map(n => formatNoteResponse(n, folderNameMap));
+  const formattedNotes = sortNotes(notes).map(n => formatNoteResponse(n, folderNameMap));
   return {
     status: 200,
     body: {
@@ -471,11 +529,20 @@ export async function handleListNotes(config, auth, url) {
     };
   }
 
-  // Full paginated scan when filtering by extracted plain text / title / folder name.
-  const rawNotes = await restSelectAll(config, {
-    path: `notes?${filters.join('&')}`,
+  // Full keyset-paginated scan when filtering by extracted plain text / title / folder name.
+  const scanFilters = [
+    'select=id,folder_id,title,content,paper_style,paper_color,font_size,is_pinned,created_at,updated_at',
+  ];
+  if (resolvedFolderId) {
+    scanFilters.push(`folder_id=eq.${encodeURIComponent(resolvedFolderId)}`);
+  }
+  if (pinnedFilter !== null) {
+    scanFilters.push(`is_pinned=eq.${pinnedFilter}`);
+  }
+  const rawNotes = sortNotes(await restSelectAll(config, {
+    path: `notes?${scanFilters.join('&')}`,
     bearer: auth.userJwt,
-  });
+  }));
 
   const formatted = rawNotes
     .map(n => formatNoteResponse(n, folderNameMap))
