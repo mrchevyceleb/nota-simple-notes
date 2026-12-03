@@ -3,6 +3,7 @@ import { supabase } from '../supabaseClient';
 import Logo from './Logo';
 
 const envPasswordReset = import.meta.env.VITE_PASSWORD_RESET_ENABLED;
+const envSignupsEnabled = import.meta.env.VITE_SIGNUP_ENABLED;
 const supabaseUrl = import.meta.env.VITE_SB_URL;
 const supabaseAnonKey = import.meta.env.VITE_SB_ANON_KEY;
 
@@ -14,12 +15,14 @@ const Auth: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [signupsEnabled, setSignupsEnabled] = useState<boolean>(
+    envSignupsEnabled === 'true'
+  );
   const [passwordResetEnabled, setPasswordResetEnabled] = useState<boolean>(
     envPasswordReset === 'true'
   );
 
   useEffect(() => {
-    if (envPasswordReset === 'true' || envPasswordReset === 'false') return;
     if (!supabaseUrl || !supabaseAnonKey) return;
     const controller = new AbortController();
     fetch(`${supabaseUrl.replace(/\/$/, '')}/auth/v1/settings`, {
@@ -27,8 +30,14 @@ const Auth: React.FC = () => {
       signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
-      .then((settings: { mailer_autoconfirm?: boolean } | null) => {
-        if (settings && settings.mailer_autoconfirm === false) {
+      .then((settings: { mailer_autoconfirm?: boolean; disable_signup?: boolean } | null) => {
+        if (!settings) return;
+        if (envSignupsEnabled !== 'true' && envSignupsEnabled !== 'false') {
+          const open = settings.disable_signup === false;
+          setSignupsEnabled(open);
+          if (!open) setMode('signin');
+        }
+        if (envPasswordReset !== 'true' && envPasswordReset !== 'false' && settings.mailer_autoconfirm === false) {
           setPasswordResetEnabled(true);
         }
       })
@@ -38,6 +47,7 @@ const Auth: React.FC = () => {
 
   const switchMode = (nextMode: 'signin' | 'signup') => {
     if (loading) return;
+    if (nextMode === 'signup' && !signupsEnabled) return;
     setMode(nextMode);
     setError(null);
     setMessage(null);
@@ -50,7 +60,7 @@ const Auth: React.FC = () => {
     setMessage(null);
     setLoading('submit');
 
-    if (mode === 'signin') {
+    if (mode === 'signin' || !signupsEnabled) {
       const { error: signInError } = await supabase.auth.signInWithPassword({
         email: email.trim(),
         password,
@@ -130,40 +140,42 @@ const Auth: React.FC = () => {
           </p>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Authentication mode"
-          className="grid grid-cols-2 p-1 rounded-xl bg-chrome/45 dark:bg-paper-dark/80 border border-chrome/40 dark:border-border-dark/50"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'signin'}
-            disabled={loading !== null}
-            onClick={() => switchMode('signin')}
-            className={`min-h-[44px] py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
-              mode === 'signin'
-                ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
-                : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
-            }`}
+        {signupsEnabled && (
+          <div
+            role="tablist"
+            aria-label="Authentication mode"
+            className="grid grid-cols-2 p-1 rounded-xl bg-chrome/45 dark:bg-paper-dark/80 border border-chrome/40 dark:border-border-dark/50"
           >
-            Sign In
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'signup'}
-            disabled={loading !== null}
-            onClick={() => switchMode('signup')}
-            className={`min-h-[44px] py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
-              mode === 'signup'
-                ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
-                : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
-            }`}
-          >
-            Sign Up
-          </button>
-        </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'signin'}
+              disabled={loading !== null}
+              onClick={() => switchMode('signin')}
+              className={`min-h-[44px] py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
+                mode === 'signin'
+                  ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
+                  : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'signup'}
+              disabled={loading !== null}
+              onClick={() => switchMode('signup')}
+              className={`min-h-[44px] py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
+                mode === 'signup'
+                  ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
+                  : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
+              }`}
+            >
+              Sign Up
+            </button>
+          </div>
+        )}
 
         <form className="space-y-4" onSubmit={handleSubmit}>
           <div className="space-y-1.5">
