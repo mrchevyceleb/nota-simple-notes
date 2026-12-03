@@ -48,7 +48,8 @@ npm start         # Node/Express serve of dist/ (used when self-hosting)
 ## Env / Secrets
 
 - Master secrets live in **secret-store on self-hosted** (`NOTADB_SUPABASE_*`, rendered to `0600` `~/.config/self-hosted-services/notadb.env` by `deploy/self-hosted/notadb/install.sh`). Never commit, print, or store secrets in GitHub.
-- `.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY` (the `SB_` prefix dodges Vercel's `supabase` env filter). Both are public browser values (`NOTADB_SUPABASE_URL` and `NOTADB_SUPABASE_ANON_KEY`); Postgres RLS enforces per-user access. Never put private secrets (such as `NOTADB_SUPABASE_SERVICE_ROLE_KEY`) in a `VITE_` variable or Vercel env.
+- `.env.example` lists `VITE_SB_URL` and `VITE_SB_ANON_KEY` (the `SB_` prefix dodges Vercel's `supabase` env filter). Both are public browser values; Postgres RLS enforces per-user access. Never put private secrets (such as `NOTADB_SUPABASE_SERVICE_ROLE_KEY`) in a `VITE_` variable or Vercel env.
+- Local development uses a local/dev `.env.local` (never overwrite a secret-store-managed `.env.local` and avoid pointing local dev at production).
 
 ## Backend (Self-Hosted Supabase on self-hosted)
 

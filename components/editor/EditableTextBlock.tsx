@@ -12,6 +12,54 @@ interface EditableTextBlockProps {
   registerRef: (id: string, el: HTMLDivElement | null) => void;
 }
 
+const getTextOffsets = (root: HTMLElement): { start: number; end: number } | null => {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+
+  const measure = document.createRange();
+  measure.selectNodeContents(root);
+  measure.setEnd(range.startContainer, range.startOffset);
+  const start = measure.toString().length;
+
+  measure.setEnd(range.endContainer, range.endOffset);
+  const end = measure.toString().length;
+  return { start, end };
+};
+
+const restoreTextOffsets = (root: HTMLElement, offsets: { start: number; end: number }) => {
+  const selection = window.getSelection();
+  if (!selection) return;
+
+  const totalLen = (root.textContent || '').length;
+  const startTarget = Math.min(offsets.start, totalLen);
+  const endTarget = Math.min(offsets.end, totalLen);
+
+  const locate = (target: number): { node: Node; offset: number } => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let remaining = target;
+    let lastNode: Node | null = null;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const len = node.textContent?.length ?? 0;
+      if (remaining <= len) return { node, offset: remaining };
+      remaining -= len;
+      lastNode = node;
+    }
+    if (lastNode) return { node: lastNode, offset: lastNode.textContent?.length ?? 0 };
+    return { node: root, offset: root.childNodes.length };
+  };
+
+  const s = locate(startTarget);
+  const e = locate(endTarget);
+  const range = document.createRange();
+  range.setStart(s.node, s.offset);
+  range.setEnd(e.node, e.offset);
+  selection.removeAllRanges();
+  selection.addRange(range);
+};
+
 const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   block,
   isTextToolActive,
@@ -23,24 +71,32 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
 }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   const lastLocalContentRef = useRef<string | null>(null);
+  const isComposingRef = useRef(false);
+  const pendingRemoteContentRef = useRef<string | null>(null);
+
+  const applyRemoteContent = (el: HTMLDivElement, rawContent: string) => {
+    lastLocalContentRef.current = rawContent;
+    const sanitized = sanitizeHtml(rawContent);
+    if (el.innerHTML === sanitized) return;
+
+    const isFocused = document.activeElement === el;
+    const savedOffsets = isFocused ? getTextOffsets(el) : null;
+    el.innerHTML = sanitized;
+    if (isFocused && savedOffsets) {
+      restoreTextOffsets(el, savedOffsets);
+    }
+  };
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     if (block.content === lastLocalContentRef.current) return;
-    lastLocalContentRef.current = block.content;
-    const sanitized = sanitizeHtml(block.content);
-    if (el.innerHTML !== sanitized) {
-      el.innerHTML = sanitized;
-      if (document.activeElement === el) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        range.collapse(false);
-        const selection = window.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-      }
+    if (isComposingRef.current) {
+      pendingRemoteContentRef.current = block.content;
+      return;
     }
+    pendingRemoteContentRef.current = null;
+    applyRemoteContent(el, block.content);
   }, [block.content]);
 
   return (
@@ -63,10 +119,29 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
       }}
       onFocus={onFocus}
       onBlur={onBlur}
+      onCompositionStart={() => {
+        isComposingRef.current = true;
+      }}
+      onCompositionEnd={(e) => {
+        isComposingRef.current = false;
+        const html = e.currentTarget.innerHTML;
+        if (html !== lastLocalContentRef.current) {
+          pendingRemoteContentRef.current = null;
+          lastLocalContentRef.current = html;
+          onUpdate({ ...block, content: html });
+        } else if (pendingRemoteContentRef.current !== null) {
+          const deferred = pendingRemoteContentRef.current;
+          pendingRemoteContentRef.current = null;
+          applyRemoteContent(e.currentTarget, deferred);
+        }
+      }}
       onInput={(e) => {
         const html = e.currentTarget.innerHTML;
         lastLocalContentRef.current = html;
-        onUpdate({ ...block, content: html });
+        pendingRemoteContentRef.current = null;
+        if (!isComposingRef.current) {
+          onUpdate({ ...block, content: html });
+        }
       }}
       data-placeholder="Start typing..."
       className={`prose prose-stone dark:prose-invert prose-img:rounded-xl prose-img:shadow-md prose-img:my-4 w-full max-w-4xl focus:outline-none font-body break-words min-h-[3em] rounded-md transition-all ${fontSizeClass}

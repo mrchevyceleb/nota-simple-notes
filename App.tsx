@@ -322,7 +322,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
   };
 
   const handleUpdateNote = useCallback((updatedNote: Note) => {
-    updateNote(updatedNote.folder_id, updatedNote);
+    return updateNote(updatedNote.folder_id, updatedNote);
   }, [updateNote]);
   
   const handleTogglePin = (noteId: string, folderId: string) => {

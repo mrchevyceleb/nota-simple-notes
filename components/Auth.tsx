@@ -53,7 +53,12 @@ const Auth: React.FC = () => {
     });
 
     if (error) {
-      setError(error.message);
+      const lower = error.message.toLowerCase();
+      if (lower.includes('sending') || lower.includes('smtp') || lower.includes('recovery email')) {
+        setError("Password reset email isn't configured on this server yet.");
+      } else {
+        setError(error.message);
+      }
     } else {
       setMessage('Check your email for password reset instructions.');
     }

@@ -10,7 +10,7 @@ A clean, minimal note-taking PWA with folders, infinite-canvas drawing, and real
 
 - **Frontend:** React + TypeScript + Vite PWA deployed on the Stone Labs Vercel team (`https://notes.example.com`).
 - **Backend / Database:** Dedicated self-hosted Supabase stack (`notadb`) on self-hosted, exposed over HTTPS at `https://supabase.example.com` via the `self-hosted-apps` Cloudflare tunnel. See [`deploy/self-hosted/notadb/README.md`](deploy/self-hosted/notadb/README.md).
-- **Secrets:** Stored in secret-store on self-hosted (`NOTADB_SUPABASE_*`). Only the public `VITE_SB_URL` and `VITE_SB_ANON_KEY` are placed in Vercel environment variables or local `.env.local`.
+- **Secrets:** Stored in secret-store on self-hosted (`NOTADB_SUPABASE_*`). Only the public `VITE_SB_URL` and `VITE_SB_ANON_KEY` are placed in Vercel environment variables.
 
 ## Run Locally
 
@@ -20,10 +20,12 @@ A clean, minimal note-taking PWA with folders, infinite-canvas drawing, and real
    ```bash
    npm install
    ```
-2. Copy `.env.example` to `.env.local` and set `VITE_SB_URL` and `VITE_SB_ANON_KEY` (public client values from secret-store on self-hosted: `NOTADB_SUPABASE_URL` and `NOTADB_SUPABASE_ANON_KEY`):
+2. Configure `.env.local` for **local or staging** development (do not point local dev at the live production backend, and if secret-store already populated `.env.local` on your machine, keep it as-is):
    ```bash
-   cp .env.example .env.local
+   # Only if .env.local does not already exist:
+   cp -n .env.example .env.local
    ```
+   Fill `VITE_SB_URL` and `VITE_SB_ANON_KEY` with your local/dev Supabase URL and anon key.
 3. Start the development server:
    ```bash
    npm run dev

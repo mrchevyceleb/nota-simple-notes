@@ -5,7 +5,8 @@ import { ICONS } from '../../constants';
 interface EditorToolbarProps {
   title: string;
   folderName: string;
-  saveStatus: 'saved' | 'saving';
+  saveStatus: 'saved' | 'saving' | 'error';
+  onRetrySave?: () => void;
   activeTool: Tool;
   isRecording: boolean;
   isDrawingPopoverOpen: boolean;
@@ -32,6 +33,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
   title,
   folderName,
   saveStatus,
+  onRetrySave,
   activeTool,
   isRecording,
   isDrawingPopoverOpen,
@@ -77,6 +79,14 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
               {React.cloneElement(ICONS.checkmark, { className: "h-5 w-5"})}
               <span className="text-sm font-medium hidden sm:inline">Saved</span>
             </div>
+          ) : saveStatus === 'error' ? (
+            <button
+              type="button"
+              onClick={onRetrySave}
+              className="text-sm font-medium text-coral hover:underline"
+            >
+              Save failed — Retry
+            </button>
           ) : (
             <span className="text-sm font-medium text-charcoal/60 dark:text-text-dark/60 animate-pulse">Saving...</span>
           )}

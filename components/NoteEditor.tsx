@@ -14,7 +14,7 @@ interface NoteEditorProps {
   note: Note;
   folderName: string;
   onBack: () => void;
-  onUpdateNote: (note: Note) => void;
+  onUpdateNote: (note: Note) => Promise<boolean>;
 }
 
 const debounce = <T extends (...args: any[]) => any,>(func: T, delay: number) => {
@@ -44,6 +44,14 @@ const debounce = <T extends (...args: any[]) => any,>(func: T, delay: number) =>
     }
   };
 
+  debounced.cancel = (): void => {
+    if (timeout) {
+      clearTimeout(timeout);
+      timeout = null;
+    }
+    pendingArgs = null;
+  };
+
   return debounced;
 };
 
@@ -67,12 +75,18 @@ const defaultCanvasBlock = (): CanvasBlock[] => [{
   style: { bold: false, italic: false }
 }];
 
-const popoverPositioner = (rect: DOMRect): React.CSSProperties => ({
-  position: 'fixed',
-  top: `${rect.bottom + 12}px`,
-  left: `${rect.left + rect.width / 2}px`,
-  transform: 'translateX(-50%)',
-});
+const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
+  const halfWidth = 148;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+  const center = rect.left + rect.width / 2;
+  const clamped = Math.max(halfWidth + 12, Math.min(vw - halfWidth - 12, center));
+  return {
+    position: 'fixed',
+    top: `${rect.bottom + 12}px`,
+    left: `${clamped}px`,
+    transform: 'translateX(-50%)',
+  };
+};
 
 const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpdateNote }) => {
   const migratedContent = useMemo(() => {
@@ -97,7 +111,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const [penColor, setPenColor] = useState(PEN_COLORS[0]);
   const [highlighterColor, setHighlighterColor] = useState(HIGHLIGHTER_COLORS[0]);
   const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTHS[1]);
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [isMobileView, setIsMobileView] = useState(window.innerWidth < 768);
   const [isInteracting, setIsInteracting] = useState(false);
 
@@ -111,10 +125,28 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   useEffect(() => { onUpdateNoteRef.current = onUpdateNote; }, [onUpdateNote]);
 
   const mountedRef = useRef(true);
+  const draftRef = useRef<Note>(currentNote);
+  const dirtyVersionRef = useRef(0);
+  const savedVersionRef = useRef(0);
+
+  const persistNote = useCallback(async (noteToSave: Note, version: number): Promise<boolean> => {
+    const ok = await onUpdateNoteRef.current(noteToSave);
+    if (ok) {
+      savedVersionRef.current = Math.max(savedVersionRef.current, version);
+      if (mountedRef.current && savedVersionRef.current >= dirtyVersionRef.current) {
+        setSaveStatus('saved');
+      }
+      return true;
+    }
+    if (mountedRef.current && dirtyVersionRef.current === version) {
+      setSaveStatus('error');
+    }
+    return false;
+  }, []);
+
   const debouncedOnUpdateNote = useRef(
-    debounce((noteToSave: Note) => {
-      onUpdateNoteRef.current(noteToSave);
-      if (mountedRef.current) setSaveStatus('saved');
+    debounce((noteToSave: Note, version: number) => {
+      void persistNote(noteToSave, version);
     }, 1000)
   ).current;
 
@@ -126,28 +158,56 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     };
   }, [debouncedOnUpdateNote]);
 
-  const handleBack = useCallback(() => {
-    debouncedOnUpdateNote.flush();
-    onBack();
-  }, [debouncedOnUpdateNote, onBack]);
+  const handleRetrySave = useCallback(() => {
+    if (dirtyVersionRef.current > savedVersionRef.current) {
+      setSaveStatus('saving');
+      void persistNote(draftRef.current, dirtyVersionRef.current);
+    }
+  }, [persistNote]);
+
+  const isLeavingRef = useRef(false);
+  const handleBack = useCallback(async () => {
+    if (isLeavingRef.current) return;
+    const hasUnsaved = dirtyVersionRef.current > savedVersionRef.current;
+    if (!hasUnsaved) {
+      onBack();
+      return;
+    }
+    isLeavingRef.current = true;
+    debouncedOnUpdateNote.cancel();
+    setSaveStatus('saving');
+    try {
+      const ok = await persistNote(draftRef.current, dirtyVersionRef.current);
+      if (ok && mountedRef.current) {
+        onBack();
+      }
+    } finally {
+      isLeavingRef.current = false;
+    }
+  }, [debouncedOnUpdateNote, onBack, persistNote]);
 
   useEffect(() => {
-    if (isInteracting || saveStatus === 'saving') return;
+    if (isInteracting || saveStatus !== 'saved') return;
     if (!areNotesEqual(note, currentNote)) {
       const newContent = isLegacyContent(note.content)
         ? migrateLegacyToCanvas(note.content, getDefaultCanvasWidth())
         : note.content as CanvasBlock[];
-      setCurrentNote({ ...note, content: newContent });
+      const nextNote = { ...note, content: newContent };
+      draftRef.current = nextNote;
+      setCurrentNote(nextNote);
     }
   }, [note, isInteracting, saveStatus]);
 
   const canvasBlocks = currentNote.content as CanvasBlock[];
 
   const updateNote = useCallback((updater: (prev: Note) => Note) => {
+    dirtyVersionRef.current += 1;
+    const version = dirtyVersionRef.current;
     setSaveStatus('saving');
     setCurrentNote(prev => {
       const updatedNote = updater(prev);
-      debouncedOnUpdateNote(updatedNote);
+      draftRef.current = updatedNote;
+      debouncedOnUpdateNote(updatedNote, version);
       return updatedNote;
     });
   }, [debouncedOnUpdateNote]);
@@ -244,6 +304,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         title={currentNote.title}
         folderName={folderName}
         saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
         activeTool={activeTool}
         isRecording={isRecording}
         isDrawingPopoverOpen={drawingPopover.isOpen}

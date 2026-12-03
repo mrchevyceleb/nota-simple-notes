@@ -8,6 +8,13 @@ const FOLDER_ORDER_KEY = 'nota-folder-order';
 type FolderRow = Omit<Folder, 'notes'>;
 type FolderValues = Pick<FolderRow, 'name' | 'color_index'>;
 type FolderWrites = { pending: number; failed: boolean; seq: number; remoteSeq: number; batchRemoteSeq: number; baseline: FolderValues | null };
+type NoteWriteState = {
+  inFlight: boolean;
+  queued: Note | null;
+  deleted: boolean;
+  latestUpdatedAt: string;
+  waiters: Array<(ok: boolean) => void>;
+};
 
 const UNIQUE_VIOLATION = '23505';
 
@@ -60,6 +67,15 @@ const getFoldersWithNotes = async (user: User): Promise<Folder[]> => {
 export const useNoteTaker = (session: Session | null) => {
   const [folders, setFolders] = useState<Folder[]>([]);
   const folderWrites = useRef(new Map<string, FolderWrites>());
+  const noteWrites = useRef(new Map<string, NoteWriteState>());
+  const getNoteWrite = useCallback((noteId: string): NoteWriteState => {
+    let state = noteWrites.current.get(noteId);
+    if (!state) {
+      state = { inFlight: false, queued: null, deleted: false, latestUpdatedAt: '', waiters: [] };
+      noteWrites.current.set(noteId, state);
+    }
+    return state;
+  }, []);
   const foldersRef = useRef(folders);
   useEffect(() => {
     foldersRef.current = folders;
@@ -168,6 +184,13 @@ export const useNoteTaker = (session: Session | null) => {
 
           if (eventType === 'UPDATE' && newRecord) {
             const updatedNote = newRecord as unknown as Note;
+            const w = noteWrites.current.get(updatedNote.id);
+            if (w && (w.deleted || w.inFlight || w.queued)) {
+              return currentFolders;
+            }
+            if (w && w.latestUpdatedAt && Date.parse(updatedNote.updated_at) < Date.parse(w.latestUpdatedAt)) {
+              return currentFolders;
+            }
             let foldersWithNoteRemoved = currentFolders.map(f => {
               if (f.notes.some(n => n.id === updatedNote.id)) {
                 return { ...f, notes: f.notes.filter(n => n.id !== updatedNote.id) };
@@ -185,9 +208,16 @@ export const useNoteTaker = (session: Session | null) => {
           }
 
           if (eventType === 'DELETE' && oldRecord) {
+            const deletedId = (oldRecord as unknown as Note).id;
+            if (deletedId) {
+              const w = getNoteWrite(deletedId);
+              w.deleted = true;
+              w.queued = null;
+              w.waiters.splice(0).forEach(fn => fn(false));
+            }
             return currentFolders.map(folder => ({
                 ...folder,
-                notes: folder.notes.filter(n => n.id !== (oldRecord as unknown as Note).id)
+                notes: folder.notes.filter(n => n.id !== deletedId)
             }));
           }
         }
@@ -204,7 +234,7 @@ export const useNoteTaker = (session: Session | null) => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [userId]); 
+  }, [userId, getNoteWrite]); 
 
 
   const addFolder = useCallback(async (name: string): Promise<string | null> => {
@@ -240,6 +270,13 @@ export const useNoteTaker = (session: Session | null) => {
   
   const deleteFolder = useCallback(async (folderId: string) => {
     const originalFolders = folders;
+    const folderNoteIds = (originalFolders.find(f => f.id === folderId)?.notes ?? []).map(n => n.id);
+    folderNoteIds.forEach(id => {
+      const w = getNoteWrite(id);
+      w.deleted = true;
+      w.queued = null;
+      w.waiters.splice(0).forEach(fn => fn(false));
+    });
     
     setFolders(currentFolders => {
         const updatedFolders = currentFolders.filter(f => f.id !== folderId);
@@ -252,6 +289,7 @@ export const useNoteTaker = (session: Session | null) => {
     if (notesError) {
         console.error('Error deleting notes in folder:', notesError.message);
         console.error(`Failed to delete folder: could not remove associated notes. ${notesError.message}`);
+        folderNoteIds.forEach(id => { getNoteWrite(id).deleted = false; });
         setFolders(originalFolders);
         localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(originalFolders.map(f => f.id)));
         return;
@@ -261,10 +299,11 @@ export const useNoteTaker = (session: Session | null) => {
     if (folderError) {
         console.error('Error deleting folder:', folderError.message);
         console.error(`Failed to delete folder: ${folderError.message}`);
+        folderNoteIds.forEach(id => { getNoteWrite(id).deleted = false; });
         setFolders(originalFolders);
         localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(originalFolders.map(f => f.id)));
     }
-  }, [folders]);
+  }, [folders, getNoteWrite]);
 
   const updateFolder = useCallback(async (folderId: string, updates: Partial<Pick<Folder, 'name' | 'color_index'>>): Promise<string | null> => {
     const writes = folderWrites.current.get(folderId) ?? { pending: 0, failed: false, seq: 0, remoteSeq: 0, batchRemoteSeq: 0, baseline: null };
@@ -382,6 +421,10 @@ export const useNoteTaker = (session: Session | null) => {
 
   const deleteNote = useCallback(async (folderId: string, noteId: string) => {
     const originalFolders = folders;
+    const w = getNoteWrite(noteId);
+    w.deleted = true;
+    w.queued = null;
+    w.waiters.splice(0).forEach(fn => fn(false));
 
     setFolders(currentFolders =>
       currentFolders.map(f => {
@@ -397,54 +440,108 @@ export const useNoteTaker = (session: Session | null) => {
     if (error) {
       console.error('Error deleting note:', error.message);
       console.error(`Failed to delete note: ${error.message}.`);
+      w.deleted = false;
       setFolders(originalFolders);
     }
-  }, [folders]);
+  }, [folders, getNoteWrite]);
 
-  const updateNote = useCallback(async (folderId: string, updatedNote: Note) => {
-    const finalUpdatedNote = {
+  const updateNote = useCallback(async (_folderId: string, updatedNote: Note): Promise<boolean> => {
+    const noteId = updatedNote.id;
+    const w = getNoteWrite(noteId);
+    if (w.deleted || !foldersRef.current.some(f => f.notes.some(n => n.id === noteId))) {
+      return false;
+    }
+
+    const prevMs = Math.max(
+      Date.parse(updatedNote.updated_at || '') || 0,
+      Date.parse(w.latestUpdatedAt || '') || 0
+    );
+    const nextUpdatedAt = new Date(Math.max(Date.now(), prevMs + 1)).toISOString();
+    w.latestUpdatedAt = nextUpdatedAt;
+
+    const finalUpdatedNote: Note = {
       ...updatedNote,
-      updated_at: new Date().toISOString(),
+      updated_at: nextUpdatedAt,
     };
-    const { id: noteId, folder_id: noteFolderId } = finalUpdatedNote;
+    const noteFolderId = finalUpdatedNote.folder_id;
 
     setFolders(currentFolders => {
-        const foldersWithNoteRemoved = currentFolders.map(f => ({
-            ...f,
-            notes: f.notes.filter(n => n.id !== noteId)
-        }));
+      if (!currentFolders.some(f => f.notes.some(n => n.id === noteId))) {
+        return currentFolders;
+      }
+      const foldersWithNoteRemoved = currentFolders.map(f => ({
+        ...f,
+        notes: f.notes.filter(n => n.id !== noteId),
+      }));
 
-        return foldersWithNoteRemoved.map(f => {
-            if (f.id === noteFolderId) {
-                const newNotes = [finalUpdatedNote, ...f.notes]
-                  .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
-                return { ...f, notes: newNotes };
-            }
-            return f;
-        });
+      return foldersWithNoteRemoved.map(f => {
+        if (f.id === noteFolderId) {
+          const newNotes = [finalUpdatedNote, ...f.notes]
+            .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+          return { ...f, notes: newNotes };
+        }
+        return f;
+      });
     });
-    
-    const updatesForDb = {
-      folder_id: finalUpdatedNote.folder_id,
-      title: finalUpdatedNote.title,
-      content: finalUpdatedNote.content,
-      updated_at: finalUpdatedNote.updated_at,
-      paper_style: finalUpdatedNote.paper_style,
-      paper_color: finalUpdatedNote.paper_color,
-      font_size: finalUpdatedNote.font_size,
-      is_pinned: finalUpdatedNote.is_pinned,
-    };
 
-    const { error } = await supabase
-      .from('notes')
-      .update(updatesForDb)
-      .eq('id', finalUpdatedNote.id);
+    return new Promise<boolean>((resolve) => {
+      w.queued = finalUpdatedNote;
+      w.waiters.push(resolve);
+      if (w.inFlight) return;
 
+      const drain = async () => {
+        w.inFlight = true;
+        try {
+          while (w.queued && !w.deleted) {
+            const noteToWrite = w.queued;
+            w.queued = null;
+            const batchWaiters = w.waiters.splice(0);
+            const updatesForDb = {
+              folder_id: noteToWrite.folder_id,
+              title: noteToWrite.title,
+              content: noteToWrite.content,
+              updated_at: noteToWrite.updated_at,
+              paper_style: noteToWrite.paper_style,
+              paper_color: noteToWrite.paper_color,
+              font_size: noteToWrite.font_size,
+              is_pinned: noteToWrite.is_pinned,
+            };
 
-    if (error) {
-      console.error('Error updating note:', error.message);
-    }
-  }, []);
+            const { data, error } = await supabase
+              .from('notes')
+              .update(updatesForDb)
+              .eq('id', noteToWrite.id)
+              .select('id');
+
+            if (error) {
+              console.error('Error updating note:', error.message);
+              batchWaiters.forEach(fn => fn(false));
+            } else if (!data || data.length === 0) {
+              w.deleted = true;
+              w.queued = null;
+              setFolders(curr => curr.map(f => ({
+                ...f,
+                notes: f.notes.filter(n => n.id !== noteToWrite.id),
+              })));
+              batchWaiters.forEach(fn => fn(false));
+            } else {
+              batchWaiters.forEach(fn => fn(true));
+            }
+          }
+        } catch (err) {
+          console.error('Unexpected error updating note:', err);
+          w.waiters.splice(0).forEach(fn => fn(false));
+        } finally {
+          w.inFlight = false;
+          if (w.deleted && w.waiters.length > 0) {
+            w.waiters.splice(0).forEach(fn => fn(false));
+          }
+        }
+      };
+
+      void drain();
+    });
+  }, [getNoteWrite]);
   
   const togglePinNote = useCallback(async (folderId: string, noteId: string) => {
     const note = folders.flatMap(f => f.notes).find(n => n.id === noteId);

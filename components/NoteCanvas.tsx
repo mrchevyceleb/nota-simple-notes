@@ -343,7 +343,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   return (
     <div
       ref={mainRef}
-      className={`flex-1 overflow-hidden flex flex-col bg-paper dark:bg-paper-dark ${className}`}
+      className={`relative flex-1 overflow-hidden flex flex-col bg-paper dark:bg-paper-dark ${className}`}
       onMouseMove={handleBlockDrag}
       onMouseUp={handleBlockDragEnd}
       onMouseLeave={handleBlockDragEnd}
@@ -427,7 +427,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                 style={{
                   left: `${block.x}px`,
                   top: `${block.y}px`,
-                  width: `${block.width}px`,
+                  width: `min(${block.width}px, calc(100vw - 1rem))`,
                   minHeight: `${block.height}px`,
                   zIndex: block.zIndex,
                 }}

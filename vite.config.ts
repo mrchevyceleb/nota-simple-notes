@@ -23,25 +23,10 @@ export default defineConfig(() => {
             cleanupOutdatedCaches: true,
             clientsClaim: true,
             navigateFallback: '/index.html',
-            // Cache all static assets
+            // Cache static build assets only (never cache authenticated API responses)
             globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-            // Network-first strategy for Supabase REST/Storage API calls
+            importScripts: ['/sw-purge-api-cache.js'],
             runtimeCaching: [
-              {
-                urlPattern: /^https:\/\/(notadb\.stonelabs\.app|.*\.supabase\.co)\/(rest|storage)\/v1\/.*/i,
-                handler: 'NetworkFirst',
-                options: {
-                  cacheName: 'supabase-api',
-                  expiration: {
-                    maxEntries: 100,
-                    maxAgeSeconds: 60 * 60 * 24 // 24 hours
-                  },
-                  cacheableResponse: {
-                    statuses: [0, 200]
-                  },
-                  networkTimeoutSeconds: 10
-                }
-              },
               {
                 // Cache Google Fonts
                 urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
