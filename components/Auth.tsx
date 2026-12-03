@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { supabase } from '../supabaseClient';
 import Logo from './Logo';
 
+const passwordResetEnabled = import.meta.env.VITE_PASSWORD_RESET_ENABLED === 'true';
+
 const Auth: React.FC = () => {
   const [loading, setLoading] = useState<'signin' | 'signup' | 'forgot' | null>(null);
   const [email, setEmail] = useState('');
@@ -102,15 +104,21 @@ const Auth: React.FC = () => {
                     />
                 </div>
                  <div className="text-right -mt-2">
-                    <button
-                        type="button"
-                        onClick={handleForgotPassword}
-                        className="text-xs font-medium text-accent hover:underline focus:outline-none focus:ring-1 focus:ring-accent rounded disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-                        disabled={!!loading || !email}
-                        aria-label="Forgot password?"
-                    >
-                        {loading === 'forgot' ? 'Sending...' : 'Forgot password?'}
-                    </button>
+                    {passwordResetEnabled ? (
+                      <button
+                          type="button"
+                          onClick={handleForgotPassword}
+                          className="text-xs font-medium text-accent hover:underline focus:outline-none focus:ring-1 focus:ring-accent rounded disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+                          disabled={!!loading || !email}
+                          aria-label="Forgot password?"
+                      >
+                          {loading === 'forgot' ? 'Sending...' : 'Forgot password?'}
+                      </button>
+                    ) : (
+                      <p className="text-xs text-charcoal/55 dark:text-text-dark/55">
+                          Password reset email isn&apos;t configured on this server yet.
+                      </p>
+                    )}
                 </div>
                 <div className="flex flex-col space-y-2 pt-2">
                      <button

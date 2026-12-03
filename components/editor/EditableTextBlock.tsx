@@ -70,12 +70,12 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   registerRef,
 }) => {
   const ref = useRef<HTMLDivElement | null>(null);
-  const lastLocalContentRef = useRef<string | null>(null);
+  const lastCommittedHtmlRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
   const pendingRemoteContentRef = useRef<string | null>(null);
 
   const applyRemoteContent = (el: HTMLDivElement, rawContent: string) => {
-    lastLocalContentRef.current = rawContent;
+    lastCommittedHtmlRef.current = rawContent;
     const sanitized = sanitizeHtml(rawContent);
     if (el.innerHTML === sanitized) return;
 
@@ -90,7 +90,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (block.content === lastLocalContentRef.current) return;
+    if (block.content === lastCommittedHtmlRef.current) return;
     if (isComposingRef.current) {
       pendingRemoteContentRef.current = block.content;
       return;
@@ -125,9 +125,9 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
       onCompositionEnd={(e) => {
         isComposingRef.current = false;
         const html = e.currentTarget.innerHTML;
-        if (html !== lastLocalContentRef.current) {
+        if (html !== lastCommittedHtmlRef.current) {
           pendingRemoteContentRef.current = null;
-          lastLocalContentRef.current = html;
+          lastCommittedHtmlRef.current = html;
           onUpdate({ ...block, content: html });
         } else if (pendingRemoteContentRef.current !== null) {
           const deferred = pendingRemoteContentRef.current;
@@ -136,12 +136,11 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
         }
       }}
       onInput={(e) => {
+        if (isComposingRef.current) return;
         const html = e.currentTarget.innerHTML;
-        lastLocalContentRef.current = html;
+        lastCommittedHtmlRef.current = html;
         pendingRemoteContentRef.current = null;
-        if (!isComposingRef.current) {
-          onUpdate({ ...block, content: html });
-        }
+        onUpdate({ ...block, content: html });
       }}
       data-placeholder="Start typing..."
       className={`prose prose-stone dark:prose-invert prose-img:rounded-xl prose-img:shadow-md prose-img:my-4 w-full max-w-4xl focus:outline-none font-body break-words min-h-[3em] rounded-md transition-all ${fontSizeClass}

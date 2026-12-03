@@ -60,6 +60,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
 }) => {
   const [theme] = useTheme();
   const [editorWidth, setEditorWidth] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 0));
   const [focusedTextBlockId, setFocusedTextBlockId] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
   const [dragState, setDragState] = useState<DragState>({
@@ -71,6 +72,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   });
 
   const mainRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const paperRef = useRef<HTMLDivElement>(null);
   const textBlockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const focusFirstBlockPendingRef = useRef(false);
@@ -151,16 +153,22 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     return sizeMap[fontSize] ?? 'prose-xl';
   }, [fontSize]);
 
-  // Track paper width for responsive layout
+  // Track paper width and visible scroll viewport width for responsive layout
   useEffect(() => {
     const resizeObserver = new ResizeObserver(entries => {
-        if (entries[0]) {
-            const { width } = entries[0].contentRect;
-            setEditorWidth(width);
+      for (const entry of entries) {
+        if (entry.target === paperRef.current) {
+          setEditorWidth(entry.contentRect.width);
+        } else if (entry.target === scrollRef.current) {
+          setViewportWidth(entry.contentRect.width);
         }
+      }
     });
-    if(paperRef.current) {
-        resizeObserver.observe(paperRef.current);
+    if (paperRef.current) {
+      resizeObserver.observe(paperRef.current);
+    }
+    if (scrollRef.current) {
+      resizeObserver.observe(scrollRef.current);
     }
     return () => resizeObserver.disconnect();
   }, []);
@@ -351,7 +359,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       onTouchEnd={handleBlockDragEnd}
     >
       {/* Zoom Controls */}
-      <div className="absolute top-4 right-4 z-50 flex gap-2 bg-white dark:bg-charcoal-dark rounded-lg shadow-lg p-2">
+      <div className="absolute bottom-4 right-4 z-50 flex gap-2 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-sm rounded-lg shadow-lg border border-chrome/40 dark:border-border-dark/40 p-1.5">
         <button
           onClick={handleZoomOut}
           className="w-8 h-8 flex items-center justify-center rounded hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
@@ -382,7 +390,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
         </button>
       </div>
 
-      <div className="flex-1 overflow-auto">
+      <div ref={scrollRef} className="flex-1 overflow-auto">
           <div
             ref={paperRef}
             style={{
@@ -419,7 +427,10 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
             })}
 
             {/* Text blocks (positioned absolutely, draggable with Hand tool) */}
-            {textBlocks.map(block => (
+            {textBlocks.map(block => {
+              const visibleCanvasWidth = viewportWidth > 0 ? viewportWidth / scale : canvasBounds.width;
+              const maxBlockWidth = Math.max(160, Math.min(block.width, visibleCanvasWidth - block.x - 16));
+              return (
               <div
                 key={block.id}
                 data-text-block
@@ -427,7 +438,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                 style={{
                   left: `${block.x}px`,
                   top: `${block.y}px`,
-                  width: `min(${block.width}px, calc(100vw - 1rem))`,
+                  width: `${maxBlockWidth}px`,
                   minHeight: `${block.height}px`,
                   zIndex: block.zIndex,
                 }}
@@ -462,7 +473,8 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                   }}
                 />
               </div>
-            ))}
+              );
+            })}
 
             {/* Image blocks (draggable with Hand tool) */}
             {imageBlocks.map(block => (

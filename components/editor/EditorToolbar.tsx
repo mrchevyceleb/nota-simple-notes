@@ -63,7 +63,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
         <button onClick={onBack} className="p-2 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition-colors shrink-0" aria-label="Go back">
           {ICONS.back}
         </button>
-        <div className="flex flex-col flex-1">
+        <div className="flex flex-col flex-1 min-w-0">
           <input
             type="text"
             value={title}
@@ -83,9 +83,11 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
             <button
               type="button"
               onClick={onRetrySave}
-              className="text-sm font-medium text-coral hover:underline"
+              aria-label="Save failed, retry saving"
+              className="text-xs sm:text-sm font-medium text-coral bg-coral/10 hover:bg-coral/20 px-2.5 py-1 rounded-full transition-colors whitespace-nowrap"
             >
-              Save failed — Retry
+              <span className="sm:hidden">Retry</span>
+              <span className="hidden sm:inline">Save failed — Retry</span>
             </button>
           ) : (
             <span className="text-sm font-medium text-charcoal/60 dark:text-text-dark/60 animate-pulse">Saving...</span>

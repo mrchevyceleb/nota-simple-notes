@@ -128,20 +128,37 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const draftRef = useRef<Note>(currentNote);
   const dirtyVersionRef = useRef(0);
   const savedVersionRef = useRef(0);
+  const inFlightSaveRef = useRef<{ version: number; promise: Promise<boolean> } | null>(null);
 
-  const persistNote = useCallback(async (noteToSave: Note, version: number): Promise<boolean> => {
-    const ok = await onUpdateNoteRef.current(noteToSave);
-    if (ok) {
-      savedVersionRef.current = Math.max(savedVersionRef.current, version);
-      if (mountedRef.current && savedVersionRef.current >= dirtyVersionRef.current) {
-        setSaveStatus('saved');
+  const persistNote = useCallback((noteToSave: Note, version: number): Promise<boolean> => {
+    const existing = inFlightSaveRef.current;
+    if (existing && existing.version === version) {
+      return existing.promise;
+    }
+
+    const promise = (async () => {
+      const ok = await onUpdateNoteRef.current(noteToSave);
+      if (ok) {
+        savedVersionRef.current = Math.max(savedVersionRef.current, version);
+        if (mountedRef.current && savedVersionRef.current >= dirtyVersionRef.current) {
+          setSaveStatus('saved');
+        }
+        return true;
       }
-      return true;
-    }
-    if (mountedRef.current && dirtyVersionRef.current === version) {
-      setSaveStatus('error');
-    }
-    return false;
+      if (mountedRef.current && savedVersionRef.current < dirtyVersionRef.current && dirtyVersionRef.current === version) {
+        setSaveStatus('error');
+      }
+      return false;
+    })();
+
+    const entry = { version, promise };
+    inFlightSaveRef.current = entry;
+    void promise.finally(() => {
+      if (inFlightSaveRef.current === entry) {
+        inFlightSaveRef.current = null;
+      }
+    });
+    return promise;
   }, []);
 
   const debouncedOnUpdateNote = useRef(
@@ -168,17 +185,23 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const isLeavingRef = useRef(false);
   const handleBack = useCallback(async () => {
     if (isLeavingRef.current) return;
-    const hasUnsaved = dirtyVersionRef.current > savedVersionRef.current;
-    if (!hasUnsaved) {
+    if (dirtyVersionRef.current <= savedVersionRef.current) {
       onBack();
       return;
     }
     isLeavingRef.current = true;
-    debouncedOnUpdateNote.cancel();
-    setSaveStatus('saving');
     try {
-      const ok = await persistNote(draftRef.current, dirtyVersionRef.current);
-      if (ok && mountedRef.current) {
+      while (dirtyVersionRef.current > savedVersionRef.current) {
+        debouncedOnUpdateNote.cancel();
+        const targetVersion = dirtyVersionRef.current;
+        const noteSnapshot = draftRef.current;
+        if (mountedRef.current) setSaveStatus('saving');
+        const ok = await persistNote(noteSnapshot, targetVersion);
+        if (!ok) {
+          return;
+        }
+      }
+      if (mountedRef.current && dirtyVersionRef.current <= savedVersionRef.current) {
         onBack();
       }
     } finally {

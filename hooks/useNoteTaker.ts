@@ -12,8 +12,31 @@ type NoteWriteState = {
   inFlight: boolean;
   queued: Note | null;
   deleted: boolean;
-  latestUpdatedAt: string;
+  serverUpdatedAt: string;
+  bufferedRemote: Note | null;
   waiters: Array<(ok: boolean) => void>;
+};
+
+const parseTimestampMicros = (ts: string | undefined): bigint => {
+  if (!ts) return 0n;
+  const match = ts.match(/^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$/);
+  if (!match) {
+    const ms = Date.parse(ts);
+    return Number.isNaN(ms) ? 0n : BigInt(ms) * 1000n;
+  }
+  const [, base, frac = '', tz = 'Z'] = match;
+  const normalizedTz = tz === 'Z' || tz.includes(':') ? tz : `${tz.slice(0, 3)}:${tz.slice(3)}`;
+  const baseMs = Date.parse(`${base.replace(' ', 'T')}${normalizedTz}`);
+  if (Number.isNaN(baseMs)) return 0n;
+  const micros = BigInt(frac.padEnd(6, '0').slice(0, 6));
+  return BigInt(baseMs) * 1000n + micros;
+};
+
+const compareNoteRevision = (a: string | undefined, b: string | undefined): number => {
+  const ma = parseTimestampMicros(a);
+  const mb = parseTimestampMicros(b);
+  if (ma !== mb) return ma > mb ? 1 : -1;
+  return 0;
 };
 
 const UNIQUE_VIOLATION = '23505';
@@ -71,7 +94,7 @@ export const useNoteTaker = (session: Session | null) => {
   const getNoteWrite = useCallback((noteId: string): NoteWriteState => {
     let state = noteWrites.current.get(noteId);
     if (!state) {
-      state = { inFlight: false, queued: null, deleted: false, latestUpdatedAt: '', waiters: [] };
+      state = { inFlight: false, queued: null, deleted: false, serverUpdatedAt: '', bufferedRemote: null, waiters: [] };
       noteWrites.current.set(noteId, state);
     }
     return state;
@@ -184,13 +207,20 @@ export const useNoteTaker = (session: Session | null) => {
 
           if (eventType === 'UPDATE' && newRecord) {
             const updatedNote = newRecord as unknown as Note;
-            const w = noteWrites.current.get(updatedNote.id);
-            if (w && (w.deleted || w.inFlight || w.queued)) {
+            const w = getNoteWrite(updatedNote.id);
+            if (w.deleted) {
               return currentFolders;
             }
-            if (w && w.latestUpdatedAt && Date.parse(updatedNote.updated_at) < Date.parse(w.latestUpdatedAt)) {
+            if (w.inFlight || w.queued) {
+              if (!w.bufferedRemote || compareNoteRevision(updatedNote.updated_at, w.bufferedRemote.updated_at) >= 0) {
+                w.bufferedRemote = updatedNote;
+              }
               return currentFolders;
             }
+            if (w.serverUpdatedAt && compareNoteRevision(updatedNote.updated_at, w.serverUpdatedAt) < 0) {
+              return currentFolders;
+            }
+            w.serverUpdatedAt = updatedNote.updated_at;
             let foldersWithNoteRemoved = currentFolders.map(f => {
               if (f.notes.some(n => n.id === updatedNote.id)) {
                 return { ...f, notes: f.notes.filter(n => n.id !== updatedNote.id) };
@@ -200,7 +230,7 @@ export const useNoteTaker = (session: Session | null) => {
 
             return foldersWithNoteRemoved.map(f => {
               if (f.id === updatedNote.folder_id) {
-                const updatedNotes = [updatedNote, ...f.notes].sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+                const updatedNotes = [updatedNote, ...f.notes].sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
                 return { ...f, notes: updatedNotes };
               }
               return f;
@@ -213,6 +243,7 @@ export const useNoteTaker = (session: Session | null) => {
               const w = getNoteWrite(deletedId);
               w.deleted = true;
               w.queued = null;
+              w.bufferedRemote = null;
               w.waiters.splice(0).forEach(fn => fn(false));
             }
             return currentFolders.map(folder => ({
@@ -269,12 +300,13 @@ export const useNoteTaker = (session: Session | null) => {
   }, [user]);
   
   const deleteFolder = useCallback(async (folderId: string) => {
-    const originalFolders = folders;
+    const originalFolders = foldersRef.current;
     const folderNoteIds = (originalFolders.find(f => f.id === folderId)?.notes ?? []).map(n => n.id);
     folderNoteIds.forEach(id => {
       const w = getNoteWrite(id);
       w.deleted = true;
       w.queued = null;
+      w.bufferedRemote = null;
       w.waiters.splice(0).forEach(fn => fn(false));
     });
     
@@ -284,26 +316,29 @@ export const useNoteTaker = (session: Session | null) => {
         return updatedFolders;
     });
 
-    const { error: notesError } = await supabase.from('notes').delete().eq('folder_id', folderId);
-
-    if (notesError) {
-        console.error('Error deleting notes in folder:', notesError.message);
-        console.error(`Failed to delete folder: could not remove associated notes. ${notesError.message}`);
-        folderNoteIds.forEach(id => { getNoteWrite(id).deleted = false; });
-        setFolders(originalFolders);
-        localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(originalFolders.map(f => f.id)));
-        return;
-    }
-
+    // public.notes.folder_id has ON DELETE CASCADE, so deleting the folder removes both atomically.
     const { error: folderError } = await supabase.from('folders').delete().eq('id', folderId);
     if (folderError) {
         console.error('Error deleting folder:', folderError.message);
-        console.error(`Failed to delete folder: ${folderError.message}`);
+        if (user) {
+          try {
+            const reconciled = await getFoldersWithNotes(user);
+            const liveNoteIds = new Set(reconciled.flatMap(f => f.notes.map(n => n.id)));
+            folderNoteIds.forEach(id => {
+              if (liveNoteIds.has(id)) getNoteWrite(id).deleted = false;
+            });
+            setFolders(reconciled);
+            localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(reconciled.map(f => f.id)));
+            return;
+          } catch (reconcileErr) {
+            console.error('Failed to reconcile folders after delete error:', reconcileErr);
+          }
+        }
         folderNoteIds.forEach(id => { getNoteWrite(id).deleted = false; });
         setFolders(originalFolders);
         localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(originalFolders.map(f => f.id)));
     }
-  }, [folders, getNoteWrite]);
+  }, [user, getNoteWrite]);
 
   const updateFolder = useCallback(async (folderId: string, updates: Partial<Pick<Folder, 'name' | 'color_index'>>): Promise<string | null> => {
     const writes = folderWrites.current.get(folderId) ?? { pending: 0, failed: false, seq: 0, remoteSeq: 0, batchRemoteSeq: 0, baseline: null };
@@ -452,18 +487,11 @@ export const useNoteTaker = (session: Session | null) => {
       return false;
     }
 
-    const prevMs = Math.max(
-      Date.parse(updatedNote.updated_at || '') || 0,
-      Date.parse(w.latestUpdatedAt || '') || 0
-    );
-    const nextUpdatedAt = new Date(Math.max(Date.now(), prevMs + 1)).toISOString();
-    w.latestUpdatedAt = nextUpdatedAt;
-
-    const finalUpdatedNote: Note = {
+    const optimisticNote: Note = {
       ...updatedNote,
-      updated_at: nextUpdatedAt,
+      updated_at: new Date().toISOString(),
     };
-    const noteFolderId = finalUpdatedNote.folder_id;
+    const noteFolderId = optimisticNote.folder_id;
 
     setFolders(currentFolders => {
       if (!currentFolders.some(f => f.notes.some(n => n.id === noteId))) {
@@ -476,21 +504,42 @@ export const useNoteTaker = (session: Session | null) => {
 
       return foldersWithNoteRemoved.map(f => {
         if (f.id === noteFolderId) {
-          const newNotes = [finalUpdatedNote, ...f.notes]
-            .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+          const newNotes = [optimisticNote, ...f.notes]
+            .sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
           return { ...f, notes: newNotes };
         }
         return f;
       });
     });
 
+    const applyServerNote = (serverNote: Note) => {
+      setFolders(currentFolders => {
+        if (!currentFolders.some(f => f.notes.some(n => n.id === serverNote.id))) {
+          return currentFolders;
+        }
+        const withoutNote = currentFolders.map(f => ({
+          ...f,
+          notes: f.notes.filter(n => n.id !== serverNote.id),
+        }));
+        return withoutNote.map(f => {
+          if (f.id === serverNote.folder_id) {
+            const newNotes = [serverNote, ...f.notes]
+              .sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
+            return { ...f, notes: newNotes };
+          }
+          return f;
+        });
+      });
+    };
+
     return new Promise<boolean>((resolve) => {
-      w.queued = finalUpdatedNote;
+      w.queued = optimisticNote;
       w.waiters.push(resolve);
       if (w.inFlight) return;
 
       const drain = async () => {
         w.inFlight = true;
+        let lastCommittedRow: Note | null = null;
         try {
           while (w.queued && !w.deleted) {
             const noteToWrite = w.queued;
@@ -500,39 +549,61 @@ export const useNoteTaker = (session: Session | null) => {
               folder_id: noteToWrite.folder_id,
               title: noteToWrite.title,
               content: noteToWrite.content,
-              updated_at: noteToWrite.updated_at,
               paper_style: noteToWrite.paper_style,
               paper_color: noteToWrite.paper_color,
               font_size: noteToWrite.font_size,
               is_pinned: noteToWrite.is_pinned,
             };
 
-            const { data, error } = await supabase
-              .from('notes')
-              .update(updatesForDb)
-              .eq('id', noteToWrite.id)
-              .select('id');
+            let settled = false;
+            try {
+              const { data, error } = await supabase
+                .from('notes')
+                .update(updatesForDb)
+                .eq('id', noteToWrite.id)
+                .select('*');
 
-            if (error) {
-              console.error('Error updating note:', error.message);
-              batchWaiters.forEach(fn => fn(false));
-            } else if (!data || data.length === 0) {
-              w.deleted = true;
-              w.queued = null;
-              setFolders(curr => curr.map(f => ({
-                ...f,
-                notes: f.notes.filter(n => n.id !== noteToWrite.id),
-              })));
-              batchWaiters.forEach(fn => fn(false));
-            } else {
-              batchWaiters.forEach(fn => fn(true));
+              if (error) {
+                console.error('Error updating note:', error.message);
+                settled = true;
+                batchWaiters.forEach(fn => fn(false));
+              } else if (!data || data.length === 0) {
+                w.deleted = true;
+                w.queued = null;
+                w.bufferedRemote = null;
+                setFolders(curr => curr.map(f => ({
+                  ...f,
+                  notes: f.notes.filter(n => n.id !== noteToWrite.id),
+                })));
+                settled = true;
+                batchWaiters.forEach(fn => fn(false));
+              } else {
+                const committed = data[0] as unknown as Note;
+                lastCommittedRow = committed;
+                w.serverUpdatedAt = committed.updated_at;
+                settled = true;
+                batchWaiters.forEach(fn => fn(true));
+              }
+            } catch (err) {
+              console.error('Unexpected error updating note:', err);
+              if (!settled) {
+                batchWaiters.forEach(fn => fn(false));
+              }
             }
           }
-        } catch (err) {
-          console.error('Unexpected error updating note:', err);
-          w.waiters.splice(0).forEach(fn => fn(false));
         } finally {
           w.inFlight = false;
+          if (!w.deleted) {
+            const buffered = w.bufferedRemote;
+            w.bufferedRemote = null;
+            const refRev = lastCommittedRow ? lastCommittedRow.updated_at : w.serverUpdatedAt;
+            if (buffered && (!refRev || compareNoteRevision(buffered.updated_at, refRev) > 0)) {
+              w.serverUpdatedAt = buffered.updated_at;
+              applyServerNote(buffered);
+            } else if (lastCommittedRow && !w.queued) {
+              applyServerNote(lastCommittedRow);
+            }
+          }
           if (w.deleted && w.waiters.length > 0) {
             w.waiters.splice(0).forEach(fn => fn(false));
           }

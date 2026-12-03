@@ -25,6 +25,22 @@ create unique index if not exists folders_user_id_name_key on public.folders (us
 create index if not exists notes_user_id_idx on public.notes (user_id);
 create index if not exists notes_folder_id_idx on public.notes (folder_id);
 
+create or replace function public.bump_note_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at := greatest(now(), old.updated_at + interval '1 microsecond');
+  return new;
+end;
+$$;
+
+drop trigger if exists set_notes_updated_at on public.notes;
+create trigger set_notes_updated_at
+  before update on public.notes
+  for each row
+  execute function public.bump_note_updated_at();
+
 alter table public.folders enable row level security;
 alter table public.notes enable row level security;
 
