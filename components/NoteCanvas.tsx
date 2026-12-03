@@ -129,6 +129,12 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     [blocks]
   );
 
+  const textBlockIdsKey = useMemo(
+    () => textBlocks.map(b => b.id).join(','),
+    [textBlocks]
+  );
+  const firstTextBlockId = textBlocks[0]?.id ?? null;
+
   // Measure actual rendered height of text blocks so long typed notes always extend the paper seamlessly
   useEffect(() => {
     const measure = () => {
@@ -140,11 +146,14 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       setMaxTextDomBottom(prev => (Math.abs(prev - bottom) > 8 ? bottom : prev));
     };
 
-    measure();
+    const rafId = window.requestAnimationFrame(measure);
     const ro = new ResizeObserver(measure);
     textWrapperRefs.current.forEach(el => ro.observe(el));
-    return () => ro.disconnect();
-  }, [textBlocks, fontSize, viewportSize.width]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [textBlockIdsKey, fontSize, viewportSize.width]);
 
   // Responsive canvas bounds:
   // Width matches the visible viewport by default so phones NEVER scroll sideways into empty space.
@@ -220,7 +229,8 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     const resizeObserver = new ResizeObserver(entries => {
       for (const entry of entries) {
         if (entry.target === paperRef.current) {
-          setEditorWidth(entry.contentRect.width);
+          const w = Math.round(entry.contentRect.width);
+          setEditorWidth(prev => (prev === w ? prev : w));
         } else if (entry.target === scrollRef.current) {
           const w = Math.round(entry.contentRect.width);
           const h = Math.round(entry.contentRect.height);
@@ -253,8 +263,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   // - On an existing note opened on mobile: stay calm in reading view until Matt taps to edit.
   // - Whenever switching back from Pen/Highlighter/Eraser/Hand -> Text: focus body cleanly.
   useEffect(() => {
-    const firstTextBlock = textBlocks[0];
-    if (!firstTextBlock) return;
+    if (!firstTextBlockId) return;
 
     const switchedToText = previousToolRef.current !== Tool.Text && activeTool === Tool.Text;
     previousToolRef.current = activeTool;
@@ -267,14 +276,14 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     if (!switchedToText && !shouldAutoFocusInitial) return;
 
     const timeoutId = window.setTimeout(() => {
-      const element = textBlockRefs.current.get(firstTextBlock.id);
+      const element = textBlockRefs.current.get(firstTextBlockId);
       if (!element) return;
       hasAutoFocusedOnMountRef.current = true;
       focusTextBlockAtEnd(element);
       ensureCaretVisible();
     }, 80);
     return () => window.clearTimeout(timeoutId);
-  }, [activeTool, isTextToolActive, textBlocks, autoFocusOnMount, isMobileView, ensureCaretVisible]);
+  }, [activeTool, isTextToolActive, firstTextBlockId, autoFocusOnMount, isMobileView, ensureCaretVisible]);
 
   // Two-finger pan & pinch-to-zoom on touch screens (lets Matt scroll & zoom while in Drawing mode!)
   useEffect(() => {

@@ -71,17 +71,19 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
                         {note.title || 'Untitled Note'}
                     </button>
                 </h3>
-                <p className="text-[12.5px] sm:text-[13px] text-charcoal/65 dark:text-text-dark/65 line-clamp-3 leading-relaxed flex-grow">
-                    {textPreview || (hasSketch
-                        ? <span className="italic text-accent/80">Handwritten sketch</span>
-                        : <span className="italic text-charcoal/45 dark:text-text-dark/45">Blank page</span>
+                <div className="flex-grow min-h-0 flex flex-col justify-between">
+                    <p className={`text-[12.5px] sm:text-[13px] text-charcoal/65 dark:text-text-dark/65 ${hasSketch ? 'line-clamp-2' : 'line-clamp-3'} leading-relaxed`}>
+                        {textPreview || (hasSketch
+                            ? <span className="italic text-accent/80">Handwritten sketch</span>
+                            : <span className="italic text-charcoal/45 dark:text-text-dark/45">Blank page</span>
+                        )}
+                    </p>
+                    {hasSketch && (
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                            <SketchBadge />
+                        </div>
                     )}
-                </p>
-                {hasSketch && (
-                    <div className="mt-1.5 flex items-center gap-1.5">
-                        <SketchBadge />
-                    </div>
-                )}
+                </div>
                 <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-chrome/35 dark:border-border-dark/35">
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
                         {showFolderPill && (

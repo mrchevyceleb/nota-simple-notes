@@ -56,17 +56,17 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
     [activeTool]
   );
 
-  const btnSize = isMobileDock ? 'min-h-[44px] min-w-[40px] px-2 py-2' : 'p-2.5 min-h-[38px] min-w-[36px]';
+  const btnSize = isMobileDock ? 'min-h-[44px] min-w-[34px] px-1.5 py-2' : 'p-2.5 min-h-[38px] min-w-[36px]';
 
   return (
     <div
       className={`flex items-center ${
         isMobileDock
-          ? 'justify-between gap-1 px-2 py-1.5'
+          ? 'justify-between gap-1 px-1.5 py-1.5'
           : 'gap-1.5 px-3 py-1.5'
       }`}
     >
-      <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 [&_svg]:h-5 [&_svg]:w-5 md:[&_svg]:h-5 md:[&_svg]:w-5">
+      <div className={`flex items-center ${isMobileDock ? 'gap-0.5' : 'gap-1.5'} overflow-x-auto no-scrollbar flex-1 min-w-0 [&_svg]:h-5 [&_svg]:w-5`}>
         <button
           type="button"
           onClick={() => onToolChange(Tool.Text)}
@@ -92,7 +92,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
           <button
             type="button"
             onClick={onActivateDrawingTool}
-            className={`${isMobileDock ? 'pl-2.5 pr-1.5 min-h-[44px]' : 'pl-2.5 pr-1.5 min-h-[38px]'} rounded-l-xl active:scale-95 transition-transform flex items-center`}
+            className={`${isMobileDock ? 'pl-2 pr-1 min-h-[44px]' : 'pl-2.5 pr-1.5 min-h-[38px]'} rounded-l-xl active:scale-95 transition-transform flex items-center`}
             aria-label="Draw"
             title={
               isDrawingToolActive
@@ -111,7 +111,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
           <button
             type="button"
             onClick={onToggleDrawingPopover}
-            className={`${isMobileDock ? 'pl-1.5 pr-2 min-h-[44px]' : 'pl-1 pr-2 min-h-[38px]'} rounded-r-xl active:scale-95 transition-transform flex items-center gap-1 border-l border-current/15`}
+            className={`${isMobileDock ? 'pl-1 pr-1.5 min-h-[44px]' : 'pl-1 pr-2 min-h-[38px]'} rounded-r-xl active:scale-95 transition-transform flex items-center gap-0.5 border-l border-current/15`}
             aria-label="Drawing tools"
             aria-expanded={isDrawingPopoverOpen}
             title="Drawing tools & ink options"

@@ -165,7 +165,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
   const isBrandNewEmptyNote = useMemo(() => {
-    const hasTitle = Boolean(note.title?.trim());
+    const normalizedTitle = (note.title || '').trim();
+    const hasCustomTitle = Boolean(normalizedTitle && normalizedTitle !== 'Untitled Note');
     const hasBody = migratedContent.some(
       b =>
         (b.type === 'canvas-text' && Boolean((b as CanvasTextBlock).content.replace(/<[^>]+>/g, '').trim())) ||
@@ -173,7 +174,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         b.type === 'canvas-image' ||
         b.type === 'audio'
     );
-    return !hasTitle && !hasBody;
+    return !hasCustomTitle && !hasBody;
   }, [note.id]);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -331,7 +332,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const updateNote = useCallback((updater: (prev: Note) => Note) => {
     dirtyVersionRef.current += 1;
     const version = dirtyVersionRef.current;
-    setSaveStatus('saving');
+    setSaveStatus(prev => (prev === 'saving' ? prev : 'saving'));
     setCurrentNote(prev => {
       const updatedNote = updater(prev);
       draftRef.current = updatedNote;
