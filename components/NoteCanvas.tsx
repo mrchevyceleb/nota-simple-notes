@@ -428,8 +428,8 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
 
             {/* Text blocks (positioned absolutely, draggable with Hand tool) */}
             {textBlocks.map(block => {
-              const visibleCanvasWidth = viewportWidth > 0 ? viewportWidth / scale : canvasBounds.width;
-              const maxBlockWidth = Math.max(160, Math.min(block.width, visibleCanvasWidth - block.x - 16));
+              const availableWidth = viewportWidth > 0 ? Math.max(0, viewportWidth - block.x - 16) : block.width;
+              const maxBlockWidth = availableWidth > 0 ? Math.min(block.width, availableWidth) : block.width;
               return (
               <div
                 key={block.id}

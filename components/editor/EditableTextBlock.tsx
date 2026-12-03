@@ -138,6 +138,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
       onInput={(e) => {
         if (isComposingRef.current) return;
         const html = e.currentTarget.innerHTML;
+        if (html === lastCommittedHtmlRef.current) return;
         lastCommittedHtmlRef.current = html;
         pendingRemoteContentRef.current = null;
         onUpdate({ ...block, content: html });

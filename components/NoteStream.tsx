@@ -360,6 +360,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, notes, onSelectNote, onA
                 </button>
                 <button 
                     onClick={onAddNote} 
+                    aria-label="New Note"
                     className="bg-accent hover:bg-accent/90 text-white font-semibold py-2.5 px-4 rounded-xl flex items-center gap-2 transition-all shadow-md hover:shadow-lg hover:scale-[1.02] active:scale-[0.98] shrink-0"
                 >
                     {React.cloneElement(ICONS.plus, {className: 'h-5 w-5'})}

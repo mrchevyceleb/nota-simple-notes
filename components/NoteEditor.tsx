@@ -137,7 +137,17 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     }
 
     const promise = (async () => {
-      const ok = await onUpdateNoteRef.current(noteToSave);
+      let ok = false;
+      try {
+        ok = await onUpdateNoteRef.current(noteToSave);
+      } catch (err) {
+        console.error('Failed to save note:', err);
+        ok = false;
+      } finally {
+        if (inFlightSaveRef.current?.promise === promise) {
+          inFlightSaveRef.current = null;
+        }
+      }
       if (ok) {
         savedVersionRef.current = Math.max(savedVersionRef.current, version);
         if (mountedRef.current && savedVersionRef.current >= dirtyVersionRef.current) {
@@ -151,13 +161,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
       return false;
     })();
 
-    const entry = { version, promise };
-    inFlightSaveRef.current = entry;
-    void promise.finally(() => {
-      if (inFlightSaveRef.current === entry) {
-        inFlightSaveRef.current = null;
-      }
-    });
+    inFlightSaveRef.current = { version, promise };
     return promise;
   }, []);
 

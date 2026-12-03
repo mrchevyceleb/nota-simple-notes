@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { supabase } from '../supabaseClient';
 import Logo from './Logo';
 
-const passwordResetEnabled = import.meta.env.VITE_PASSWORD_RESET_ENABLED === 'true';
+const envPasswordReset = import.meta.env.VITE_PASSWORD_RESET_ENABLED;
+const supabaseUrl = import.meta.env.VITE_SB_URL;
+const supabaseAnonKey = import.meta.env.VITE_SB_ANON_KEY;
 
 const Auth: React.FC = () => {
   const [loading, setLoading] = useState<'signin' | 'signup' | 'forgot' | null>(null);
@@ -10,6 +12,27 @@ const Auth: React.FC = () => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [passwordResetEnabled, setPasswordResetEnabled] = useState<boolean>(
+    envPasswordReset === 'true'
+  );
+
+  useEffect(() => {
+    if (envPasswordReset === 'true' || envPasswordReset === 'false') return;
+    if (!supabaseUrl || !supabaseAnonKey) return;
+    const controller = new AbortController();
+    fetch(`${supabaseUrl.replace(/\/$/, '')}/auth/v1/settings`, {
+      headers: { apikey: supabaseAnonKey },
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((settings: { mailer_autoconfirm?: boolean } | null) => {
+        if (settings && settings.mailer_autoconfirm === false) {
+          setPasswordResetEnabled(true);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
