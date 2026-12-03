@@ -26,7 +26,10 @@ components/
 hooks/                useTheme, useNoteTaker, useAudioRecorder, etc.
 services/contentMigration.ts   One-off content shape migrations
 supabase/             Schema and SQL migrations
+api/                  Agent REST API server (Node 25 built-ins, RLS-scoped)
+docs/API.md           Agent-facing REST API reference
 deploy/self-hosted/notadb/  Self-hosted Supabase stack kit for self-hosted
+deploy/self-hosted/nota-api/ Systemd service & secret-store installer for nota-api
 supabaseClient.ts     Supabase client singleton
 constants.tsx         Default folders / icons / labels
 types.ts              Shared TS types
@@ -56,6 +59,13 @@ npm start         # Node/Express serve of dist/ (used when self-hosting)
 - Dedicated `notadb` Docker Compose stack in `~/.local/share/notadb` (managed via `deploy/self-hosted/notadb/install.sh` and `deploy/self-hosted/notadb/dc`), isolated on subnet `192.0.2.0/24`, gateway `127.0.0.1:3000`, Postgres `127.0.0.1:3000`.
 - Exposed over public HTTPS at `https://supabase.example.com` via the `self-hosted-apps` Cloudflare tunnel (API paths `/rest/v1/`, `/auth/v1/`, `/storage/v1/`, `/realtime/v1/` only; Studio is not publicly exposed).
 - Email/password signups are open with `ENABLE_EMAIL_AUTOCONFIRM=true` so signup works without outbound SMTP.
+
+## Agent REST API (self-hosted)
+
+- `nota-api.service` runs `~/.local/share/nota-api/server.mjs` on `127.0.0.1:3000`, exposed at `https://api.example.com` via the `self-hosted-apps` Cloudflare tunnel.
+- Installed and updated via `deploy/self-hosted/nota-api/install.sh`; renders `0600` `~/.config/self-hosted-services/nota-api.env` from secret-store (`NOTA_API_KEY`, `NOTA_API_OWNER_EMAIL`, and `NOTADB_SUPABASE_*`) on every start.
+- Authenticates callers via `Authorization: Bearer <key>` against `public.api_keys` or secret-store's `NOTA_API_KEY` (strictly scoped to `NOTA_API_OWNER_EMAIL`), then mints a short-lived `authenticated` JWT so Postgres RLS enforces per-user ownership and Supabase Realtime pushes changes live to open tabs.
+- See `docs/API.md` for endpoints and examples.
 
 ## Deploy
 
