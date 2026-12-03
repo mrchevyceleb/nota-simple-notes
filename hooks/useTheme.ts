@@ -31,7 +31,7 @@ export const useTheme = (): [Theme, () => void] => {
     }
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
     if (themeColorMeta) {
-      themeColorMeta.setAttribute('content', theme === 'dark' ? '#0F172A' : '#FAFAF8');
+      themeColorMeta.setAttribute('content', theme === 'dark' ? '#171412' : '#F2ECE1');
     }
     localStorage.setItem('theme', theme);
   }, [theme]);

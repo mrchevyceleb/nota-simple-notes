@@ -924,7 +924,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
 
       {showClearConfirm && (
         <div
-          className="fixed inset-0 bg-black/45 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in"
+          className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in"
           onClick={() => setShowClearConfirm(false)}
         >
           <div
@@ -932,16 +932,16 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
             aria-modal="true"
             aria-labelledby="clear-drawings-title"
             aria-describedby="clear-drawings-desc"
-            className="bg-white dark:bg-charcoal-dark rounded-2xl shadow-2xl p-6 w-full max-w-sm text-center border border-chrome/30 dark:border-border-dark/40 animate-pop-in"
+            className="nota-sheet-surface rounded-3xl p-6 w-full max-w-sm text-center animate-pop-in"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-12 h-12 rounded-full bg-coral/10 flex items-center justify-center mx-auto mb-3.5 text-coral">
+            <div className="w-12 h-12 rounded-2xl bg-coral/12 flex items-center justify-center mx-auto mb-3.5 text-coral">
               {React.cloneElement(ICONS.clearCanvas, { className: 'h-6 w-6' })}
             </div>
-            <h3 id="clear-drawings-title" className="text-lg font-bold font-sans text-charcoal dark:text-text-dark">
+            <h3 id="clear-drawings-title" className="font-display text-xl font-bold text-charcoal dark:text-text-dark">
               Clear all drawings?
             </h3>
-            <p id="clear-drawings-desc" className="text-sm text-charcoal/60 dark:text-text-dark/60 mt-1.5">
+            <p id="clear-drawings-desc" className="text-sm text-charcoal/65 dark:text-text-dark/65 mt-1.5 leading-relaxed">
               This permanently removes every drawn stroke on this note and cannot be undone. Your text stays untouched.
             </p>
             <div className="flex gap-3 mt-5">
@@ -949,7 +949,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
                 ref={clearCancelBtnRef}
                 type="button"
                 onClick={() => setShowClearConfirm(false)}
-                className="flex-1 px-4 py-2.5 rounded-xl bg-chrome/40 dark:bg-border-dark/40 hover:bg-chrome/60 dark:hover:bg-border-dark/60 font-semibold text-sm active:scale-95 transition-all"
+                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl nota-keycap-secondary font-semibold text-sm cursor-pointer"
               >
                 Cancel
               </button>
@@ -957,7 +957,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
                 ref={clearConfirmBtnRef}
                 type="button"
                 onClick={confirmClearDrawing}
-                className="flex-1 px-4 py-2.5 rounded-xl bg-coral text-white font-semibold text-sm hover:bg-coral/90 active:scale-95 transition-all shadow-sm"
+                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-coral text-white font-semibold text-sm hover:brightness-105 active:scale-95 transition-all shadow-md cursor-pointer"
               >
                 Clear Drawings
               </button>
@@ -990,7 +990,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       {isMobileView && (
         <nav
           aria-label="Editor tools"
-          className="shrink-0 z-20 bg-paper/95 dark:bg-paper-dark/95 backdrop-blur-md border-t border-chrome/70 dark:border-border-dark/70 shadow-[0_-4px_20px_-6px_rgba(15,23,42,0.08)] dark:shadow-[0_-4px_20px_-6px_rgba(0,0,0,0.4)]"
+          className="shrink-0 z-20 bg-paper/94 dark:bg-paper-dark/94 backdrop-blur-xl border-t border-charcoal/[0.09] dark:border-white/[0.08] shadow-[0_-6px_22px_-8px_rgba(35,27,21,0.12)] dark:shadow-[0_-6px_22px_-8px_rgba(0,0,0,0.5)]"
           style={{
             paddingBottom: isKeyboardOpen ? '4px' : 'max(4px, env(safe-area-inset-bottom))',
             paddingLeft: 'env(safe-area-inset-left)',

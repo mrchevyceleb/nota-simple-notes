@@ -5,6 +5,7 @@ import DrawingCanvas from './DrawingCanvas';
 import EditableTextBlock from './editor/EditableTextBlock';
 import { useTheme } from '../hooks/useTheme';
 import { scrollCaretIntoView } from '../hooks/useVisualViewport';
+import { formatShortcut } from '../utils/platform';
 
 interface NoteCanvasProps {
   blocks: CanvasBlock[];
@@ -202,8 +203,8 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     const isWhitePaper = paperColor === 'white';
 
     const backgroundColor = isWhitePaper
-      ? (theme === 'dark' ? '#0F172A' : '#FAFAF8')
-      : '#FEF9E7';
+      ? (theme === 'dark' ? '#1C1916' : '#FFFDF8')
+      : '#FBF1C7';
 
     const isEffectivelyDarkBackground = theme === 'dark' && isWhitePaper;
     const lineColor = isEffectivelyDarkBackground ? LINE_COLOR_ON_DARK : LINE_COLOR_ON_LIGHT;
@@ -590,13 +591,13 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       <div
         className={`${
           showMobileZoomPill ? 'flex' : 'hidden md:flex'
-        } absolute bottom-3 right-3 md:bottom-4 md:right-4 z-30 items-center gap-0.5 md:gap-1 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-full shadow-card border border-chrome/60 dark:border-border-dark/60 px-1 py-1`}
+        } absolute bottom-3 right-3 md:bottom-4 md:right-4 z-30 items-center gap-0.5 md:gap-1 nota-dock-surface rounded-full px-1 py-1`}
       >
         <button
           type="button"
           onClick={handleZoomOut}
-          className="min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 md:w-8 md:h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
-          title="Zoom Out (Ctrl -)"
+          className="min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 md:w-8 md:h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/80 hover:bg-charcoal/8 dark:hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
+          title={`Zoom Out (${formatShortcut('-')})`}
           aria-label="Zoom out"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -606,8 +607,8 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
         <button
           type="button"
           onClick={handleResetZoom}
-          className="px-2 min-h-[40px] md:min-h-0 md:h-8 flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all text-xs font-semibold tabular-nums text-charcoal dark:text-text-dark min-w-[3.1rem]"
-          title="Reset Zoom (Ctrl 0)"
+          className="px-2 min-h-[40px] md:min-h-0 md:h-8 flex items-center justify-center rounded-full hover:bg-charcoal/8 dark:hover:bg-white/10 active:scale-95 transition-all font-mono text-xs font-semibold tabular-nums text-charcoal dark:text-text-dark min-w-[3.1rem] cursor-pointer"
+          title={`Reset Zoom (${formatShortcut('0')})`}
           aria-label="Reset zoom"
         >
           {Math.round(scale * 100)}%
@@ -615,8 +616,8 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
         <button
           type="button"
           onClick={handleZoomIn}
-          className="min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 md:w-8 md:h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
-          title="Zoom In (Ctrl +)"
+          className="min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 md:w-8 md:h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/80 hover:bg-charcoal/8 dark:hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
+          title={`Zoom In (${formatShortcut('+')})`}
           aria-label="Zoom in"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

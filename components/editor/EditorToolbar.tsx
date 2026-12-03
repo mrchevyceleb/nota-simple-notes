@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Tool } from '../../types';
 import { ICONS } from '../../constants';
+import { formatShortcut } from '../../utils/platform';
 
 export interface EditorToolStripProps {
   activeTool: Tool;
@@ -55,18 +56,24 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
     () => [Tool.Pen, Tool.Highlighter, Tool.Eraser].includes(activeTool),
     [activeTool]
   );
+  const undoShortcut = useMemo(() => formatShortcut('Z'), []);
 
   // Mobile dock buttons fit all 9 Text-mode tools cleanly even on 360px-390px phones with >=44px height and zero ring clipping.
   const btnSize = isMobileDock
     ? 'min-h-[44px] min-w-[36px] px-1 py-2'
-    : 'p-2.5 min-h-[38px] min-w-[36px]';
+    : 'p-2 min-h-[36px] min-w-[36px]';
+
+  const activePillClass =
+    'bg-accent/14 dark:bg-accent-dark/22 text-accent dark:text-accent-dark ring-1 ring-inset ring-accent/35 dark:ring-accent-dark/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.45)] dark:shadow-none';
+  const idleBtnClass =
+    'hover:bg-charcoal/[0.06] dark:hover:bg-white/[0.08] text-charcoal/80 dark:text-text-dark/80';
 
   return (
     <div
       className={`flex items-center ${
         isMobileDock
           ? 'justify-between gap-1 px-1.5 py-1'
-          : 'gap-1.5 px-3 py-1.5'
+          : 'gap-1.5 px-3.5 py-1.5'
       }`}
     >
       <div className="relative flex-1 min-w-0">
@@ -80,10 +87,8 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
           <button
             type="button"
             onClick={() => onToolChange(Tool.Text)}
-            className={`${btnSize} flex items-center justify-center rounded-xl transition-all active:scale-90 shrink-0 ${
-              activeTool === Tool.Text
-                ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35 dark:bg-accent/25'
-                : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+            className={`${btnSize} flex items-center justify-center rounded-xl transition-all active:scale-90 shrink-0 cursor-pointer ${
+              activeTool === Tool.Text ? activePillClass : idleBtnClass
             }`}
             aria-label="Text tool"
             title="Text tool"
@@ -94,17 +99,15 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
           <div
             ref={drawingToolsRef}
             className={`relative shrink-0 inline-flex items-center rounded-xl transition-all ${
-              isDrawingToolActive || isDrawingPopoverOpen
-                ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35 dark:bg-accent/25'
-                : 'text-charcoal dark:text-text-dark hover:bg-black/5 dark:hover:bg-white/10'
+              isDrawingToolActive || isDrawingPopoverOpen ? activePillClass : idleBtnClass
             }`}
           >
             <button
               type="button"
               onClick={onActivateDrawingTool}
               className={`${
-                isMobileDock ? 'min-w-[38px] min-h-[44px] px-1.5' : 'pl-2.5 pr-1.5 min-h-[38px]'
-              } rounded-l-xl active:scale-95 transition-transform flex items-center justify-center`}
+                isMobileDock ? 'min-w-[38px] min-h-[44px] px-1.5' : 'pl-2.5 pr-1.5 min-h-[36px]'
+              } rounded-l-xl active:scale-95 transition-transform flex items-center justify-center cursor-pointer`}
               aria-label="Draw"
               title={
                 isDrawingToolActive
@@ -124,8 +127,8 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
               type="button"
               onClick={onToggleDrawingPopover}
               className={`${
-                isMobileDock ? 'min-w-[28px] min-h-[44px] pl-1 pr-1' : 'pl-1 pr-2 min-h-[38px]'
-              } rounded-r-xl active:scale-95 transition-transform flex items-center justify-center gap-0.5 border-l border-current/15`}
+                isMobileDock ? 'min-w-[28px] min-h-[44px] pl-1 pr-1' : 'pl-1 pr-2 min-h-[36px]'
+              } rounded-r-xl active:scale-95 transition-transform flex items-center justify-center gap-0.5 border-l border-current/15 cursor-pointer`}
               aria-label="Drawing tools"
               aria-expanded={isDrawingPopoverOpen}
               title="Drawing tools & ink options"
@@ -142,7 +145,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
                 viewBox="0 0 24 24"
                 stroke="currentColor"
               >
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M19 9l-7 7-7-7" />
               </svg>
             </button>
           </div>
@@ -152,9 +155,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
               type="button"
               onClick={() => onToolChange(activeTool === Tool.Eraser ? Tool.Pen : Tool.Eraser)}
               className={`${btnSize} flex items-center justify-center rounded-xl transition-all active:scale-90 shrink-0 ${
-                activeTool === Tool.Eraser
-                  ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35 dark:bg-accent/25'
-                  : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+                activeTool === Tool.Eraser ? activePillClass : idleBtnClass
               }`}
               aria-label={activeTool === Tool.Eraser ? 'Switch to pen' : 'Eraser'}
               title={activeTool === Tool.Eraser ? 'Switch to pen' : 'Eraser'}
@@ -168,17 +169,17 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
               type="button"
               onClick={onUndoDrawing}
               disabled={!canUndoDrawing}
-              className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 disabled:opacity-35 disabled:cursor-not-allowed transition-all shrink-0 text-charcoal dark:text-text-dark`}
+              className={`${btnSize} flex items-center justify-center rounded-xl ${idleBtnClass} active:scale-90 disabled:opacity-35 disabled:cursor-not-allowed transition-all shrink-0 cursor-pointer`}
               aria-label="Undo last stroke"
-              title="Undo last stroke (Ctrl/Cmd+Z)"
+              title={`Undo last stroke (${undoShortcut})`}
             >
-              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.85}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" />
               </svg>
             </button>
           )}
 
-          <div className={`${isMobileDock ? 'hidden sm:block' : ''} h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0`} />
+          <div className={`${isMobileDock ? 'hidden sm:block' : ''} h-5 w-px bg-charcoal/12 dark:bg-white/12 mx-0.5 shrink-0`} />
 
           {activeTool === Tool.Text && (
             <>
@@ -188,7 +189,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
                 title="Bold"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onTextCommand('bold')}
-                className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+                className={`${btnSize} flex items-center justify-center rounded-xl ${idleBtnClass} active:scale-90 transition-all shrink-0 cursor-pointer`}
               >
                 {ICONS.bold}
               </button>
@@ -198,7 +199,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
                 title="Italic"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onTextCommand('italic')}
-                className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+                className={`${btnSize} flex items-center justify-center rounded-xl ${idleBtnClass} active:scale-90 transition-all shrink-0 cursor-pointer`}
               >
                 {ICONS.italic}
               </button>
@@ -208,7 +209,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
                 title="Strikethrough"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onTextCommand('strikeThrough')}
-                className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+                className={`${btnSize} flex items-center justify-center rounded-xl ${idleBtnClass} active:scale-90 transition-all shrink-0 cursor-pointer`}
               >
                 {ICONS.strikethrough}
               </button>
@@ -219,10 +220,8 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
                 ref={textColorButtonRef}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onToggleTextColorPopover}
-                className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 ${
-                  isTextColorPopoverOpen
-                    ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35 dark:bg-accent/25'
-                    : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+                className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 cursor-pointer ${
+                  isTextColorPopoverOpen ? activePillClass : idleBtnClass
                 }`}
               >
                 {ICONS.textColor}
@@ -233,19 +232,19 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
                 title="Bullet list"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onTextCommand('insertUnorderedList')}
-                className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+                className={`${btnSize} flex items-center justify-center rounded-xl ${idleBtnClass} active:scale-90 transition-all shrink-0 cursor-pointer`}
               >
                 {ICONS.bulletList}
               </button>
 
-              <div className={`${isMobileDock ? 'hidden sm:block' : ''} h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0`} />
+              <div className={`${isMobileDock ? 'hidden sm:block' : ''} h-5 w-px bg-charcoal/12 dark:bg-white/12 mx-0.5 shrink-0`} />
             </>
           )}
 
           <button
             type="button"
             onClick={onImageUploadClick}
-            className={`${btnSize} flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark`}
+            className={`${btnSize} flex items-center justify-center rounded-xl ${idleBtnClass} active:scale-90 transition-all shrink-0 cursor-pointer`}
             aria-label="Add image"
             title="Add image"
           >
@@ -256,10 +255,10 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
           <button
             type="button"
             onClick={onRecordToggle}
-            className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 ${
+            className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 cursor-pointer ${
               isRecording
-                ? 'text-coral bg-coral/10 pulse-rec-animation'
-                : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+                ? 'text-coral bg-coral/12 pulse-rec-animation'
+                : idleBtnClass
             }`}
             aria-label={isRecording ? 'Stop recording' : 'Start recording'}
             title={isRecording ? 'Stop recording' : 'Voice memo'}
@@ -280,11 +279,11 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
         <button
           type="button"
           onClick={onDismissKeyboard}
-          className="min-h-[44px] min-w-[44px] ml-0.5 flex items-center justify-center rounded-xl bg-chrome/45 dark:bg-charcoal-dark text-charcoal/75 dark:text-text-dark/80 active:scale-90 transition-all shrink-0"
+          className="min-h-[44px] min-w-[44px] ml-0.5 flex items-center justify-center rounded-xl nota-keycap-secondary text-charcoal/80 dark:text-text-dark/80 active:scale-90 transition-all shrink-0"
           aria-label="Hide keyboard"
           title="Hide keyboard"
         >
-          <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
           </svg>
         </button>
@@ -323,51 +322,58 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
 }) => {
   return (
     <header
-      className="shrink-0 z-20 bg-paper/95 dark:bg-paper-dark/95 backdrop-blur-md border-b border-chrome/70 dark:border-border-dark/70"
+      className="shrink-0 z-20 bg-paper/92 dark:bg-paper-dark/92 backdrop-blur-xl border-b border-charcoal/[0.09] dark:border-white/[0.08]"
       style={{
         paddingTop: 'env(safe-area-inset-top)',
         paddingLeft: 'env(safe-area-inset-left)',
         paddingRight: 'env(safe-area-inset-right)',
       }}
     >
-      <div className="flex items-center px-2 sm:px-4 py-2 sm:py-2.5 gap-1.5 sm:gap-3">
+      <div className="flex items-center px-2.5 sm:px-4 py-2 sm:py-2.5 gap-2 sm:gap-3">
         <button
           type="button"
           onClick={onBack}
-          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark"
+          className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl nota-keycap-secondary text-charcoal dark:text-text-dark shrink-0 cursor-pointer"
           aria-label="Go back"
         >
-          {ICONS.back}
+          {React.cloneElement(ICONS.back, { className: 'h-5 w-5' })}
         </button>
+
         <div className="flex flex-col flex-1 min-w-0">
           <input
             type="text"
             value={title}
             onChange={onTitleChange}
             enterKeyHint="done"
-            className="font-sans font-bold text-base sm:text-lg bg-transparent focus:outline-none focus:bg-black/[0.04] dark:focus:bg-white/[0.06] rounded-lg px-2 py-0.5 w-full transition-colors truncate"
+            className="font-display font-bold text-lg sm:text-xl text-charcoal dark:text-text-dark bg-transparent focus:outline-none focus:bg-charcoal/[0.05] dark:focus:bg-white/[0.07] rounded-lg px-2 py-0.5 w-full transition-colors truncate tracking-[-0.015em]"
             placeholder="Untitled Note"
           />
-          <p className="text-[11px] font-medium text-charcoal/50 dark:text-text-dark/50 px-2 truncate">{folderName}</p>
+          <p className="text-[11px] font-semibold text-charcoal/55 dark:text-text-dark/50 px-2 truncate">
+            {folderName}
+          </p>
         </div>
-        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           {saveStatus === 'saved' ? (
-            <div className="flex items-center gap-1.5 text-emerald-600/80 dark:text-emerald-400/85 animate-saved-pop px-1" aria-live="polite">
-              {React.cloneElement(ICONS.checkmark, { className: 'h-4 w-4' })}
-              <span className="text-xs font-semibold hidden sm:inline">Saved</span>
+            <div
+              className="flex items-center gap-1.5 text-[#17744B] dark:text-[#5EE2A8] bg-[#1F8A5B]/10 dark:bg-[#1F8A5B]/20 px-2.5 py-1 rounded-full animate-saved-pop"
+              aria-live="polite"
+            >
+              {React.cloneElement(ICONS.checkmark, { className: 'h-3.5 w-3.5' })}
+              <span className="text-[11px] font-semibold hidden sm:inline">Saved</span>
             </div>
           ) : saveStatus === 'error' ? (
             <button
               type="button"
               onClick={onRetrySave}
               aria-label="Save failed, retry saving"
-              className="text-xs sm:text-sm font-semibold text-coral bg-coral/10 hover:bg-coral/20 active:scale-95 px-2.5 py-1.5 rounded-full transition-all whitespace-nowrap"
+              className="text-xs sm:text-sm font-semibold text-coral bg-coral/12 hover:bg-coral/20 active:scale-95 px-3 py-1.5 rounded-full transition-all whitespace-nowrap cursor-pointer"
             >
               <span className="sm:hidden">Retry</span>
               <span className="hidden sm:inline">Save failed — Retry</span>
             </button>
           ) : (
-            <span className="text-xs font-medium text-charcoal/55 dark:text-text-dark/55 animate-pulse px-1" aria-live="polite">
+            <span className="text-xs font-semibold text-charcoal/55 dark:text-text-dark/55 animate-pulse px-2" aria-live="polite">
               Saving…
             </span>
           )}
@@ -377,15 +383,15 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
               type="button"
               ref={paperToolsRef}
               onClick={onTogglePaperPopover}
-              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-all active:scale-90 ${
+              className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl transition-all cursor-pointer ${
                 isPaperPopoverOpen
-                  ? 'bg-accent/15 text-accent dark:bg-accent/25'
-                  : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal/75 dark:text-text-dark/75'
+                  ? 'bg-accent/15 text-accent dark:bg-accent-dark/25 dark:text-accent-dark ring-1 ring-accent/35'
+                  : 'nota-keycap-secondary text-charcoal/80 dark:text-text-dark/80'
               }`}
               aria-label="Paper options"
               title="Paper & text options"
             >
-              {ICONS.paperOptions}
+              {React.cloneElement(ICONS.paperOptions, { className: 'h-5 w-5' })}
             </button>
             {isPaperPopoverOpen && paperPopoverContent}
           </div>
@@ -393,7 +399,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
       </div>
 
       {showInlineToolStrip && (
-        <div className="border-t border-chrome/60 dark:border-border-dark/60">
+        <div className="border-t border-charcoal/[0.07] dark:border-white/[0.06] bg-paper-sheet/45 dark:bg-charcoal-dark/35">
           <EditorToolStrip {...toolStripProps} />
         </div>
       )}

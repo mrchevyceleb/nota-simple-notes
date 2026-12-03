@@ -20,7 +20,7 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
     <>
       {isMobileView && (
         <div
-          className="absolute inset-0 bg-black/30 backdrop-blur-[2px] z-40 animate-fade-in"
+          className="absolute inset-0 bg-black/40 backdrop-blur-[3px] z-40 animate-fade-in"
           onClick={onClose}
           aria-hidden="true"
         />
@@ -36,24 +36,24 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
         <div
           ref={popoverRef}
           style={isMobileView ? { paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' } : undefined}
-          className={`mx-auto overflow-y-auto min-h-0 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
+          className={`mx-auto overflow-y-auto min-h-0 nota-sheet-surface ${
             isMobileView
               ? 'w-full rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
               : 'w-72 max-h-[calc(100dvh-2rem)] rounded-2xl p-3.5 animate-slide-in-down'
           }`}
         >
           {isMobileView && (
-            <div className="w-10 h-1 rounded-full bg-charcoal/15 dark:bg-text-dark/20 mx-auto mb-3" aria-hidden="true" />
+            <div className="w-10 h-1 rounded-full bg-charcoal/20 dark:bg-text-dark/25 mx-auto mb-3" aria-hidden="true" />
           )}
           <div className="flex items-center justify-between mb-3 px-1">
-            <span className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55">
-              Text Color
+            <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-charcoal/55 dark:text-text-dark/55">
+              Text Ink
             </span>
             {isMobileView && (
               <button
                 type="button"
                 onClick={onClose}
-                className="text-sm font-semibold text-accent hover:text-accent/80 px-2.5 py-1 rounded-full hover:bg-accent/10 transition-colors"
+                className="text-sm font-semibold text-accent dark:text-accent-dark hover:opacity-80 px-2.5 py-1 rounded-full hover:bg-accent/10 transition-colors"
               >
                 Done
               </button>
@@ -61,7 +61,7 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
           </div>
           <div className="grid grid-cols-6 gap-2.5 place-items-center pb-1">
             {TEXT_COLORS.map(c => {
-              const isLightSwatch = c.toLowerCase() === '#ffffff' || c.toLowerCase() === '#cbd5e1';
+              const isLightSwatch = c.toLowerCase() === '#fffdf8' || c.toLowerCase() === '#cfc5b8';
               return (
                 <button
                   key={c}
@@ -69,10 +69,10 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
                   aria-label={`Set text color ${c}`}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onColorChange(c)}
-                  className={`h-9 w-9 rounded-full border-2 hover:scale-110 active:scale-95 transition-transform shadow-sm ${
+                  className={`h-9 w-9 rounded-full border-2 hover:scale-110 active:scale-95 transition-transform shadow-sm cursor-pointer ${
                     isLightSwatch
                       ? 'border-charcoal/25 dark:border-white/35'
-                      : 'border-black/10 dark:border-white/15'
+                      : 'border-black/15 dark:border-white/15'
                   }`}
                   style={{ backgroundColor: c }}
                   title={c}

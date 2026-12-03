@@ -510,13 +510,13 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="security-modal-title"
-        className="w-full md:max-w-lg max-h-[92dvh] md:max-h-[85vh] bg-white dark:bg-charcoal-dark rounded-t-3xl md:rounded-2xl shadow-2xl border border-chrome/60 dark:border-border-dark/60 flex flex-col overflow-hidden animate-slide-in-up md:animate-pop-in focus:outline-none"
+        className="w-full md:max-w-lg max-h-[92dvh] md:max-h-[85vh] nota-sheet-surface rounded-t-3xl md:rounded-3xl flex flex-col overflow-hidden animate-slide-in-up md:animate-pop-in focus:outline-none"
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile bottom-sheet pull bar */}
         <div className="flex justify-center pt-2.5 pb-1 md:hidden" aria-hidden="true">
-          <div className="w-10 h-1 rounded-full bg-charcoal/20 dark:bg-text-dark/20" />
+          <div className="w-10 h-1 rounded-full bg-charcoal/20 dark:bg-text-dark/25" />
         </div>
 
         {/* Header */}
@@ -524,19 +524,19 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <span className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 ${
               hasVerifiedMfa
-                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                : 'bg-[#1D63B8]/12 text-[#1D63B8] dark:text-[#60A5FA]'
+                ? 'bg-[#1F8A5B]/15 text-[#146542] dark:text-[#5EE2A8]'
+                : 'bg-accent/12 text-accent dark:text-accent-dark'
             }`}>
               <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
               </svg>
             </span>
             <div className="min-w-0">
-              <h2 id="security-modal-title" className="text-base font-bold font-sans text-charcoal dark:text-text-dark leading-tight">
+              <h2 id="security-modal-title" className="font-display text-lg font-bold text-charcoal dark:text-text-dark leading-tight">
                 Security &amp; 2FA
               </h2>
               {userEmail && (
-                <p className="text-xs text-charcoal/55 dark:text-text-dark/55 truncate">{userEmail}</p>
+                <p className="text-xs text-charcoal/60 dark:text-text-dark/55 truncate">{userEmail}</p>
               )}
             </div>
           </div>
@@ -544,7 +544,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-charcoal/55 dark:text-text-dark/55 hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-charcoal/60 dark:text-text-dark/60 hover:bg-charcoal/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
               aria-label="Close security settings"
             >
               <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -557,27 +557,27 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
         {/* Section Tabs */}
         {!dismissLocked && (
           <div className="px-5 pt-3 pb-1 shrink-0">
-            <div className="grid grid-cols-2 p-1 rounded-xl bg-chrome/45 dark:bg-paper-dark/80 border border-chrome/40 dark:border-border-dark/50">
+            <div className="grid grid-cols-2 p-1 rounded-2xl nota-well">
               <button
                 type="button"
                 onClick={() => setActiveTab('2fa')}
-                className={`min-h-[44px] text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-2 ${
+                className={`min-h-[42px] text-sm font-semibold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer ${
                   activeTab === '2fa'
-                    ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
+                    ? 'bg-paper-sheet dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
                     : 'text-charcoal/65 dark:text-text-dark/65'
                 }`}
               >
                 <span>Two-Factor Auth</span>
                 {hasVerifiedMfa && (
-                  <span className="h-2 w-2 rounded-full bg-emerald-500" aria-label="Active" />
+                  <span className="h-2 w-2 rounded-full bg-[#1F8A5B] dark:bg-[#5EE2A8]" aria-label="Active" />
                 )}
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('keys')}
-                className={`min-h-[44px] text-sm font-semibold rounded-lg transition-all ${
+                className={`min-h-[42px] text-sm font-semibold rounded-xl transition-all cursor-pointer ${
                   activeTab === 'keys'
-                    ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
+                    ? 'bg-paper-sheet dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
                     : 'text-charcoal/65 dark:text-text-dark/65'
                 }`}
               >
@@ -950,7 +950,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                       type="button"
                       disabled={mfaBusy}
                       onClick={handleStartEnrollment}
-                      className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-[#1D63B8] hover:bg-[#1854A0] text-white font-semibold text-sm shadow-md active:scale-[0.98] disabled:opacity-50 transition-all"
+                      className="w-full min-h-[48px] py-2.5 px-4 rounded-xl nota-keycap-primary font-semibold text-sm cursor-pointer"
                     >
                       {mfaBusy ? 'Preparing setup…' : 'Set Up Authenticator App'}
                     </button>
@@ -1026,7 +1026,7 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
                   <button
                     type="submit"
                     disabled={creatingKey}
-                    className="shrink-0 min-h-[46px] px-4 rounded-xl bg-[#1D63B8] hover:bg-[#1854A0] text-white text-sm font-semibold active:scale-[0.98] disabled:opacity-50 transition-all"
+                    className="shrink-0 min-h-[46px] px-4 rounded-xl nota-keycap-primary text-sm font-semibold cursor-pointer"
                   >
                     {creatingKey ? 'Creating…' : 'Create'}
                   </button>

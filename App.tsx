@@ -26,18 +26,18 @@ let toastId = 0;
 const ToastContainer: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => void }> = ({ toasts, onDismiss }) => {
   if (toasts.length === 0) return null;
   return (
-    <div className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] md:bottom-4 left-4 right-4 md:left-auto md:right-4 z-[100] flex flex-col gap-2 md:max-w-sm">
+    <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-4 right-4 md:left-auto md:right-5 z-[100] flex flex-col gap-2 md:max-w-sm">
       {toasts.map(toast => (
         <div
           key={toast.id}
-          className={`px-4 py-3 rounded-xl shadow-lg text-sm font-medium animate-slide-in-right flex items-center gap-3 ${
-            toast.type === 'error' ? 'bg-coral text-white' :
-            toast.type === 'success' ? 'bg-green-500 text-white' :
-            'bg-charcoal text-white dark:bg-charcoal-dark dark:text-text-dark'
+          className={`px-4 py-3 rounded-2xl shadow-xl text-sm font-semibold animate-slide-in-right flex items-center gap-3 border ${
+            toast.type === 'error' ? 'bg-coral text-white border-white/15' :
+            toast.type === 'success' ? 'bg-[#1F8A5B] text-white border-white/15' :
+            'bg-charcoal text-paper-sheet dark:bg-charcoal-dark dark:text-text-dark border-white/10'
           }`}
         >
           <span className="flex-1">{toast.message}</span>
-          <button onClick={() => onDismiss(toast.id)} className="opacity-70 hover:opacity-100 transition-opacity text-lg leading-none">&times;</button>
+          <button onClick={() => onDismiss(toast.id)} className="opacity-75 hover:opacity-100 transition-opacity text-lg leading-none cursor-pointer" aria-label="Dismiss notification">&times;</button>
         </div>
       ))}
     </div>
@@ -294,17 +294,18 @@ const App: React.FC = () => {
 
   if (authLoading) {
     content = (
-      <div className="flex items-center justify-center h-[100dvh] w-full bg-paper dark:bg-paper-dark">
-        <div className="text-xl font-semibold font-sans text-charcoal dark:text-text-dark">Connecting...</div>
+      <div className="flex flex-col items-center justify-center h-[100dvh] w-full nota-ambient-bg gap-3">
+        <div className="animate-pulse-slow"><Logo size="lg" /></div>
+        <div className="text-sm font-medium text-charcoal/60 dark:text-text-dark/60">Opening your desk…</div>
       </div>
     );
   } else if (networkError && !session) {
     content = (
-      <div className="flex items-center justify-center h-[100dvh] w-full px-4 bg-paper dark:bg-paper-dark">
-        <div className="max-w-md p-8 bg-white dark:bg-charcoal-dark rounded-xl shadow-soft border border-coral text-center">
-            <h1 className="text-xl font-bold font-sans text-coral mb-3">Connection Error</h1>
-            <p className="text-charcoal/80 dark:text-text-dark/80">{networkError}</p>
-            <button onClick={() => window.location.reload()} className="mt-6 px-5 py-2 bg-accent text-white font-semibold rounded-lg hover:bg-accent/90 transition-colors">
+      <div className="flex items-center justify-center h-[100dvh] w-full px-4 nota-ambient-bg">
+        <div className="max-w-md p-8 nota-sheet-surface rounded-3xl text-center">
+            <h1 className="font-display text-2xl font-bold text-coral mb-3">Connection Error</h1>
+            <p className="text-sm text-charcoal/75 dark:text-text-dark/75 leading-relaxed">{networkError}</p>
+            <button onClick={() => window.location.reload()} className="mt-6 nota-keycap-primary min-h-[46px] px-6 py-2.5 font-semibold rounded-xl cursor-pointer">
                 Refresh Page
             </button>
         </div>
@@ -314,8 +315,8 @@ const App: React.FC = () => {
     content = <Auth />;
   } else if ((mfaGate.accessToken !== session.access_token && !canContinuouslyKeepClear) || mfaGate.status === 'checking') {
     content = (
-      <div className="flex flex-col items-center justify-center h-[100dvh] w-full bg-paper dark:bg-paper-dark text-center">
-        <div className="animate-pulse-slow"><Logo /></div>
+      <div className="flex flex-col items-center justify-center h-[100dvh] w-full nota-ambient-bg text-center">
+        <div className="animate-pulse-slow"><Logo size="lg" /></div>
         <p className="text-sm font-medium text-charcoal/65 dark:text-text-dark/65 mt-3">Checking account security…</p>
       </div>
     );
@@ -329,24 +330,24 @@ const App: React.FC = () => {
     );
   } else if (mfaGate.status === 'error') {
     content = (
-      <div className="flex items-center justify-center h-[100dvh] w-full px-4 bg-paper dark:bg-paper-dark">
-        <div className="max-w-sm w-full p-7 bg-white dark:bg-charcoal-dark rounded-2xl shadow-card border border-coral/40 text-center space-y-4">
-          <h1 className="text-lg font-bold font-sans text-coral">Could not verify 2FA status</h1>
-          <p className="text-sm text-charcoal/75 dark:text-text-dark/75">
+      <div className="flex items-center justify-center h-[100dvh] w-full px-4 nota-ambient-bg">
+        <div className="max-w-sm w-full p-7 nota-sheet-surface rounded-3xl text-center space-y-4">
+          <h1 className="font-display text-xl font-bold text-coral">Could not verify 2FA status</h1>
+          <p className="text-sm text-charcoal/75 dark:text-text-dark/75 leading-relaxed">
             For your security, Nota blocked access until two-factor status can be confirmed.
           </p>
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => void checkMfaAssurance(session)}
-              className="w-full min-h-[46px] px-4 py-2.5 bg-[#1D63B8] hover:bg-[#1854A0] text-white font-semibold rounded-xl transition-colors"
+              className="w-full min-h-[46px] px-4 py-2.5 nota-keycap-primary font-semibold rounded-xl cursor-pointer"
             >
               Try Again
             </button>
             <button
               type="button"
               onClick={() => void supabase.auth.signOut()}
-              className="w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-charcoal/65 dark:text-text-dark/65 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors"
+              className="w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-charcoal/70 dark:text-text-dark/70 hover:bg-charcoal/6 dark:hover:bg-white/6 rounded-xl transition-colors cursor-pointer"
             >
               Sign Out
             </button>
@@ -547,11 +548,11 @@ const NotaApp: React.FC<NotaAppProps> = ({
     });
   }, [allNotes, activeFolderId, folders, debouncedSearchQuery, searchTextMap]);
 
-  const handleSelectNote = (note: NoteWithFolder) => {
+  const handleSelectNote = useCallback((note: NoteWithFolder) => {
     setJustCreatedNoteId(null);
     setActiveNote(note);
     window.location.hash = `#/note/${note.id}`;
-  };
+  }, []);
 
   const handleAddNote = useCallback(async (): Promise<boolean> => {
     let targetFolderId = activeFolderId;
@@ -667,9 +668,9 @@ const NotaApp: React.FC<NotaAppProps> = ({
     return updateNote(updatedNote.folder_id, updatedNote);
   }, [updateNote]);
   
-  const handleTogglePin = (noteId: string, folderId: string) => {
+  const handleTogglePin = useCallback((noteId: string, folderId: string) => {
     togglePinNote(folderId, noteId);
-  }
+  }, [togglePinNote]);
 
   const handleBackFromEditor = useCallback(() => {
     setJustCreatedNoteId(null);
@@ -679,11 +680,11 @@ const NotaApp: React.FC<NotaAppProps> = ({
 
   if (loading) {
     return (
-      <div className="flex flex-col items-center justify-center h-[100dvh] w-full bg-paper dark:bg-paper-dark text-center">
+      <div className="flex flex-col items-center justify-center h-[100dvh] w-full nota-ambient-bg text-center">
           <div className="animate-pulse-slow">
-              <Logo />
+              <Logo size="lg" />
           </div>
-          <p className="text-lg font-medium font-sans text-charcoal/80 dark:text-text-dark/80 mt-4 px-4 transition-opacity duration-500">
+          <p className="text-base font-medium font-sans text-charcoal/70 dark:text-text-dark/70 mt-4 px-4 transition-opacity duration-500">
               {LOADING_MESSAGES[loadingMessageIndex]}
           </p>
       </div>
@@ -692,13 +693,13 @@ const NotaApp: React.FC<NotaAppProps> = ({
 
   if (noteTakerError) {
      return (
-      <div className="flex items-center justify-center h-[100dvh] w-full px-4 bg-paper dark:bg-paper-dark">
-        <div className="max-w-md p-8 bg-white dark:bg-charcoal-dark rounded-xl shadow-soft border border-coral text-center">
-            <h1 className="text-xl font-bold font-sans text-coral mb-3">Error Loading Notes</h1>
-            <p className="text-charcoal/80 dark:text-text-dark/80">{noteTakerError}</p>
-            <p className="text-sm text-charcoal/60 dark:text-text-dark/60 mt-4">Please try to refresh the page. If the problem persists, the service may be temporarily unavailable.</p>
+      <div className="flex items-center justify-center h-[100dvh] w-full px-4 nota-ambient-bg">
+        <div className="max-w-md p-8 nota-sheet-surface rounded-3xl text-center">
+            <h1 className="font-display text-2xl font-bold text-coral mb-3">Error Loading Notes</h1>
+            <p className="text-sm text-charcoal/75 dark:text-text-dark/75">{noteTakerError}</p>
+            <p className="text-xs text-charcoal/55 dark:text-text-dark/55 mt-3">Please try to refresh the page. If the problem persists, the service may be temporarily unavailable.</p>
 
-            <button onClick={() => window.location.reload()} className="mt-6 px-5 py-2 bg-accent text-white font-semibold rounded-lg hover:bg-accent/90 transition-colors">
+            <button onClick={() => window.location.reload()} className="mt-6 nota-keycap-primary min-h-[46px] px-6 py-2.5 font-semibold rounded-xl cursor-pointer">
                 Refresh Page
             </button>
         </div>
@@ -712,7 +713,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
   const noteEditorFolderName = currentFolder ? currentFolder.name : (folders.length > 0 ? folders[0].name : 'Notes');
   
   return (
-    <div className="h-[100dvh] w-full font-body text-charcoal dark:text-text-dark bg-paper dark:bg-paper-dark flex overflow-hidden">
+    <div className="h-[100dvh] w-full font-body text-charcoal dark:text-text-dark nota-desk-surface flex overflow-hidden">
       {activeNote && activeNote.id ? (
         <NoteEditor 
             key={activeNote.id}
@@ -793,6 +794,12 @@ const NotaApp: React.FC<NotaAppProps> = ({
                 <NoteStream
                     title={activeFolderName}
                     showFolderPills={activeFolderId === 'all'}
+                    folders={folders}
+                    activeFolderId={activeFolderId}
+                    onSelectFolder={(folderId) => {
+                        setActiveFolderId(folderId);
+                        setIsSidebarOpen(false);
+                    }}
                     notes={filteredNotes}
                     onSelectNote={handleSelectNote}
                     onAddNote={handleAddNote}
@@ -801,6 +808,8 @@ const NotaApp: React.FC<NotaAppProps> = ({
                     onMenuClick={() => setIsSidebarOpen(true)}
                     viewMode={viewMode}
                     onToggleViewMode={toggleViewMode}
+                    theme={theme}
+                    onToggleTheme={toggleTheme}
                     showNoteColorLabels={showNoteColorLabels}
                     searchQuery={searchQuery}
                     onSearchChange={setSearchQuery}

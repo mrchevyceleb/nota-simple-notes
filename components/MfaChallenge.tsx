@@ -135,32 +135,32 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
 
   return (
     <div
-      className="relative flex flex-col items-center justify-center min-h-[100dvh] px-4 bg-paper dark:bg-paper-dark nota-ambient-bg overflow-hidden animate-fade-in"
+      className="relative flex flex-col items-center justify-center min-h-[100dvh] px-4 nota-ambient-bg overflow-hidden animate-fade-in"
       style={{
         paddingTop: 'max(2rem, env(safe-area-inset-top))',
         paddingBottom: 'max(2rem, env(safe-area-inset-bottom))',
       }}
     >
       <div
-        className="pointer-events-none absolute -top-24 -left-24 w-72 h-72 rounded-full bg-accent/10 blur-3xl animate-float-gentle"
+        className="pointer-events-none absolute -top-24 -left-24 w-72 h-72 rounded-full bg-accent/14 blur-3xl animate-float-gentle"
         aria-hidden="true"
       />
       <div
-        className="pointer-events-none absolute -bottom-28 -right-24 w-80 h-80 rounded-full bg-emerald-400/10 blur-3xl animate-float-gentle"
+        className="pointer-events-none absolute -bottom-28 -right-24 w-80 h-80 rounded-full bg-[#1F8A5B]/14 blur-3xl animate-float-gentle"
         style={{ animationDelay: '-3.5s' }}
         aria-hidden="true"
       />
 
-      <div className="relative w-full max-w-sm p-7 sm:p-8 space-y-6 bg-white/92 dark:bg-charcoal-dark/92 backdrop-blur-md rounded-2xl shadow-card border border-chrome/60 dark:border-border-dark/60 animate-pop-in">
+      <div className="relative w-full max-w-sm p-7 sm:p-8 space-y-6 nota-sheet-surface rounded-3xl animate-pop-in">
         <div className="flex flex-col items-center text-center space-y-2">
           <Logo />
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 text-xs font-semibold mt-1">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1F8A5B]/12 text-[#146542] dark:text-[#5EE2A8] text-xs font-semibold mt-1">
             <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
             </svg>
             <span>Two-Factor Verification</span>
           </div>
-          <h1 className="text-2xl font-bold text-charcoal dark:text-text-dark font-sans tracking-tight pt-0.5">
+          <h1 className="font-display text-2xl font-bold text-charcoal dark:text-text-dark tracking-tight pt-0.5">
             {mode === 'totp' ? 'Enter your 6-digit code' : 'Use a recovery code'}
           </h1>
           <p className="text-sm text-charcoal/65 dark:text-text-dark/65 leading-relaxed">
@@ -181,7 +181,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
               <div className="space-y-1.5">
                 <label
                   htmlFor="mfa-factor-select"
-                  className="block text-xs font-semibold uppercase tracking-wider text-charcoal/60 dark:text-text-dark/60 px-0.5"
+                  className="block text-[11px] font-bold uppercase tracking-[0.12em] text-charcoal/60 dark:text-text-dark/60 px-0.5"
                 >
                   Authenticator
                 </label>
@@ -193,7 +193,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
                     setError(null);
                   }}
                   disabled={loading}
-                  className="w-full min-h-[46px] px-3.5 py-2 text-base sm:text-sm font-medium text-charcoal dark:text-text-dark bg-paper/90 dark:bg-paper-dark/90 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1D63B8]/45"
+                  className="w-full min-h-[46px] px-3.5 py-2 text-base sm:text-sm font-medium text-charcoal dark:text-text-dark nota-well rounded-xl focus:outline-none"
                 >
                   {factors.map(f => (
                     <option key={f.id} value={f.id}>{f.label}</option>
@@ -205,7 +205,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
             <div className="space-y-1.5">
               <label
                 htmlFor="mfa-totp-code"
-                className="block text-xs font-semibold uppercase tracking-wider text-charcoal/60 dark:text-text-dark/60 px-0.5 text-center"
+                className="block text-[11px] font-bold uppercase tracking-[0.12em] text-charcoal/60 dark:text-text-dark/60 px-0.5 text-center"
               >
                 Authenticator Code
               </label>
@@ -222,7 +222,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
                 onChange={(e) => handleTotpChange(e.target.value)}
                 placeholder="000000"
                 disabled={loading}
-                className="w-full min-h-[56px] px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.4em] text-charcoal dark:text-text-dark bg-paper/90 dark:bg-paper-dark/90 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1D63B8]/45 focus:border-[#1D63B8] transition-all placeholder:text-charcoal/25 dark:placeholder:text-text-dark/25"
+                className="w-full min-h-[56px] px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.4em] text-charcoal dark:text-text-dark nota-well rounded-xl focus:outline-none transition-all placeholder:text-charcoal/25 dark:placeholder:text-text-dark/25"
                 required
               />
             </div>
@@ -230,7 +230,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
             <button
               type="submit"
               disabled={loading || code.length !== 6}
-              className="w-full min-h-[48px] py-2.5 px-4 font-semibold text-base sm:text-sm text-white bg-[#1D63B8] hover:bg-[#1854A0] rounded-xl shadow-md active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1D63B8] disabled:opacity-45 disabled:shadow-none transition-all"
+              className="w-full min-h-[48px] py-2.5 px-4 font-semibold text-base sm:text-sm nota-keycap-primary rounded-xl focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent cursor-pointer"
             >
               {loading ? 'Verifying…' : 'Verify & Unlock Notes'}
             </button>
@@ -240,7 +240,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
             <div className="space-y-1.5">
               <label
                 htmlFor="mfa-recovery-code"
-                className="block text-xs font-semibold uppercase tracking-wider text-charcoal/60 dark:text-text-dark/60 px-0.5"
+                className="block text-[11px] font-bold uppercase tracking-[0.12em] text-charcoal/60 dark:text-text-dark/60 px-0.5"
               >
                 Recovery Code
               </label>
@@ -259,7 +259,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
                 }}
                 placeholder="ABCD-EFGH-JKLM"
                 disabled={loading}
-                className="w-full min-h-[52px] px-4 py-3 text-center text-lg font-mono font-semibold tracking-wider text-charcoal dark:text-text-dark bg-paper/90 dark:bg-paper-dark/90 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1D63B8]/45 focus:border-[#1D63B8] transition-all placeholder:text-charcoal/25 dark:placeholder:text-text-dark/25"
+                className="w-full min-h-[52px] px-4 py-3 text-center text-lg font-mono font-semibold tracking-wider text-charcoal dark:text-text-dark nota-well rounded-xl focus:outline-none transition-all placeholder:text-charcoal/25 dark:placeholder:text-text-dark/25"
                 required
               />
             </div>
@@ -267,7 +267,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
             <button
               type="submit"
               disabled={loading || recoveryCode.trim().length < 8}
-              className="w-full min-h-[48px] py-2.5 px-4 font-semibold text-base sm:text-sm text-white bg-[#1D63B8] hover:bg-[#1854A0] rounded-xl shadow-md active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#1D63B8] disabled:opacity-45 disabled:shadow-none transition-all"
+              className="w-full min-h-[48px] py-2.5 px-4 font-semibold text-base sm:text-sm nota-keycap-primary rounded-xl focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent cursor-pointer"
             >
               {loading ? 'Checking recovery code…' : 'Unlock with Recovery Code'}
             </button>
@@ -275,12 +275,12 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
         )}
 
         {error && (
-          <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800/70 text-center text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
+          <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800/70 text-center text-xs font-semibold text-[#B91C1C] dark:text-[#FCA5A5]">
             {error}
           </div>
         )}
 
-        <div className="pt-2 border-t border-chrome/50 dark:border-border-dark/50 flex flex-col gap-1">
+        <div className="pt-2 border-t border-chrome/60 dark:border-border-dark/60 flex flex-col gap-1">
           <button
             type="button"
             disabled={loading}
@@ -288,7 +288,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
               setMode(m => (m === 'totp' ? 'recovery' : 'totp'));
               setError(null);
             }}
-            className="w-full min-h-[44px] text-sm font-semibold text-[#1D63B8] dark:text-[#60A5FA] hover:bg-[#1D63B8]/8 rounded-xl transition-colors disabled:opacity-50"
+            className="w-full min-h-[44px] text-sm font-semibold text-accent dark:text-accent-dark hover:bg-accent/8 rounded-xl transition-colors disabled:opacity-50 cursor-pointer"
           >
             {mode === 'totp' ? 'Lost your authenticator? Use a recovery code' : 'Back to 6-digit authenticator code'}
           </button>
@@ -296,7 +296,7 @@ const MfaChallenge: React.FC<MfaChallengeProps> = ({ userEmail, onVerified, onRe
             type="button"
             disabled={loading}
             onClick={handleSignOut}
-            className="w-full min-h-[44px] text-sm font-medium text-charcoal/60 dark:text-text-dark/60 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors disabled:opacity-50"
+            className="w-full min-h-[44px] text-sm font-medium text-charcoal/65 dark:text-text-dark/65 hover:text-charcoal dark:hover:text-text-dark hover:bg-charcoal/5 dark:hover:bg-white/6 rounded-xl transition-colors disabled:opacity-50 cursor-pointer"
           >
             Sign out
           </button>
