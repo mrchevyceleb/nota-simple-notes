@@ -26,7 +26,7 @@ const PaperOptionsPopover: React.FC<PaperOptionsPopoverProps> = ({
   return (
     <div
       ref={popoverRef}
-      className="absolute top-full right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-2xl shadow-xl border border-chrome/60 dark:border-border-dark/70 p-3.5 z-40 animate-slide-in-down"
+      className="absolute top-full right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-2xl shadow-xl border border-chrome/60 dark:border-border-dark/70 p-3.5 z-40 animate-slide-in-down"
     >
       <div className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 mb-2 px-0.5">
         Paper Color

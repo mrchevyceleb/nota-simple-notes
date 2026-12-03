@@ -16,6 +16,7 @@ interface EditorToolbarProps {
   onBack: () => void;
   onTitleChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onToolChange: (tool: Tool) => void;
+  onActivateDrawingTool: () => void;
   onToggleDrawingPopover: () => void;
   onUndoDrawing: () => void;
   onToggleTextColorPopover: () => void;
@@ -46,6 +47,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onBack,
   onTitleChange,
   onToolChange,
+  onActivateDrawingTool,
   onToggleDrawingPopover,
   onUndoDrawing,
   onToggleTextColorPopover,
@@ -142,26 +144,38 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
             {ICONS.text}
           </button>
 
-          <div className="relative shrink-0" ref={drawingToolsRef}>
+          <div
+            ref={drawingToolsRef}
+            className={`relative shrink-0 inline-flex items-center rounded-xl transition-all ${
+              isDrawingToolActive || isDrawingPopoverOpen
+                ? 'bg-accent/15 text-accent ring-1 ring-accent/25 dark:bg-accent/25'
+                : 'text-charcoal dark:text-text-dark hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={onActivateDrawingTool}
+              className="pl-2.5 pr-1.5 py-2.5 rounded-l-xl active:scale-95 transition-transform flex items-center"
+              aria-label="Draw"
+              title={isDrawingToolActive ? 'Open drawing options' : 'Switch to drawing mode'}
+            >
+              {activeTool === Tool.Eraser ? ICONS.eraser : activeTool === Tool.Highlighter ? ICONS.highlighter : ICONS.pen}
+            </button>
             <button
               type="button"
               onClick={onToggleDrawingPopover}
-              className={`p-2.5 rounded-xl transition-all active:scale-90 flex items-center gap-1.5 ${
-                isDrawingToolActive || isDrawingPopoverOpen
-                  ? 'bg-accent/15 text-accent ring-1 ring-accent/25 dark:bg-accent/25'
-                  : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
-              }`}
+              className="pl-1 pr-2 py-2.5 rounded-r-xl active:scale-95 transition-transform flex items-center gap-1 border-l border-current/15"
               aria-label="Drawing tools"
-              title="Drawing tools"
+              aria-expanded={isDrawingPopoverOpen}
+              title="Drawing tools & ink options"
             >
-              {activeTool === Tool.Eraser ? ICONS.eraser : activeTool === Tool.Highlighter ? ICONS.highlighter : ICONS.pen}
               {activeTool !== Tool.Eraser && (
                 <span
                   className="h-2.5 w-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/25 shrink-0"
                   style={{ backgroundColor: drawingColor }}
                 />
               )}
-              <svg className="h-3 w-3 opacity-60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg className="h-3 w-3 opacity-65" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
               </svg>
             </button>

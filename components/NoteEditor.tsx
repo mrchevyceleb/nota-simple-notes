@@ -116,8 +116,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const [isMobileView, setIsMobileView] = useState(window.innerWidth < 768);
   const [isInteracting, setIsInteracting] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [undoDepth, setUndoDepth] = useState(0);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const drawingUndoStackRef = useRef<CanvasDrawingBlock[][]>([]);
+  const clearCancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const clearConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const drawingPopover = usePopover({ onPositionUpdate: popoverPositioner });
   const paperPopover = usePopover();
@@ -221,6 +225,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
       const newContent = isLegacyContent(note.content)
         ? migrateLegacyToCanvas(note.content, getDefaultCanvasWidth())
         : note.content as CanvasBlock[];
+      const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
+      const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
+      if (JSON.stringify(prevDrawings) !== JSON.stringify(nextDrawings)) {
+        drawingUndoStackRef.current = [];
+        setUndoDepth(0);
+      }
       const nextNote = { ...note, content: newContent };
       draftRef.current = nextNote;
       setCurrentNote(nextNote);
@@ -245,7 +255,23 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     updateNote(prev => ({ ...prev, title: e.target.value }));
   };
 
+  const pushDrawingUndoSnapshot = useCallback(() => {
+    const currentDrawings = (draftRef.current.content as CanvasBlock[])
+      .filter((b): b is CanvasDrawingBlock => b.type === 'canvas-drawing')
+      .map(b => ({ ...b, paths: [...b.paths] }));
+    drawingUndoStackRef.current = [...drawingUndoStackRef.current.slice(-49), currentDrawings];
+    setUndoDepth(drawingUndoStackRef.current.length);
+  }, []);
+
+  useEffect(() => {
+    drawingUndoStackRef.current = [];
+    setUndoDepth(0);
+  }, [note.id]);
+
   const handleBlockUpdate = useCallback((block: CanvasBlock) => {
+    if (block.type === 'canvas-drawing') {
+      pushDrawingUndoSnapshot();
+    }
     updateNote(prev => {
       const blocks = prev.content as CanvasBlock[];
       const blockExists = blocks.some(b => b.id === block.id);
@@ -254,11 +280,14 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         : [...blocks, block];
       return { ...prev, content: newContent };
     });
-  }, [updateNote]);
+  }, [pushDrawingUndoSnapshot, updateNote]);
 
   const handleBlockAdd = useCallback((block: CanvasBlock) => {
+    if (block.type === 'canvas-drawing') {
+      pushDrawingUndoSnapshot();
+    }
     updateNote(prev => ({ ...prev, content: [...(prev.content as CanvasBlock[]), block] }));
-  }, [updateNote]);
+  }, [pushDrawingUndoSnapshot, updateNote]);
 
   const handleBlockDelete = useCallback((blockId: string) => {
     updateNote(prev => ({ ...prev, content: (prev.content as CanvasBlock[]).filter(b => b.id !== blockId) }));
@@ -290,6 +319,16 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     }
   }, []);
 
+  const handleActivateDrawingTool = useCallback(() => {
+    const isCurrentlyDrawing = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
+    if (!isCurrentlyDrawing) {
+      setActiveTool(lastDrawingTool);
+      drawingPopover.close();
+    } else {
+      drawingPopover.toggle();
+    }
+  }, [activeTool, drawingPopover, lastDrawingTool]);
+
   const handleToggleDrawingPopover = useCallback(() => {
     const isCurrentlyDrawing = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
     if (!drawingPopover.isOpen && !isCurrentlyDrawing) {
@@ -299,34 +338,73 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   }, [activeTool, drawingPopover, lastDrawingTool]);
 
   const handleUndoDrawing = useCallback(() => {
+    if (drawingUndoStackRef.current.length === 0) return;
+    const previousDrawings = drawingUndoStackRef.current[drawingUndoStackRef.current.length - 1];
+    drawingUndoStackRef.current = drawingUndoStackRef.current.slice(0, -1);
+    setUndoDepth(drawingUndoStackRef.current.length);
     updateNote(prev => {
-      const blocks = prev.content as CanvasBlock[];
-      for (let i = blocks.length - 1; i >= 0; i--) {
-        const b = blocks[i];
-        if (b.type === 'canvas-drawing' && b.paths.length > 0) {
-          const nextPaths = b.paths.slice(0, -1);
-          const nextBlocks = nextPaths.length > 0
-            ? blocks.map((blk, idx) => (idx === i ? { ...b, paths: nextPaths } : blk))
-            : blocks.filter((_, idx) => idx !== i);
-          return { ...prev, content: nextBlocks };
-        }
-      }
-      return prev;
+      const nonDrawings = (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing');
+      return { ...prev, content: [...nonDrawings, ...previousDrawings] };
     });
   }, [updateNote]);
+
+  const anyPopoverOpen = drawingPopover.isOpen || textColorPopover.isOpen || paperPopover.isOpen || showClearConfirm;
 
   useEffect(() => {
     const isDrawing = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
     if (!isDrawing) return;
+    const isEditableElement = (el: HTMLElement | null) =>
+      !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      if (anyPopoverOpen || e.altKey) return;
+      if (isEditableElement(document.activeElement as HTMLElement | null) || isEditableElement(e.target as HTMLElement | null)) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && drawingUndoStackRef.current.length > 0) {
         e.preventDefault();
         handleUndoDrawing();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeTool, handleUndoDrawing]);
+  }, [activeTool, anyPopoverOpen, handleUndoDrawing]);
+
+  useEffect(() => {
+    if (!showClearConfirm) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    clearCancelBtnRef.current?.focus();
+
+    const handleModalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowClearConfirm(false);
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = [clearCancelBtnRef.current, clearConfirmBtnRef.current].filter(
+          (el): el is HTMLButtonElement => Boolean(el)
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !focusables.includes(document.activeElement as HTMLButtonElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !focusables.includes(document.activeElement as HTMLButtonElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener('keydown', handleModalKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleModalKeyDown);
+      previouslyFocused?.focus();
+    };
+  }, [showClearConfirm]);
 
   const handleClearDrawing = () => {
     if (!hasDrawings) return;
@@ -335,6 +413,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   };
 
   const confirmClearDrawing = () => {
+    drawingUndoStackRef.current = [];
+    setUndoDepth(0);
     updateNote(prev => ({ ...prev, content: (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing') }));
     setShowClearConfirm(false);
   };
@@ -377,7 +457,6 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   };
 
   const currentDrawingColor = activeTool === Tool.Highlighter ? highlighterColor : penColor;
-  const anyPopoverOpen = drawingPopover.isOpen || textColorPopover.isOpen || paperPopover.isOpen || showClearConfirm;
 
   return (
     <div className="flex flex-col h-screen w-screen bg-paper dark:bg-paper-dark animate-fade-in">
@@ -388,13 +467,14 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         onRetrySave={handleRetrySave}
         activeTool={activeTool}
         drawingColor={currentDrawingColor}
-        canUndoDrawing={hasDrawings}
+        canUndoDrawing={undoDepth > 0}
         isRecording={isRecording}
         isDrawingPopoverOpen={drawingPopover.isOpen}
         isTextColorPopoverOpen={textColorPopover.isOpen}
         onBack={handleBack}
         onTitleChange={handleTitleChange}
         onToolChange={handleSelectTool}
+        onActivateDrawingTool={handleActivateDrawingTool}
         onToggleDrawingPopover={handleToggleDrawingPopover}
         onUndoDrawing={handleUndoDrawing}
         onToggleTextColorPopover={textColorPopover.toggle}
@@ -456,18 +536,25 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
           onClick={() => setShowClearConfirm(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clear-drawings-title"
+            aria-describedby="clear-drawings-desc"
             className="bg-white dark:bg-charcoal-dark rounded-2xl shadow-2xl p-6 w-full max-w-sm text-center border border-chrome/30 dark:border-border-dark/40 animate-pop-in"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-12 h-12 rounded-full bg-coral/10 flex items-center justify-center mx-auto mb-3.5 text-coral">
               {React.cloneElement(ICONS.clearCanvas, { className: 'h-6 w-6' })}
             </div>
-            <h3 className="text-lg font-bold font-sans text-charcoal dark:text-text-dark">Clear all drawings?</h3>
-            <p className="text-sm text-charcoal/60 dark:text-text-dark/60 mt-1.5">
-              This removes every drawn stroke on this note. Your text stays untouched.
+            <h3 id="clear-drawings-title" className="text-lg font-bold font-sans text-charcoal dark:text-text-dark">
+              Clear all drawings?
+            </h3>
+            <p id="clear-drawings-desc" className="text-sm text-charcoal/60 dark:text-text-dark/60 mt-1.5">
+              This permanently removes every drawn stroke on this note and cannot be undone. Your text stays untouched.
             </p>
             <div className="flex gap-3 mt-5">
               <button
+                ref={clearCancelBtnRef}
                 type="button"
                 onClick={() => setShowClearConfirm(false)}
                 className="flex-1 px-4 py-2.5 rounded-xl bg-chrome/40 dark:bg-border-dark/40 hover:bg-chrome/60 dark:hover:bg-border-dark/60 font-semibold text-sm active:scale-95 transition-all"
@@ -475,6 +562,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
                 Cancel
               </button>
               <button
+                ref={clearConfirmBtnRef}
                 type="button"
                 onClick={confirmClearDrawing}
                 className="flex-1 px-4 py-2.5 rounded-xl bg-coral text-white font-semibold text-sm hover:bg-coral/90 active:scale-95 transition-all shadow-sm"

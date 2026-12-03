@@ -35,7 +35,7 @@ const TextColorPopover: React.FC<TextColorPopoverProps> = ({
       >
         <div
           ref={popoverRef}
-          className="mx-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-2xl shadow-xl border border-chrome/60 dark:border-border-dark/70 p-3.5 animate-slide-in-down w-full sm:w-64"
+          className="mx-auto max-h-[calc(100dvh-2rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-2xl shadow-xl border border-chrome/60 dark:border-border-dark/70 p-3.5 animate-slide-in-down w-full sm:w-64"
         >
           <div className="flex items-center justify-between mb-2.5 px-1">
             <span className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55">

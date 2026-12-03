@@ -228,7 +228,8 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
         onMoveNote(noteId, null, folderId);
     };
 
-    const actionMenuPos = actionMenu ? clampPopoverPos(actionMenu.rect, 176, 152) : null;
+    const actionMenuFolderIndex = actionMenu ? folders.findIndex(f => f.id === actionMenu.folderId) : -1;
+    const actionMenuPos = actionMenu ? clampPopoverPos(actionMenu.rect, 176, 236) : null;
     const colorPickerPos = colorPickerState ? clampPopoverPos(colorPickerState.rect, 212, 60) : null;
 
     return (
@@ -382,6 +383,32 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
                         <span className="text-charcoal/55 dark:text-text-dark/55">{React.cloneElement(ICONS.palette, { className: 'h-4 w-4' })}</span>
                         <span className="font-medium">Change Color</span>
                     </button>
+                    {actionMenuFolderIndex > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                handleMoveFolder(actionMenuFolderIndex, 'up');
+                                setActionMenu(null);
+                            }}
+                            className="flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] w-full transition-colors"
+                        >
+                            <span className="text-charcoal/55 dark:text-text-dark/55">{React.cloneElement(ICONS.arrowUp, { className: 'h-4 w-4' })}</span>
+                            <span className="font-medium">Move Up</span>
+                        </button>
+                    )}
+                    {actionMenuFolderIndex >= 0 && actionMenuFolderIndex < folders.length - 1 && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                handleMoveFolder(actionMenuFolderIndex, 'down');
+                                setActionMenu(null);
+                            }}
+                            className="flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] w-full transition-colors"
+                        >
+                            <span className="text-charcoal/55 dark:text-text-dark/55">{React.cloneElement(ICONS.arrowDown, { className: 'h-4 w-4' })}</span>
+                            <span className="font-medium">Move Down</span>
+                        </button>
+                    )}
                     <div className="h-px bg-chrome/50 dark:bg-border-dark/50 my-1 mx-1" />
                     <button
                         type="button"

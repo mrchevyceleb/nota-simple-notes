@@ -37,6 +37,7 @@ const Auth: React.FC = () => {
   }, []);
 
   const switchMode = (nextMode: 'signin' | 'signup') => {
+    if (loading) return;
     setMode(nextMode);
     setError(null);
     setMessage(null);
@@ -132,8 +133,9 @@ const Auth: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={mode === 'signin'}
+            disabled={loading !== null}
             onClick={() => switchMode('signin')}
-            className={`py-2 text-sm font-semibold rounded-lg transition-all ${
+            className={`py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
               mode === 'signin'
                 ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
                 : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
@@ -145,8 +147,9 @@ const Auth: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={mode === 'signup'}
+            disabled={loading !== null}
             onClick={() => switchMode('signup')}
-            className={`py-2 text-sm font-semibold rounded-lg transition-all ${
+            className={`py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
               mode === 'signup'
                 ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
                 : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'

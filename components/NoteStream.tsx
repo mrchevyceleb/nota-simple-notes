@@ -24,12 +24,12 @@ const noteHasDrawing = (note: Note): boolean => {
     );
 };
 
-const formatRelativeDate = (iso: string): string => {
+const formatRelativeDate = (iso: string, nowMs: number): string => {
     const date = new Date(iso);
-    const diffMs = Date.now() - date.getTime();
+    const diffMs = nowMs - date.getTime();
     if (diffMs < 60_000) return 'Just now';
     if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}m ago`;
-    const now = new Date();
+    const now = new Date(nowMs);
     const isSameDay = date.toDateString() === now.toDateString();
     if (isSameDay) {
         return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
@@ -52,7 +52,7 @@ const SketchBadge: React.FC = () => (
     </span>
 );
 
-const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill }) => {
+const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; nowMs: number; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, nowMs }) => {
     const textPreview = getNoteTextPreview(note);
     const hasSketch = noteHasDrawing(note);
 
@@ -86,7 +86,7 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
                         )}
                     </div>
                     <p className="text-[10.5px] text-charcoal/40 dark:text-text-dark/40 font-medium tracking-wide shrink-0">
-                        {formatRelativeDate(note.updated_at)}
+                        {formatRelativeDate(note.updated_at, nowMs)}
                     </p>
                 </div>
             </div>
@@ -94,7 +94,7 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
     );
 });
 
-const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill }) => {
+const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; nowMs: number; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, nowMs }) => {
     const textPreview = getNoteTextPreview(note);
     const hasSketch = noteHasDrawing(note);
 
@@ -117,16 +117,25 @@ const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; sho
                             : <span className="italic text-charcoal/35 dark:text-text-dark/35">Blank page</span>
                         )}
                     </p>
+                    <div className="flex sm:hidden items-center gap-2 mt-1.5 text-[11px] text-charcoal/45 dark:text-text-dark/45 min-w-0">
+                        {showFolderPill && (
+                            <span className="inline-flex items-center gap-1 min-w-0 max-w-[140px]">
+                                <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: accentColor }} />
+                                <span className="truncate font-medium">{note.folderName}</span>
+                            </span>
+                        )}
+                        <span className="shrink-0 font-medium">{formatRelativeDate(note.updated_at, nowMs)}</span>
+                    </div>
                 </div>
-                <div className="ml-3 shrink-0 hidden sm:flex items-center gap-3">
+                <div className="ml-3 shrink-0 hidden sm:flex items-center gap-3 min-w-0">
                     {showFolderPill && (
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-chrome/40 dark:bg-border-dark/40 text-charcoal/65 dark:text-text-dark/65">
-                            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: accentColor }} />
-                            {note.folderName}
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-chrome/40 dark:bg-border-dark/40 text-charcoal/65 dark:text-text-dark/65 max-w-[140px]">
+                            <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: accentColor }} />
+                            <span className="truncate">{note.folderName}</span>
                         </span>
                     )}
-                    <p className="text-[11px] text-charcoal/40 dark:text-text-dark/40 font-medium tracking-wide">
-                        {formatRelativeDate(note.updated_at)}
+                    <p className="text-[11px] text-charcoal/40 dark:text-text-dark/40 font-medium tracking-wide shrink-0">
+                        {formatRelativeDate(note.updated_at, nowMs)}
                     </p>
                 </div>
             </div>
@@ -145,9 +154,10 @@ interface NoteCardProps {
     onDelete: () => void;
     showNoteColorLabels: boolean;
     showFolderPill: boolean;
+    nowMs: number;
 }
 
-const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect, onTogglePin, onDelete, showNoteColorLabels, showFolderPill }) => {
+const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect, onTogglePin, onDelete, showNoteColorLabels, showFolderPill, nowMs }) => {
     const commonButtonClasses = "p-1.5 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-sm rounded-lg text-charcoal/55 dark:text-text-dark/55 transition-all duration-150 shadow-sm border border-chrome/40 dark:border-border-dark/40";
     const pinButtonClasses = `${commonButtonClasses} hover:bg-accent/10 hover:text-accent hover:scale-105 active:scale-95`;
     const deleteButtonClasses = `${commonButtonClasses} hover:bg-coral/10 hover:text-coral hover:scale-105 active:scale-95`;
@@ -237,12 +247,24 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
         onSelect();
     };
 
+    const handleCardKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelect();
+        }
+    };
+
     return (
         <div
-            className="relative group cursor-pointer md:cursor-grab active:md:cursor-grabbing"
+            role="button"
+            tabIndex={0}
+            aria-label={`Open note ${note.title || 'Untitled Note'}`}
+            className="relative group cursor-pointer md:cursor-grab active:md:cursor-grabbing rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent"
             draggable
             onDragStart={handleDragStart}
             onClick={handleClick}
+            onKeyDown={handleCardKeyDown}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={cancelPress}
@@ -250,14 +272,14 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
             onContextMenu={handleContextMenu}
             style={{ WebkitTouchCallout: 'none' }}
         >
-            <div className="w-full h-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent rounded-2xl transform transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.99]">
+            <div className="w-full h-full text-left rounded-2xl transform transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.99]">
                 {viewMode === 'grid'
-                    ? <NotePreviewGrid note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} />
-                    : <NotePreviewList note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} />}
+                    ? <NotePreviewGrid note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} nowMs={nowMs} />
+                    : <NotePreviewList note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} nowMs={nowMs} />}
             </div>
 
             {/* Desktop hover action buttons */}
-            <div className={`hidden md:flex absolute items-center gap-1.5 z-10 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-all duration-200 pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${
+            <div className={`hidden md:flex absolute items-center gap-1.5 z-[1] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-all duration-200 pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${
                 viewMode === 'grid'
                     ? 'top-3 right-3 flex-row'
                     : 'top-1/2 -translate-y-1/2 right-3 flex-row'
@@ -290,7 +312,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
                     const rect = e.currentTarget.getBoundingClientRect();
                     setMenu({ x: rect.left, y: rect.bottom + 4 });
                 }}
-                className={`md:hidden note-action-btn absolute z-10 p-1.5 rounded-lg text-charcoal/40 dark:text-text-dark/40 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all ${
+                className={`md:hidden note-action-btn absolute z-[1] p-1.5 rounded-lg text-charcoal/40 dark:text-text-dark/40 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all ${
                     viewMode === 'grid' ? 'top-2.5 right-2' : 'top-1/2 -translate-y-1/2 right-2'
                 }`}
                 aria-label={`Note options for ${note.title || 'Untitled Note'}`}
@@ -360,7 +382,8 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
     prevProps.note.content.length === nextProps.note.content.length &&
     prevProps.viewMode === nextProps.viewMode &&
     prevProps.showNoteColorLabels === nextProps.showNoteColorLabels &&
-    prevProps.showFolderPill === nextProps.showFolderPill
+    prevProps.showFolderPill === nextProps.showFolderPill &&
+    Math.floor(prevProps.nowMs / 60_000) === Math.floor(nextProps.nowMs / 60_000)
 );
 
 interface NoteStreamProps {
@@ -381,9 +404,15 @@ interface NoteStreamProps {
 
 const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, onSelectNote, onAddNote, onDeleteNote, onTogglePin, onMenuClick, viewMode, onToggleViewMode, showNoteColorLabels, searchQuery, onSearchChange }) => {
     const [noteToDelete, setNoteToDelete] = useState<NoteWithFolder | null>(null);
+    const [nowMs, setNowMs] = useState(() => Date.now());
     const confirmationModalRef = useRef<HTMLDivElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
     useOnClickOutside(confirmationModalRef, () => setNoteToDelete(null));
+
+    useEffect(() => {
+        const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+        return () => window.clearInterval(id);
+    }, []);
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -424,6 +453,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
                         onDelete={() => setNoteToDelete(note)}
                         showNoteColorLabels={showNoteColorLabels}
                         showFolderPill={showFolderPills}
+                        nowMs={nowMs}
                     />
                 ))}
             </div>
@@ -442,7 +472,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
     return (
         <>
             <div className="px-4 pb-8 sm:px-6 lg:px-8 w-full animate-slide-in-right">
-                <header className="sticky top-0 bg-paper/90 dark:bg-paper-dark/90 backdrop-blur-md z-10 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 mb-6 sm:mb-8 border-b border-chrome/60 dark:border-border-dark/60 space-y-2.5 sm:space-y-0">
+                <header className="sticky top-0 bg-paper/90 dark:bg-paper-dark/90 backdrop-blur-md z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 mb-6 sm:mb-8 border-b border-chrome/60 dark:border-border-dark/60 space-y-2.5 sm:space-y-0">
                     <div className="flex items-center justify-between gap-2 sm:gap-4">
                         <div className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0">
                             <button
@@ -462,7 +492,9 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
                                 </span>
                                 <input
                                     ref={searchInputRef}
-                                    type="search"
+                                    type="text"
+                                    inputMode="search"
+                                    enterKeyHint="search"
                                     placeholder="Search notes..."
                                     value={searchQuery}
                                     onChange={(e) => onSearchChange(e.target.value)}
@@ -515,7 +547,9 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
                             {React.cloneElement(ICONS.search, { className: 'h-4 w-4' })}
                         </span>
                         <input
-                            type="search"
+                            type="text"
+                            inputMode="search"
+                            enterKeyHint="search"
                             placeholder="Search notes..."
                             value={searchQuery}
                             onChange={(e) => onSearchChange(e.target.value)}
