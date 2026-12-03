@@ -44,6 +44,7 @@ const ToastContainer: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => voi
 
 export interface NoteWithFolder extends Note {
   folderId: string;
+  folderName: string;
   folderColorIndex?: number;
 }
 
@@ -140,7 +141,7 @@ const App: React.FC = () => {
 
 interface NotaAppProps {
   session: Session;
-  onToast: (message: string) => void;
+  onToast: (message: string, type?: Toast['type']) => void;
 }
 
 const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
@@ -192,6 +193,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
         f.notes.map((n) => ({
           ...n,
           folderId: f.id,
+          folderName: f.name,
           folderColorIndex: f.color_index ?? folderIndex % FOLDER_COLOR_VALUES.length,
         }))
       )
@@ -271,6 +273,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
         return {
           ...n,
           folderId: folder.id,
+          folderName: folder.name,
           folderColorIndex: folder.color_index ?? (nonNegativeFolderIndex % FOLDER_COLOR_VALUES.length)
         };
       }) : [];
@@ -306,9 +309,10 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
           const folder = folders.find(f => f.id === result.folderId);
           const folderIndex = folders.findIndex(f => f.id === result.folderId);
           const nonNegativeFolderIndex = folderIndex < 0 ? 0 : folderIndex;
-          const newNoteWithFolder = {
+          const newNoteWithFolder: NoteWithFolder = {
               ...result.note,
               folderId: result.folderId,
+              folderName: folder?.name ?? 'Notes',
               folderColorIndex: folder?.color_index ?? (nonNegativeFolderIndex % FOLDER_COLOR_VALUES.length)
           };
           setActiveNote(newNoteWithFolder);
@@ -405,10 +409,12 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
                 showNoteColorLabels={showNoteColorLabels}
                 onToggleNoteColorLabels={toggleShowNoteColorLabels}
                 onMoveNote={moveNote}
+                onToast={onToast}
             />
             <main className="flex-1 h-screen overflow-y-auto">
                 <NoteStream
                     title={activeFolderName}
+                    showFolderPills={activeFolderId === 'all'}
                     notes={filteredNotes}
                     onSelectNote={handleSelectNote}
                     onAddNote={handleAddNote}

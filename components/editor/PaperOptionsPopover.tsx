@@ -1,5 +1,6 @@
 import React from 'react';
 import { PaperStyle, FontSize } from '../../types';
+import { getPaperPatternStyles } from '../../constants';
 
 interface PaperOptionsPopoverProps {
   popoverRef: React.RefObject<HTMLDivElement | null>;
@@ -11,6 +12,8 @@ interface PaperOptionsPopoverProps {
   onFontSizeChange: (size: FontSize) => void;
 }
 
+const PREVIEW_PATTERNS = getPaperPatternStyles('rgba(100, 116, 139, 0.35)');
+
 const PaperOptionsPopover: React.FC<PaperOptionsPopoverProps> = ({
   popoverRef,
   paperColor,
@@ -21,26 +24,91 @@ const PaperOptionsPopover: React.FC<PaperOptionsPopoverProps> = ({
   onFontSizeChange,
 }) => {
   return (
-    <div ref={popoverRef} className="absolute top-full right-0 mt-2 w-56 bg-white dark:bg-charcoal-dark rounded-lg shadow-xl border border-chrome/50 dark:border-border-dark p-2 z-30 animate-slide-in-down">
-      <div className='p-2 text-sm font-semibold text-charcoal/70 dark:text-text-dark/70'>Paper Color</div>
-      <div className="grid grid-cols-2 gap-2 p-2">
-        <button onClick={() => onPaperColorChange('white')} className={`h-10 w-full rounded border-2 ${paperColor === 'white' ? 'border-accent' : 'border-chrome dark:border-border-dark'}`} style={{backgroundColor: '#FAFAF7'}}></button>
-        <button onClick={() => onPaperColorChange('yellow')} className={`h-10 w-full rounded border-2 ${paperColor === 'yellow' ? 'border-accent' : 'border-chrome dark:border-border-dark'}`} style={{backgroundColor: '#FEF9E7'}}></button>
+    <div
+      ref={popoverRef}
+      className="absolute top-full right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-2xl shadow-xl border border-chrome/60 dark:border-border-dark/70 p-3.5 z-40 animate-slide-in-down"
+    >
+      <div className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 mb-2 px-0.5">
+        Paper Color
       </div>
-      <div className='p-2 text-sm font-semibold text-charcoal/70 dark:text-text-dark/70'>Paper Style</div>
-      <div className="grid grid-cols-3 gap-2 p-2">
+      <div className="grid grid-cols-2 gap-2 mb-3.5">
+        <button
+          type="button"
+          onClick={() => onPaperColorChange('white')}
+          aria-label="White paper"
+          className={`h-11 w-full rounded-xl border-2 flex items-center justify-center text-xs font-semibold text-charcoal transition-all active:scale-95 ${
+            paperColor === 'white'
+              ? 'border-accent ring-2 ring-accent/20 shadow-sm'
+              : 'border-chrome dark:border-border-dark hover:border-charcoal/30'
+          }`}
+          style={{ backgroundColor: '#FAFAF7' }}
+        >
+          Paper White
+        </button>
+        <button
+          type="button"
+          onClick={() => onPaperColorChange('yellow')}
+          aria-label="Legal yellow paper"
+          className={`h-11 w-full rounded-xl border-2 flex items-center justify-center text-xs font-semibold text-charcoal transition-all active:scale-95 ${
+            paperColor === 'yellow'
+              ? 'border-accent ring-2 ring-accent/20 shadow-sm'
+              : 'border-chrome dark:border-border-dark hover:border-charcoal/30'
+          }`}
+          style={{ backgroundColor: '#FEF9E7' }}
+        >
+          Legal Pad
+        </button>
+      </div>
+
+      <div className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 mb-2 px-0.5">
+        Paper Pattern
+      </div>
+      <div className="grid grid-cols-3 gap-2 mb-3.5">
         {Object.values(PaperStyle).map(style => (
-          <button key={style} onClick={() => onPaperStyleChange(style)} className={`capitalize h-12 text-xs rounded border-2 flex items-center justify-center ${paperStyle === style ? 'border-accent' : 'border-chrome dark:border-border-dark'}`}>
-            {style}
+          <button
+            key={style}
+            type="button"
+            onClick={() => onPaperStyleChange(style)}
+            className={`capitalize h-12 text-xs font-semibold rounded-xl border-2 flex items-center justify-center transition-all active:scale-95 text-charcoal dark:text-text-dark ${
+              paperStyle === style
+                ? 'border-accent ring-2 ring-accent/20 shadow-sm'
+                : 'border-chrome/80 dark:border-border-dark hover:border-charcoal/30'
+            }`}
+            style={{
+              ...PREVIEW_PATTERNS[style],
+              backgroundSize: style === PaperStyle.Blank ? undefined : '12px 12px',
+            }}
+          >
+            <span className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-charcoal-dark/80 backdrop-blur-[1px]">
+              {style}
+            </span>
           </button>
         ))}
       </div>
-      <div className="h-px bg-chrome/50 dark:bg-border-dark/50 my-1"></div>
-      <div className='p-2 text-sm font-semibold text-charcoal/70 dark:text-text-dark/70'>Text Size</div>
-      <div className="grid grid-cols-3 gap-2 p-2">
-        <button onClick={() => onFontSizeChange('small')} className={`h-10 text-sm rounded border-2 flex items-center justify-center ${fontSize === 'small' ? 'border-accent' : 'border-chrome dark:border-border-dark'}`}>Small</button>
-        <button onClick={() => onFontSizeChange('medium')} className={`h-10 text-base rounded border-2 flex items-center justify-center ${fontSize === 'medium' ? 'border-accent' : 'border-chrome dark:border-border-dark'}`}>Medium</button>
-        <button onClick={() => onFontSizeChange('large')} className={`h-10 text-lg rounded border-2 flex items-center justify-center ${fontSize === 'large' ? 'border-accent' : 'border-chrome dark:border-border-dark'}`}>Large</button>
+
+      <div className="h-px bg-chrome/60 dark:bg-border-dark/60 my-2.5" />
+      <div className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 mb-2 px-0.5">
+        Text Size
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {([
+          ['small', 'Small', 'text-xs'],
+          ['medium', 'Medium', 'text-sm'],
+          ['large', 'Large', 'text-base'],
+        ] as const).map(([size, label, textClass]) => (
+          <button
+            key={size}
+            type="button"
+            onClick={() => onFontSizeChange(size)}
+            className={`h-10 ${textClass} font-semibold rounded-xl border-2 flex items-center justify-center transition-all active:scale-95 ${
+              fontSize === size
+                ? 'border-accent bg-accent/10 text-accent dark:bg-accent/20'
+                : 'border-chrome/80 dark:border-border-dark hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   );

@@ -22,6 +22,7 @@ interface SidebarProps {
     showNoteColorLabels: boolean;
     onToggleNoteColorLabels: () => void;
     onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void;
+    onToast?: (message: string, type?: 'error' | 'success' | 'info') => void;
 }
 
 interface NavItemProps {
@@ -34,6 +35,16 @@ interface NavItemProps {
     onMoveFolder: (index: number, direction: 'up' | 'down') => void;
     onDropNote: (noteId: string, folderId: string) => void;
 }
+
+const clampPopoverPos = (rect: DOMRect, width: number, height: number) => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const left = Math.max(12, Math.min(vw - width - 12, rect.right - width));
+    const top = rect.bottom + 6 + height > vh - 12
+        ? Math.max(12, rect.top - height - 6)
+        : rect.bottom + 6;
+    return { top, left };
+};
 
 const NavItem: React.FC<NavItemProps> = React.memo(({ folder, index, totalFolders, isActive, onSelectFolder, onOpenActionMenu, onMoveFolder, onDropNote }) => {
     const color = FOLDER_COLORS[folder.color_index ?? index % FOLDER_COLORS.length];
@@ -58,61 +69,68 @@ const NavItem: React.FC<NavItemProps> = React.memo(({ folder, index, totalFolder
             onDropNote(noteId, folder.id);
         }
     };
-    
+
     return (
-        <div 
-            className={`relative w-full group rounded-xl transition-all ${isDragOver ? 'ring-2 ring-accent bg-accent/5' : ''}`}
+        <div
+            className={`relative w-full group rounded-xl transition-all ${isDragOver ? 'ring-2 ring-accent bg-accent/10 scale-[1.01]' : ''}`}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
         >
-            <button 
-                className={`w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl transition-all cursor-pointer text-left ${isActive ? 'bg-accent/10 text-accent dark:bg-accent/20' : 'text-charcoal/70 dark:text-text-dark/70 hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'}`}
-                 onClick={() => onSelectFolder(folder.id)}
+            <button
+                type="button"
+                className={`w-full flex items-center gap-3 pl-3 pr-10 py-2.5 rounded-xl transition-all active:scale-[0.98] cursor-pointer text-left ${isActive ? 'bg-accent/12 text-accent dark:bg-accent/20 shadow-[inset_0_0_0_1px_rgba(74,144,226,0.18)]' : 'text-charcoal/75 dark:text-text-dark/75 hover:bg-black/[0.04] dark:hover:bg-white/[0.04]'}`}
+                onClick={() => onSelectFolder(folder.id)}
             >
-                <span className={color.icon}>
+                <span className={`${color.icon} shrink-0`}>
                     {ICONS.folder}
                 </span>
                 <span className="flex-grow truncate font-medium text-[14px]">{folder.name}</span>
+                <span className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded-md transition-opacity md:group-hover:opacity-0 ${isActive ? 'bg-accent/15 text-accent' : 'text-charcoal/40 dark:text-text-dark/40'}`}>
+                    {folder.notes.length}
+                </span>
             </button>
-            <div className="absolute top-1/2 -translate-y-1/2 right-1 flex items-center opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="absolute top-1/2 -translate-y-1/2 right-1 flex items-center opacity-75 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity">
                 {index > 0 && (
-                    <button 
+                    <button
+                        type="button"
                         onClick={(e) => { e.stopPropagation(); onMoveFolder(index, 'up'); }}
-                        className="p-1.5 rounded-lg text-charcoal/40 dark:text-text-dark/40 hover:bg-black/5 dark:hover:bg-white/5 hover:text-charcoal/70 dark:hover:text-text-dark/70 transition-all"
+                        className="hidden md:inline-flex p-1.5 rounded-lg text-charcoal/45 dark:text-text-dark/45 hover:bg-black/5 dark:hover:bg-white/10 hover:text-charcoal dark:hover:text-text-dark transition-all"
                         aria-label="Move folder up"
                     >
                         {ICONS.arrowUp}
                     </button>
                 )}
-                 {index < totalFolders - 1 && (
-                    <button 
+                {index < totalFolders - 1 && (
+                    <button
+                        type="button"
                         onClick={(e) => { e.stopPropagation(); onMoveFolder(index, 'down'); }}
-                        className="p-1.5 rounded-lg text-charcoal/40 dark:text-text-dark/40 hover:bg-black/5 dark:hover:bg-white/5 hover:text-charcoal/70 dark:hover:text-text-dark/70 transition-all"
+                        className="hidden md:inline-flex p-1.5 rounded-lg text-charcoal/45 dark:text-text-dark/45 hover:bg-black/5 dark:hover:bg-white/10 hover:text-charcoal dark:hover:text-text-dark transition-all"
                         aria-label="Move folder down"
                     >
                         {ICONS.arrowDown}
                     </button>
                 )}
-                 <button
+                <button
+                    type="button"
                     onClick={(e) => {
                         e.stopPropagation();
                         onOpenActionMenu(folder.id, e.currentTarget.getBoundingClientRect());
                     }}
-                    className="p-1.5 rounded-lg text-charcoal/40 dark:text-text-dark/40 hover:bg-black/5 dark:hover:bg-white/5 hover:text-charcoal/70 dark:hover:text-text-dark/70 transition-all"
-                    aria-label="Folder options"
+                    className="p-1.5 rounded-lg text-charcoal/45 dark:text-text-dark/45 hover:bg-black/5 dark:hover:bg-white/10 hover:text-charcoal dark:hover:text-text-dark active:scale-90 transition-all"
+                    aria-label={`Folder options for ${folder.name}`}
                 >
                     {ICONS.ellipsisVertical}
                 </button>
             </div>
         </div>
-    )
+    );
 });
 
-const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFolder, onAddFolder, onDeleteFolder, onUpdateFolder, onReorderFolders, isOpen, onClose, userEmail, theme, onToggleTheme, showNoteColorLabels, onToggleNoteColorLabels, onMoveNote }) => {
+const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFolder, onAddFolder, onDeleteFolder, onUpdateFolder, onReorderFolders, isOpen, onClose, userEmail, theme, onToggleTheme, showNoteColorLabels, onToggleNoteColorLabels, onMoveNote, onToast }) => {
     const [newFolderName, setNewFolderName] = useState('');
     const [colorPickerState, setColorPickerState] = useState<{ folderId: string; rect: DOMRect } | null>(null);
-    const [actionMenu, setActionMenu] = useState<{folderId: string, rect: DOMRect} | null>(null);
+    const [actionMenu, setActionMenu] = useState<{ folderId: string; rect: DOMRect } | null>(null);
     const [folderToDelete, setFolderToDelete] = useState<Folder | null>(null);
     const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
     const [editingFolderName, setEditingFolderName] = useState('');
@@ -133,6 +151,21 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
         }
     }, [editingFolderId]);
 
+    useEffect(() => {
+        if (!actionMenu && !colorPickerState && !folderToDelete) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setActionMenu(null);
+                setColorPickerState(null);
+                setFolderToDelete(null);
+            }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+    }, [actionMenu, colorPickerState, folderToDelete]);
+
+    const totalNoteCount = folders.reduce((sum, f) => sum + f.notes.length, 0);
+
     const handleAddFolder = (e: React.FormEvent) => {
         e.preventDefault();
         if (newFolderName.trim()) {
@@ -149,11 +182,11 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
     const handleOpenColorPicker = (folderId: string, rect: DOMRect) => {
         setColorPickerState({ folderId, rect });
     };
-    
+
     const handleOpenActionMenu = (folderId: string, rect: DOMRect) => {
         setActionMenu({ folderId, rect });
     };
-    
+
     const handleMoveFolder = (index: number, direction: 'up' | 'down') => {
         const newFolders = [...folders];
         const [movedFolder] = newFolders.splice(index, 1);
@@ -180,7 +213,7 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
         const { error } = await supabase.auth.signOut();
         if (error) {
             console.error('Error signing out:', error.message);
-            alert(`Could not sign out: ${error.message}`);
+            onToast?.(`Could not sign out: ${error.message}`, 'error');
         }
     };
 
@@ -194,57 +227,74 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
     const handleDropNote = (noteId: string, folderId: string) => {
         onMoveNote(noteId, null, folderId);
     };
-    
+
+    const actionMenuPos = actionMenu ? clampPopoverPos(actionMenu.rect, 176, 152) : null;
+    const colorPickerPos = colorPickerState ? clampPopoverPos(colorPickerState.rect, 212, 60) : null;
+
     return (
         <>
-            {isOpen && <div className="fixed inset-0 bg-black/30 backdrop-blur-sm z-30 md:hidden" onClick={onClose} aria-hidden="true"></div>}
-            <aside className={`fixed top-0 left-0 h-full w-64 bg-paper dark:bg-paper-dark p-3 border-r border-chrome/50 dark:border-border-dark/50 z-40 flex flex-col transition-transform duration-300 ease-in-out md:static md:translate-x-0 md:shrink-0 ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-                <div className="px-3 pt-2 pb-5">
+            {isOpen && <div className="fixed inset-0 bg-black/30 backdrop-blur-sm z-30 md:hidden animate-fade-in" onClick={onClose} aria-hidden="true" />}
+            <aside className={`fixed top-0 left-0 h-full w-64 bg-paper dark:bg-paper-dark p-3 border-r border-chrome/60 dark:border-border-dark/60 z-40 flex flex-col transition-transform duration-300 ease-out md:static md:translate-x-0 md:shrink-0 ${isOpen ? 'translate-x-0 shadow-2xl md:shadow-none' : '-translate-x-full'}`}>
+                <div className="px-3 pt-2 pb-5 flex items-center justify-between">
                     <Logo />
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="p-1.5 rounded-lg text-charcoal/45 dark:text-text-dark/45 hover:bg-black/5 dark:hover:bg-white/10 md:hidden transition-colors"
+                        aria-label="Close menu"
+                    >
+                        <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                    </button>
                 </div>
-                
+
                 <nav className="flex-grow space-y-1 overflow-y-auto pr-1 -mr-1">
-                    <button 
+                    <button
+                        type="button"
                         onClick={() => onSelectFolder('all')}
-                        className={`w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all font-medium text-[14px] ${activeFolderId === 'all' ? 'bg-accent/10 text-accent dark:bg-accent/20' : 'text-charcoal/70 dark:text-text-dark/70 hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'}`}
+                        className={`w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all active:scale-[0.98] font-medium text-[14px] ${activeFolderId === 'all' ? 'bg-accent/12 text-accent dark:bg-accent/20 shadow-[inset_0_0_0_1px_rgba(74,144,226,0.18)]' : 'text-charcoal/75 dark:text-text-dark/75 hover:bg-black/[0.04] dark:hover:bg-white/[0.04]'}`}
                     >
                         <span className={activeFolderId === 'all' ? 'text-accent' : 'text-charcoal/40 dark:text-text-dark/40'}>
                             {ICONS.folder}
                         </span>
                         <span className="flex-grow truncate">All Notes</span>
+                        <span className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded-md ${activeFolderId === 'all' ? 'bg-accent/15 text-accent' : 'text-charcoal/40 dark:text-text-dark/40'}`}>
+                            {totalNoteCount}
+                        </span>
                     </button>
-                    
-                    <div className="h-px bg-chrome/60 dark:bg-border-dark/60 my-3 mx-2"></div>
-                    
+
+                    <div className="h-px bg-chrome/60 dark:bg-border-dark/60 my-3 mx-2" />
+
                     {folders.map((folder, index) => (
-                       editingFolderId === folder.id ? (
-                           <div key={folder.id} className="w-full pl-3 pr-2 py-1">
-                               <input
-                                   ref={renameInputRef}
-                                   type="text"
-                                   value={editingFolderName}
-                                   onChange={(e) => setEditingFolderName(e.target.value)}
-                                   onBlur={handleFinishRename}
-                                   onKeyDown={(e) => {
-                                       if (e.key === 'Enter') handleFinishRename();
-                                       if (e.key === 'Escape') setEditingFolderId(null);
-                                   }}
-                                   className="w-full text-[14px] font-medium bg-white/70 dark:bg-charcoal-dark/70 border border-accent/50 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition-all"
-                               />
-                           </div>
-                       ) : (
-                           <NavItem
-                              key={folder.id}
-                              folder={folder}
-                              index={index}
-                              totalFolders={folders.length}
-                              isActive={activeFolderId === folder.id}
-                              onSelectFolder={onSelectFolder}
-                              onOpenActionMenu={handleOpenActionMenu}
-                              onMoveFolder={handleMoveFolder}
-                              onDropNote={handleDropNote}
-                           />
-                       )
+                        editingFolderId === folder.id ? (
+                            <div key={folder.id} className="w-full pl-2 pr-1 py-1">
+                                <input
+                                    ref={renameInputRef}
+                                    type="text"
+                                    value={editingFolderName}
+                                    onChange={(e) => setEditingFolderName(e.target.value)}
+                                    onBlur={handleFinishRename}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') handleFinishRename();
+                                        if (e.key === 'Escape') setEditingFolderId(null);
+                                    }}
+                                    className="w-full text-[14px] font-medium bg-white dark:bg-charcoal-dark border border-accent/60 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-accent/40 transition-all"
+                                />
+                            </div>
+                        ) : (
+                            <NavItem
+                                key={folder.id}
+                                folder={folder}
+                                index={index}
+                                totalFolders={folders.length}
+                                isActive={activeFolderId === folder.id}
+                                onSelectFolder={onSelectFolder}
+                                onOpenActionMenu={handleOpenActionMenu}
+                                onMoveFolder={handleMoveFolder}
+                                onDropNote={handleDropNote}
+                            />
+                        )
                     ))}
                 </nav>
 
@@ -256,42 +306,44 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
                                 value={newFolderName}
                                 onChange={(e) => setNewFolderName(e.target.value)}
                                 placeholder="New Folder..."
-                                className="w-full bg-white/50 dark:bg-charcoal-dark/50 border border-chrome/50 dark:border-border-dark/50 rounded-xl text-[13px] px-3.5 py-2.5 pr-10 focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50 transition-all placeholder:text-charcoal/40 dark:placeholder:text-text-dark/40"
+                                className="w-full bg-white/70 dark:bg-charcoal-dark/70 border border-chrome/70 dark:border-border-dark/60 rounded-xl text-[13px] px-3.5 py-2.5 pr-10 focus:outline-none focus:ring-2 focus:ring-accent/40 focus:border-accent/60 transition-all placeholder:text-charcoal/40 dark:placeholder:text-text-dark/40"
                             />
-                            <button 
-                                type="submit" 
-                                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-charcoal/40 dark:text-text-dark/40 hover:text-accent disabled:text-charcoal/20 dark:disabled:text-text-dark/20 transition-colors rounded-lg hover:bg-accent/10"
+                            <button
+                                type="submit"
+                                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-charcoal/45 dark:text-text-dark/45 hover:text-accent active:scale-90 disabled:text-charcoal/20 dark:disabled:text-text-dark/20 transition-all rounded-lg hover:bg-accent/10"
                                 disabled={!newFolderName.trim()}
                                 aria-label="Add new folder"
                             >
-                                {React.cloneElement(ICONS.plus, { className: 'h-5 w-5'})}
+                                {React.cloneElement(ICONS.plus, { className: 'h-5 w-5' })}
                             </button>
                         </div>
                     </form>
-                    <div className="px-2 py-3 border-t border-chrome/50 dark:border-border-dark/50 flex flex-col gap-2">
+                    <div className="px-2 py-3 border-t border-chrome/60 dark:border-border-dark/60 flex flex-col gap-2">
                         <div className="flex items-center justify-between w-full">
                             <div className="min-w-0 overflow-hidden mr-2">
-                                <p className="text-[12px] text-charcoal/50 dark:text-text-dark/50 truncate font-medium" title={userEmail}>
+                                <p className="text-[12px] text-charcoal/55 dark:text-text-dark/55 truncate font-medium" title={userEmail}>
                                     {userEmail}
                                 </p>
-                                <button onClick={handleSignOut} className="text-[12px] text-accent hover:text-accent/80 transition-colors mt-0.5 font-medium">
+                                <button type="button" onClick={handleSignOut} className="text-[12px] text-accent hover:text-accent/80 transition-colors mt-0.5 font-semibold">
                                     Sign Out
                                 </button>
                             </div>
                             <div className="flex items-center shrink-0 gap-0.5">
-                                <button 
-                                    onClick={onToggleNoteColorLabels} 
-                                    className="p-2 rounded-lg text-charcoal/50 dark:text-text-dark/50 hover:bg-black/5 dark:hover:bg-white/5 transition-all"
+                                <button
+                                    type="button"
+                                    onClick={onToggleNoteColorLabels}
+                                    className="p-2 rounded-xl text-charcoal/50 dark:text-text-dark/50 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
                                     aria-label={`Turn folder color labels ${showNoteColorLabels ? 'off' : 'on'}`}
-                                    title={`Folder labels: ${showNoteColorLabels ? 'On' : 'Off'}`}
+                                    title={`Folder color bars: ${showNoteColorLabels ? 'On' : 'Off'}`}
                                 >
                                     <span className={!showNoteColorLabels ? 'opacity-40' : 'text-accent'}>
                                         {ICONS.label}
                                     </span>
                                 </button>
-                                <button 
-                                    onClick={onToggleTheme} 
-                                    className="p-2 rounded-lg text-charcoal/50 dark:text-text-dark/50 hover:bg-black/5 dark:hover:bg-white/5 transition-all"
+                                <button
+                                    type="button"
+                                    onClick={onToggleTheme}
+                                    className="p-2 rounded-xl text-charcoal/50 dark:text-text-dark/50 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
                                     aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
                                     title={`Theme: ${theme === 'light' ? 'Light' : 'Dark'}`}
                                 >
@@ -302,70 +354,62 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
                     </div>
                 </div>
             </aside>
-            {actionMenu && (
+            {actionMenu && actionMenuPos && (
                 <div
                     ref={actionMenuRef}
-                    style={{
-                        top: `${actionMenu.rect.bottom + 4}px`,
-                        left: `${actionMenu.rect.left}px`,
-                    }}
-                    className="fixed z-50 bg-white dark:bg-charcoal-dark w-44 rounded-xl shadow-lg border border-chrome/30 dark:border-border-dark/30 animate-slide-in-down flex flex-col p-1.5"
+                    style={{ top: `${actionMenuPos.top}px`, left: `${actionMenuPos.left}px` }}
+                    className="fixed z-50 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md w-44 rounded-2xl shadow-xl border border-chrome/50 dark:border-border-dark/50 animate-slide-in-down flex flex-col p-1.5"
                 >
                     <button
+                        type="button"
                         onClick={() => {
-                            if (actionMenu) {
-                                const folder = folders.find(f => f.id === actionMenu.folderId);
-                                if (folder) handleStartRename(folder);
-                            }
+                            const folder = folders.find(f => f.id === actionMenu.folderId);
+                            if (folder) handleStartRename(folder);
                         }}
-                        className="flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.03] w-full transition-colors"
+                        className="flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] w-full transition-colors"
                     >
-                        <span className="text-charcoal/50 dark:text-text-dark/50">{React.cloneElement(ICONS.rename, {className: "h-4 w-4"})}</span>
+                        <span className="text-charcoal/55 dark:text-text-dark/55">{React.cloneElement(ICONS.rename, { className: 'h-4 w-4' })}</span>
                         <span className="font-medium">Rename</span>
                     </button>
                     <button
+                        type="button"
                         onClick={() => {
-                            if (actionMenu) {
-                                handleOpenColorPicker(actionMenu.folderId, actionMenu.rect);
-                                setActionMenu(null);
-                            }
+                            handleOpenColorPicker(actionMenu.folderId, actionMenu.rect);
+                            setActionMenu(null);
                         }}
-                        className="flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.03] w-full transition-colors"
+                        className="flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] w-full transition-colors"
                     >
-                        <span className="text-charcoal/50 dark:text-text-dark/50">{React.cloneElement(ICONS.palette, {className: "h-4 w-4"})}</span>
+                        <span className="text-charcoal/55 dark:text-text-dark/55">{React.cloneElement(ICONS.palette, { className: 'h-4 w-4' })}</span>
                         <span className="font-medium">Change Color</span>
                     </button>
-                    <div className="h-px bg-chrome/50 dark:bg-border-dark/50 my-1 mx-1"></div>
+                    <div className="h-px bg-chrome/50 dark:bg-border-dark/50 my-1 mx-1" />
                     <button
+                        type="button"
                         onClick={() => {
-                            if (actionMenu) {
-                                const folder = folders.find(f => f.id === actionMenu.folderId);
-                                if (folder) setFolderToDelete(folder);
-                                setActionMenu(null);
-                            }
+                            const folder = folders.find(f => f.id === actionMenu.folderId);
+                            if (folder) setFolderToDelete(folder);
+                            setActionMenu(null);
                         }}
-                        className="flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] text-left text-coral hover:bg-coral/5 w-full transition-colors"
+                        className="flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] text-left text-coral hover:bg-coral/10 w-full transition-colors"
                     >
-                        <span className="text-coral">{React.cloneElement(ICONS.trash, {className: "h-4 w-4"})}</span>
+                        <span className="text-coral">{React.cloneElement(ICONS.trash, { className: 'h-4 w-4' })}</span>
                         <span className="font-medium">Delete Folder</span>
                     </button>
                 </div>
             )}
-            {colorPickerState && (
+            {colorPickerState && colorPickerPos && (
                 <div
                     ref={colorPickerRef}
-                    style={{
-                        top: `${colorPickerState.rect.bottom + 4}px`,
-                        left: `${colorPickerState.rect.left}px`,
-                    }}
-                    className="fixed z-50 bg-white dark:bg-charcoal-dark p-3 rounded-xl shadow-lg border border-chrome/30 dark:border-border-dark/30 animate-slide-in-down"
+                    style={{ top: `${colorPickerPos.top}px`, left: `${colorPickerPos.left}px` }}
+                    className="fixed z-50 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md p-3 rounded-2xl shadow-xl border border-chrome/50 dark:border-border-dark/50 animate-slide-in-down"
                 >
                     <div className="flex gap-2.5">
                         {FOLDER_COLORS.map((color, index) => (
                             <button
                                 key={index}
+                                type="button"
                                 onClick={() => handleColorChange(colorPickerState.folderId, index)}
-                                className={`h-8 w-8 rounded-full ${color.bg} transition-transform hover:scale-110 ring-2 ring-transparent hover:ring-charcoal/10 dark:hover:ring-white/10`}
+                                className={`h-8 w-8 rounded-full ${color.bg} transition-transform hover:scale-115 active:scale-95 ring-2 ring-transparent hover:ring-charcoal/15 dark:hover:ring-white/20`}
                                 aria-label={`Set folder color to option ${index + 1}`}
                             />
                         ))}
@@ -373,20 +417,20 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
                 </div>
             )}
             {folderToDelete && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
-                    <div ref={confirmationModalRef} className="bg-white dark:bg-charcoal-dark rounded-2xl shadow-2xl p-6 w-full max-w-sm m-4 text-center border border-chrome/20 dark:border-border-dark/20">
+                <div className="fixed inset-0 bg-black/45 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
+                    <div ref={confirmationModalRef} className="bg-white dark:bg-charcoal-dark rounded-2xl shadow-2xl p-6 w-full max-w-sm text-center border border-chrome/30 dark:border-border-dark/40 animate-pop-in">
                         <div className="w-12 h-12 rounded-full bg-coral/10 flex items-center justify-center mx-auto mb-4">
-                            {React.cloneElement(ICONS.trash, {className: "h-6 w-6 text-coral"})}
+                            {React.cloneElement(ICONS.trash, { className: 'h-6 w-6 text-coral' })}
                         </div>
-                        <h3 className="text-lg font-bold font-sans">Delete "{folderToDelete.name}"?</h3>
+                        <h3 className="text-lg font-bold font-sans">Delete &ldquo;{folderToDelete.name}&rdquo;?</h3>
                         <p className="text-sm text-charcoal/60 dark:text-text-dark/60 mt-2">
-                            All notes inside this folder will be permanently deleted. This action cannot be undone.
+                            All notes inside this folder will be permanently deleted. This cannot be undone.
                         </p>
                         <div className="flex gap-3 mt-6">
-                            <button onClick={() => setFolderToDelete(null)} className="flex-1 px-4 py-2.5 rounded-xl bg-chrome/30 dark:bg-border-dark/30 hover:bg-chrome/50 dark:hover:bg-border-dark/50 font-semibold transition-colors">
+                            <button type="button" onClick={() => setFolderToDelete(null)} className="flex-1 px-4 py-2.5 rounded-xl bg-chrome/40 dark:bg-border-dark/40 hover:bg-chrome/60 dark:hover:bg-border-dark/60 font-semibold text-sm active:scale-95 transition-all">
                                 Cancel
                             </button>
-                            <button onClick={confirmDelete} className="flex-1 px-4 py-2.5 rounded-xl bg-coral text-white font-semibold hover:bg-coral/90 transition-colors">
+                            <button type="button" onClick={confirmDelete} className="flex-1 px-4 py-2.5 rounded-xl bg-coral text-white font-semibold text-sm hover:bg-coral/90 active:scale-95 transition-all shadow-sm">
                                 Delete
                             </button>
                         </div>

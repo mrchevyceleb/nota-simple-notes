@@ -6,6 +6,7 @@ interface EditableTextBlockProps {
   block: CanvasTextBlock;
   isTextToolActive: boolean;
   fontSizeClass: string;
+  paperColor: 'white' | 'yellow';
   onUpdate: (block: CanvasTextBlock) => void;
   onFocus: () => void;
   onBlur: () => void;
@@ -64,6 +65,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   block,
   isTextToolActive,
   fontSizeClass,
+  paperColor,
   onUpdate,
   onFocus,
   onBlur,
@@ -144,8 +146,8 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
         onUpdate({ ...block, content: html });
       }}
       data-placeholder="Start typing..."
-      className={`prose prose-stone dark:prose-invert prose-img:rounded-xl prose-img:shadow-md prose-img:my-4 w-full max-w-4xl focus:outline-none font-body break-words min-h-[3em] rounded-md transition-all ${fontSizeClass}
-        ${!block.content ? "before:content-[attr(data-placeholder)] before:text-charcoal/30 dark:before:text-text-dark/40 before:pointer-events-none p-2 border-2 border-dashed border-charcoal/10 dark:border-text-dark/10" : ""}
+      className={`prose prose-stone ${paperColor === 'yellow' ? 'text-charcoal' : 'dark:prose-invert'} prose-img:rounded-xl prose-img:shadow-md prose-img:my-4 w-full max-w-4xl focus:outline-none font-body break-words min-h-[3em] rounded-lg transition-all ${fontSizeClass}
+        ${!block.content ? (paperColor === 'yellow' ? 'before:content-[attr(data-placeholder)] before:text-charcoal/35 before:pointer-events-none p-2 border-2 border-dashed border-charcoal/10' : 'before:content-[attr(data-placeholder)] before:text-charcoal/30 dark:before:text-text-dark/40 before:pointer-events-none p-2 border-2 border-dashed border-charcoal/10 dark:border-text-dark/10') : ''}
         ${isTextToolActive ? 'cursor-text' : 'cursor-default'}`}
       style={{ userSelect: 'text' } as React.CSSProperties}
     />

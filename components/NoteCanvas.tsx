@@ -16,6 +16,7 @@ interface NoteCanvasProps {
   fontSize: 'small' | 'medium' | 'large';
   drawingColor: string;
   strokeWidth: number;
+  isPopoverOpen?: boolean;
   onInteractionStart?: () => void;
   onInteractionEnd?: () => void;
   className?: string;
@@ -54,6 +55,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   fontSize,
   drawingColor,
   strokeWidth,
+  isPopoverOpen = false,
   onInteractionStart,
   onInteractionEnd,
   className = '',
@@ -106,19 +108,28 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     [blocks]
   );
 
-  // Calculate canvas bounds based on content
+  // Calculate canvas bounds based on content.
+  // Drawing blocks are sized from actual stroke coordinates so adding a drawing block
+  // never artificially expands canvasBounds.width or rescales ink strokes.
   const canvasBounds = useMemo(() => {
     let maxX = MIN_CANVAS_SIZE.width;
     let maxY = MIN_CANVAS_SIZE.height;
 
     (blocks || []).forEach(block => {
-      if ('x' in block && 'y' in block && 'width' in block && 'height' in block) {
+      if (block.type === 'canvas-drawing') {
+        for (const path of block.paths) {
+          for (const pt of path.points) {
+            if (pt.x + CANVAS_PADDING > maxX) maxX = pt.x + CANVAS_PADDING;
+            if (pt.y + CANVAS_PADDING > maxY) maxY = pt.y + CANVAS_PADDING;
+          }
+        }
+      } else if ('x' in block && 'y' in block && 'width' in block && 'height' in block) {
         maxX = Math.max(maxX, block.x + block.width + CANVAS_PADDING);
         maxY = Math.max(maxY, block.y + block.height + CANVAS_PADDING);
       }
     });
 
-    return { width: maxX, height: maxY };
+    return { width: Math.ceil(maxX), height: Math.ceil(maxY) };
   }, [blocks]);
 
   // Collect all drawing paths from all drawing blocks
@@ -359,32 +370,32 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       onTouchEnd={handleBlockDragEnd}
     >
       {/* Zoom Controls */}
-      <div className="absolute bottom-4 right-4 z-50 flex gap-2 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-sm rounded-lg shadow-lg border border-chrome/40 dark:border-border-dark/40 p-1.5">
+      <div className="absolute bottom-4 right-4 z-30 flex items-center gap-1 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-full shadow-card border border-chrome/60 dark:border-border-dark/60 px-1.5 py-1">
         <button
           onClick={handleZoomOut}
-          className="w-8 h-8 flex items-center justify-center rounded hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-          title="Zoom Out"
+          className="w-8 h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
+          title="Zoom Out (Ctrl -)"
           aria-label="Zoom out"
         >
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 12H4" />
           </svg>
         </button>
         <button
           onClick={handleResetZoom}
-          className="px-2 h-8 flex items-center justify-center rounded hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors text-sm font-medium"
-          title="Reset Zoom"
+          className="px-2 h-8 flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all text-xs font-semibold tabular-nums text-charcoal dark:text-text-dark min-w-[3.25rem]"
+          title="Reset Zoom (Ctrl 0)"
           aria-label="Reset zoom"
         >
           {Math.round(scale * 100)}%
         </button>
         <button
           onClick={handleZoomIn}
-          className="w-8 h-8 flex items-center justify-center rounded hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-          title="Zoom In"
+          className="w-8 h-8 flex items-center justify-center rounded-full text-charcoal/75 dark:text-text-dark/75 hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all"
+          title="Zoom In (Ctrl +)"
           aria-label="Zoom in"
         >
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
           </svg>
         </button>
@@ -418,8 +429,8 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                   width={canvasBounds.width}
                   height={SEGMENT_HEIGHT}
                   yOffset={yOffset}
-                  originalWidth={drawingBlocks[0]?.width || editorWidth}
-                  className={`z-10 ${isDrawingToolActive ? 'pointer-events-auto' : 'pointer-events-none'}`}
+                  scale={scale}
+                  className={`z-10 ${isDrawingToolActive && !isPopoverOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}
                   onDrawStart={onInteractionStart}
                   onDrawEnd={onInteractionEnd}
                 />
@@ -461,6 +472,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                   block={block}
                   isTextToolActive={isTextToolActive}
                   fontSizeClass={fontSizeClass}
+                  paperColor={paperColor}
                   onUpdate={onBlockUpdate}
                   onFocus={() => setFocusedTextBlockId(block.id)}
                   onBlur={() => setFocusedTextBlockId(null)}

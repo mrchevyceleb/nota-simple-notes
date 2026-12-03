@@ -14,7 +14,9 @@ interface DrawingPopoverProps {
   setHighlighterColor: (color: string) => void;
   strokeWidth: number;
   setStrokeWidth: (width: number) => void;
+  hasDrawings: boolean;
   onClearDrawing: () => void;
+  onClose: () => void;
 }
 
 const DrawingPopover: React.FC<DrawingPopoverProps> = ({
@@ -29,79 +31,157 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
   setHighlighterColor,
   strokeWidth,
   setStrokeWidth,
+  hasDrawings,
   onClearDrawing,
+  onClose,
 }) => {
-  const currentDrawingColor = activeTool === Tool.Pen ? penColor : highlighterColor;
+  const effectiveDrawingTool = activeTool === Tool.Highlighter || activeTool === Tool.Eraser ? activeTool : Tool.Pen;
+  const currentDrawingColor = effectiveDrawingTool === Tool.Highlighter ? highlighterColor : penColor;
+  const palette = effectiveDrawingTool === Tool.Highlighter ? HIGHLIGHTER_COLORS : PEN_COLORS;
 
   return (
-    <div
-      style={isMobileView ? {} : popoverStyle}
-      className={
-        isMobileView
-        ? 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[calc(100vw-2rem)] max-w-sm'
-        : 'fixed z-50'
-      }
-    >
+    <>
+      {isMobileView && (
+        <div
+          className="fixed inset-0 bg-black/25 backdrop-blur-[2px] z-40 animate-fade-in"
+          onClick={onClose}
+          aria-hidden="true"
+        />
+      )}
       <div
-        ref={popoverRef}
-        className="w-full bg-white dark:bg-charcoal-dark rounded-lg shadow-xl border border-chrome/50 dark:border-border-dark p-3 animate-slide-in-down"
+        style={isMobileView ? {} : popoverStyle}
+        className={
+          isMobileView
+            ? 'fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100vw-2rem)] max-w-sm'
+            : 'fixed z-50 w-72'
+        }
       >
-        <div className="text-sm font-semibold text-charcoal/80 dark:text-text-dark/80 mb-2 px-1">Tool</div>
-        <div className="grid grid-cols-3 gap-2 mb-3">
+        <div
+          ref={popoverRef}
+          className="w-full bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-2xl shadow-xl border border-chrome/60 dark:border-border-dark/70 p-3.5 animate-slide-in-down"
+        >
+          <div className="flex items-center justify-between mb-2 px-1">
+            <span className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55">
+              Drawing Tool
+            </span>
+            {isMobileView && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-xs font-semibold text-accent hover:text-accent/80 px-2 py-0.5 rounded-full hover:bg-accent/10 transition-colors"
+              >
+                Done
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-2 mb-3.5">
+            <button
+              type="button"
+              onClick={() => setActiveTool(Tool.Pen)}
+              className={`h-10 rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+                activeTool === Tool.Pen
+                  ? 'bg-accent/15 text-accent ring-1 ring-accent/30 dark:bg-accent/25'
+                  : 'bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+              }`}
+            >
+              {ICONS.pen}
+              <span className="text-xs font-semibold">Pen</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTool(Tool.Highlighter)}
+              className={`h-10 rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+                activeTool === Tool.Highlighter
+                  ? 'bg-accent/15 text-accent ring-1 ring-accent/30 dark:bg-accent/25'
+                  : 'bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+              }`}
+            >
+              {ICONS.highlighter}
+              <span className="text-xs font-semibold">Highlight</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTool(Tool.Eraser)}
+              className={`h-10 rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+                activeTool === Tool.Eraser
+                  ? 'bg-accent/15 text-accent ring-1 ring-accent/30 dark:bg-accent/25'
+                  : 'bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+              }`}
+            >
+              {ICONS.eraser}
+              <span className="text-xs font-semibold">Eraser</span>
+            </button>
+          </div>
+
+          {effectiveDrawingTool !== Tool.Eraser && (
+            <>
+              <div className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 mb-2 px-1">
+                Ink Color
+              </div>
+              <div className="flex items-center justify-between gap-2 mb-3.5 px-1">
+                {palette.map(c => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={`Select color ${c}`}
+                    onClick={() => {
+                      if (effectiveDrawingTool === Tool.Highlighter) {
+                        setHighlighterColor(c);
+                        setActiveTool(Tool.Highlighter);
+                      } else {
+                        setPenColor(c);
+                        setActiveTool(Tool.Pen);
+                      }
+                    }}
+                    className={`h-8 w-8 rounded-full border-2 transition-all active:scale-90 ${
+                      currentDrawingColor === c
+                        ? 'border-accent scale-110 ring-2 ring-accent/25 shadow-sm'
+                        : 'border-black/10 dark:border-white/15 hover:scale-110'
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+
+          <div className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 mb-2 px-1">
+            {effectiveDrawingTool === Tool.Eraser ? 'Eraser Size' : 'Stroke Width'}
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {STROKE_WIDTHS.map((w, idx) => (
+              <button
+                key={w}
+                type="button"
+                aria-label={`Stroke width ${idx === 0 ? 'thin' : idx === 1 ? 'medium' : 'thick'}`}
+                onClick={() => setStrokeWidth(w)}
+                className={`h-10 rounded-xl flex items-center justify-center transition-all active:scale-95 ${
+                  strokeWidth === w
+                    ? 'bg-accent/15 ring-1 ring-accent/30 dark:bg-accent/25'
+                    : 'bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+              >
+                <span
+                  className="rounded-full bg-charcoal dark:bg-text-dark transition-all"
+                  style={{ width: `${Math.min(28, 12 + idx * 7)}px`, height: `${Math.max(2, Math.min(10, w / 2))}px` }}
+                />
+              </button>
+            ))}
+          </div>
+
+          <div className="h-px bg-chrome/60 dark:bg-border-dark/60 my-3" />
           <button
-            onClick={() => setActiveTool(Tool.Pen)}
-            className={`h-10 rounded-lg flex items-center justify-center gap-2 transition-colors ${activeTool === Tool.Pen ? 'bg-accent/10 text-accent dark:bg-accent/20' : 'hover:bg-black/5 dark:hover:bg-white/5'}`}
+            type="button"
+            onClick={onClearDrawing}
+            disabled={!hasDrawings}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-sm font-semibold text-coral bg-coral/10 hover:bg-coral/15 active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
-            {ICONS.pen}
-            <span className="text-xs font-medium">Pen</span>
-          </button>
-          <button
-            onClick={() => setActiveTool(Tool.Highlighter)}
-            className={`h-10 rounded-lg flex items-center justify-center gap-2 transition-colors ${activeTool === Tool.Highlighter ? 'bg-accent/10 text-accent dark:bg-accent/20' : 'hover:bg-black/5 dark:hover:bg-white/5'}`}
-          >
-            {ICONS.highlighter}
-            <span className="text-xs font-medium">Highlight</span>
-          </button>
-          <button
-            onClick={() => setActiveTool(Tool.Eraser)}
-            className={`h-10 rounded-lg flex items-center justify-center gap-2 transition-colors ${activeTool === Tool.Eraser ? 'bg-accent/10 text-accent dark:bg-accent/20' : 'hover:bg-black/5 dark:hover:bg-white/5'}`}
-          >
-            {ICONS.eraser}
-            <span className="text-xs font-medium">Eraser</span>
+            {React.cloneElement(ICONS.clearCanvas, { className: 'h-4 w-4' })}
+            <span>Clear All Drawings</span>
           </button>
         </div>
-        {activeTool !== Tool.Eraser && activeTool !== Tool.Text && (
-          <>
-            <div className="text-sm font-semibold text-charcoal/80 dark:text-text-dark/80 mb-2 px-1">Color</div>
-            <div className="flex items-center justify-center flex-wrap gap-2 mb-3">
-              {(activeTool === Tool.Pen ? PEN_COLORS : HIGHLIGHTER_COLORS).map(c => (
-                <button key={c} onClick={() => activeTool === Tool.Pen ? setPenColor(c) : setHighlighterColor(c)} className={`h-8 w-8 rounded-full border-2 transition-all ${currentDrawingColor === c ? 'border-accent scale-110' : 'border-transparent hover:border-chrome'}`} style={{backgroundColor: c}}></button>
-              ))}
-            </div>
-          </>
-        )}
-        {activeTool !== Tool.Text && (
-          <>
-            <div className="text-sm font-semibold text-charcoal/80 dark:text-text-dark/80 mb-2 px-1">Stroke Width</div>
-            <div className="grid grid-cols-3 gap-2">
-              {STROKE_WIDTHS.map(w => (
-                <button key={w} onClick={() => setStrokeWidth(w)} className={`h-10 rounded-lg flex items-center justify-center transition-colors ${strokeWidth === w ? 'bg-accent/10 dark:bg-accent/20' : 'hover:bg-black/5 dark:hover:bg-white/5'}`}>
-                  <span className="h-1 rounded-full bg-charcoal dark:bg-text-dark" style={{ width: `${w}px` }}></span>
-                </button>
-              ))}
-            </div>
-            <div className="h-px bg-chrome dark:bg-border-dark my-3"></div>
-            <button
-              onClick={onClearDrawing}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold text-coral bg-coral/10 hover:bg-coral/20 transition-colors"
-            >
-              {React.cloneElement(ICONS.clearCanvas, { className: "h-5 w-5"})}
-              <span>Clear All Drawings</span>
-            </button>
-          </>
-        )}
       </div>
-    </div>
+    </>
   );
 };
 

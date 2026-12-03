@@ -7,9 +7,11 @@ const supabaseUrl = import.meta.env.VITE_SB_URL;
 const supabaseAnonKey = import.meta.env.VITE_SB_ANON_KEY;
 
 const Auth: React.FC = () => {
-  const [loading, setLoading] = useState<'signin' | 'signup' | 'forgot' | null>(null);
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [loading, setLoading] = useState<'submit' | 'forgot' | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [passwordResetEnabled, setPasswordResetEnabled] = useState<boolean>(
@@ -34,55 +36,60 @@ const Auth: React.FC = () => {
     return () => controller.abort();
   }, []);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const switchMode = (nextMode: 'signin' | 'signup') => {
+    setMode(nextMode);
     setError(null);
     setMessage(null);
-    setLoading('signin');
+  };
 
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || password.length < 6) return;
+    setError(null);
+    setMessage(null);
+    setLoading('submit');
 
-    if (error) {
-      setError(error.message);
+    if (mode === 'signin') {
+      const { error: signInError } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+      if (signInError) {
+        setError(signInError.message);
+      }
+    } else {
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+      });
+      if (signUpError) {
+        setError(signUpError.message);
+      } else if (!data.session) {
+        setMessage('Check your email for the confirmation link!');
+      }
     }
     setLoading(null);
   };
 
-  const handleSignup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setMessage(null);
-    setLoading('signup');
-
-    const { data, error } = await supabase.auth.signUp({ email, password });
-
-    if (error) {
-      setError(error.message);
-    } else if (!data.session) {
-      setMessage('Check your email for the confirmation link!');
-    }
-    setLoading(null);
-  };
-  
   const handleForgotPassword = async () => {
-    if (!email) {
-      setError("Please enter your email address to reset your password.");
+    if (!email.trim()) {
+      setError('Enter your email address first so we know where to send the reset link.');
       return;
     }
     setError(null);
     setMessage(null);
     setLoading('forgot');
 
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
       redirectTo: window.location.origin,
     });
 
-    if (error) {
-      const lower = error.message.toLowerCase();
+    if (resetError) {
+      const lower = resetError.message.toLowerCase();
       if (lower.includes('sending') || lower.includes('smtp') || lower.includes('recovery email')) {
         setError("Password reset email isn't configured on this server yet.");
       } else {
-        setError(error.message);
+        setError(resetError.message);
       }
     } else {
       setMessage('Check your email for password reset instructions.');
@@ -90,81 +97,156 @@ const Auth: React.FC = () => {
     setLoading(null);
   };
 
+  const passwordTooShort = password.length > 0 && password.length < 6;
+  const canSubmit = !loading && email.trim().length > 0 && password.length >= 6;
+
   return (
-    <div className="flex flex-col items-center justify-center min-h-screen bg-paper dark:bg-paper-dark animate-fade-in">
-        <div className="w-full max-w-sm p-8 space-y-6 bg-white dark:bg-charcoal-dark rounded-xl shadow-soft border border-chrome/50 dark:border-border-dark">
-            <div className='flex justify-center'>
-                <Logo />
-            </div>
-            <h2 className="text-2xl font-bold text-center text-charcoal dark:text-text-dark font-sans">Welcome to Nota</h2>
-            <p className="text-center text-sm text-charcoal/70 dark:text-text-dark/70">
-                Sign in or create an account to sync your notes across all devices.
-            </p>
-            <form className="space-y-4" onSubmit={handleLogin}>
-                <div>
-                    <label htmlFor="email" className="sr-only">Email</label>
-                    <input
-                        id="email"
-                        className="w-full px-4 py-2 text-charcoal dark:text-text-dark bg-paper dark:bg-paper-dark border border-chrome dark:border-border-dark rounded-md focus:outline-none focus:ring-2 focus:ring-accent"
-                        type="email"
-                        placeholder="Your email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        autoComplete="email"
-                    />
-                </div>
-                 <div>
-                    <label htmlFor="password" className="sr-only">Password</label>
-                    <input
-                        id="password"
-                        className="w-full px-4 py-2 text-charcoal dark:text-text-dark bg-paper dark:bg-paper-dark border border-chrome dark:border-border-dark rounded-md focus:outline-none focus:ring-2 focus:ring-accent"
-                        type="password"
-                        placeholder="Your password"
-                        value={password}
-                        // FIX: Corrected typo from 'e.g.value' to 'e.target.value' to get the input value.
-                        onChange={(e) => setPassword(e.target.value)}
-                        autoComplete="current-password"
-                    />
-                </div>
-                 <div className="text-right -mt-2">
-                    {passwordResetEnabled ? (
-                      <button
-                          type="button"
-                          onClick={handleForgotPassword}
-                          className="text-xs font-medium text-accent hover:underline focus:outline-none focus:ring-1 focus:ring-accent rounded disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-                          disabled={!!loading || !email}
-                          aria-label="Forgot password?"
-                      >
-                          {loading === 'forgot' ? 'Sending...' : 'Forgot password?'}
-                      </button>
-                    ) : (
-                      <p className="text-xs text-charcoal/55 dark:text-text-dark/55">
-                          Password reset email isn&apos;t configured on this server yet.
-                      </p>
-                    )}
-                </div>
-                <div className="flex flex-col space-y-2 pt-2">
-                     <button
-                        type="submit"
-                        className="w-full px-4 py-2 font-semibold text-white bg-accent rounded-md hover:bg-accent/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent disabled:opacity-50"
-                        disabled={!!loading || !email || password.length < 6}
-                    >
-                        {loading === 'signin' ? 'Signing in...' : 'Sign In'}
-                    </button>
-                     <button
-                        onClick={handleSignup}
-                        type="button"
-                        className="w-full px-4 py-2 font-semibold text-accent bg-accent/10 dark:bg-accent/20 rounded-md hover:bg-accent/20 dark:hover:bg-accent/30 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent disabled:opacity-50"
-                        disabled={!!loading || !email || password.length < 6}
-                    >
-                        {loading === 'signup' ? 'Signing up...' : 'Sign Up'}
-                    </button>
-                </div>
-            </form>
-            
-            {error && <p className="text-center text-sm text-coral">{error}</p>}
-            {message && <p className="text-center text-sm text-green-600">{message}</p>}
+    <div className="relative flex flex-col items-center justify-center min-h-screen px-4 py-8 bg-paper dark:bg-paper-dark nota-ambient-bg overflow-hidden animate-fade-in">
+      <div
+        className="pointer-events-none absolute -top-24 -left-24 w-72 h-72 rounded-full bg-accent/10 blur-3xl animate-float-gentle"
+        aria-hidden="true"
+      />
+      <div
+        className="pointer-events-none absolute -bottom-28 -right-24 w-80 h-80 rounded-full bg-amber-400/10 blur-3xl animate-float-gentle"
+        style={{ animationDelay: '-3.5s' }}
+        aria-hidden="true"
+      />
+
+      <div className="relative w-full max-w-sm p-7 sm:p-8 space-y-6 bg-white/90 dark:bg-charcoal-dark/90 backdrop-blur-md rounded-2xl shadow-card border border-chrome/60 dark:border-border-dark/60 animate-pop-in">
+        <div className="flex flex-col items-center text-center space-y-2">
+          <Logo />
+          <h1 className="text-2xl font-bold text-charcoal dark:text-text-dark font-sans tracking-tight pt-1">
+            {mode === 'signin' ? 'Welcome back' : 'Start your notebook'}
+          </h1>
+          <p className="text-sm text-charcoal/60 dark:text-text-dark/60 leading-relaxed max-w-[18rem]">
+            Notes, sketches, and ideas — synced live across your phone and laptop.
+          </p>
         </div>
+
+        <div
+          role="tablist"
+          aria-label="Authentication mode"
+          className="grid grid-cols-2 p-1 rounded-xl bg-chrome/45 dark:bg-paper-dark/80 border border-chrome/40 dark:border-border-dark/50"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'signin'}
+            onClick={() => switchMode('signin')}
+            className={`py-2 text-sm font-semibold rounded-lg transition-all ${
+              mode === 'signin'
+                ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
+                : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
+            }`}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'signup'}
+            onClick={() => switchMode('signup')}
+            className={`py-2 text-sm font-semibold rounded-lg transition-all ${
+              mode === 'signup'
+                ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
+                : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
+            }`}
+          >
+            Sign Up
+          </button>
+        </div>
+
+        <form className="space-y-4" onSubmit={handleSubmit}>
+          <div className="space-y-1.5">
+            <label htmlFor="email" className="block text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55 px-0.5">
+              Email
+            </label>
+            <input
+              id="email"
+              className="w-full px-3.5 py-2.5 text-sm text-charcoal dark:text-text-dark bg-paper/80 dark:bg-paper-dark/80 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent transition-all placeholder:text-charcoal/35 dark:placeholder:text-text-dark/35"
+              type="email"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
+              required
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-0.5">
+              <label htmlFor="password" className="block text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55">
+                Password
+              </label>
+              {passwordResetEnabled && mode === 'signin' && (
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  className="text-xs font-medium text-accent hover:underline focus:outline-none focus:ring-1 focus:ring-accent rounded disabled:opacity-50"
+                  disabled={!!loading || !email.trim()}
+                >
+                  {loading === 'forgot' ? 'Sending…' : 'Forgot password?'}
+                </button>
+              )}
+            </div>
+            <div className="relative">
+              <input
+                id="password"
+                className="w-full px-3.5 py-2.5 pr-11 text-sm text-charcoal dark:text-text-dark bg-paper/80 dark:bg-paper-dark/80 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent transition-all placeholder:text-charcoal/35 dark:placeholder:text-text-dark/35"
+                type={showPassword ? 'text' : 'password'}
+                placeholder={mode === 'signup' ? 'Create a password (6+ characters)' : 'Your password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(v => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-charcoal/45 dark:text-text-dark/45 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? (
+                  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88" />
+                  </svg>
+                ) : (
+                  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                  </svg>
+                )}
+              </button>
+            </div>
+            {passwordTooShort && (
+              <p className="text-xs text-amber-600 dark:text-amber-400 px-0.5">
+                Use at least 6 characters ({6 - password.length} more to go).
+              </p>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            className="w-full py-2.5 px-4 font-semibold text-sm text-white bg-accent rounded-xl shadow-md hover:bg-accent/90 hover:shadow-lg active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent disabled:opacity-45 disabled:shadow-none disabled:active:scale-100 transition-all"
+            disabled={!canSubmit}
+          >
+            {loading === 'submit'
+              ? (mode === 'signin' ? 'Signing in…' : 'Creating account…')
+              : (mode === 'signin' ? 'Sign In' : 'Create Account')}
+          </button>
+        </form>
+
+        {error && (
+          <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-coral/10 border border-coral/25 text-center text-xs font-medium text-coral">
+            {error}
+          </div>
+        )}
+        {message && (
+          <div role="status" className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-center text-xs font-medium text-emerald-700 dark:text-emerald-300">
+            {message}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

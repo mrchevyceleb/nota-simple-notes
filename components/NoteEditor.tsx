@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Note, Tool, CanvasBlock, PaperStyle, FontSize, CanvasTextBlock } from '../types';
-import { PEN_COLORS, HIGHLIGHTER_COLORS, STROKE_WIDTHS } from '../constants';
+import { Note, Tool, CanvasBlock, CanvasDrawingBlock, PaperStyle, FontSize, CanvasTextBlock } from '../types';
+import { ICONS, PEN_COLORS, HIGHLIGHTER_COLORS, STROKE_WIDTHS } from '../constants';
 import NoteCanvas from './NoteCanvas';
 import EditorToolbar from './editor/EditorToolbar';
 import DrawingPopover from './editor/DrawingPopover';
@@ -108,12 +108,14 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
 
   const [currentNote, setCurrentNote] = useState<Note>({ ...note, content: migratedContent });
   const [activeTool, setActiveTool] = useState<Tool>(Tool.Text);
+  const [lastDrawingTool, setLastDrawingTool] = useState<Tool>(Tool.Pen);
   const [penColor, setPenColor] = useState(PEN_COLORS[0]);
   const [highlighterColor, setHighlighterColor] = useState(HIGHLIGHTER_COLORS[0]);
   const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTHS[1]);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [isMobileView, setIsMobileView] = useState(window.innerWidth < 768);
   const [isInteracting, setIsInteracting] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -276,14 +278,65 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     updateNote(prev => ({ ...prev, font_size: size }));
   };
 
-  const handleClearDrawing = () => {
-    const drawingBlocks = canvasBlocks.filter(b => b.type === 'canvas-drawing');
-    if (drawingBlocks.length > 0 && window.confirm('Are you sure you want to clear all drawings on this note? This cannot be undone.')) {
-      updateNote(prev => ({ ...prev, content: (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing') }));
-      drawingPopover.close();
-    } else if (drawingBlocks.length === 0) {
-      alert("There are no drawings to clear.");
+  const hasDrawings = useMemo(
+    () => canvasBlocks.some(b => b.type === 'canvas-drawing' && (b as CanvasDrawingBlock).paths.length > 0),
+    [canvasBlocks]
+  );
+
+  const handleSelectTool = useCallback((tool: Tool) => {
+    setActiveTool(tool);
+    if (tool === Tool.Pen || tool === Tool.Highlighter || tool === Tool.Eraser) {
+      setLastDrawingTool(tool);
     }
+  }, []);
+
+  const handleToggleDrawingPopover = useCallback(() => {
+    const isCurrentlyDrawing = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
+    if (!drawingPopover.isOpen && !isCurrentlyDrawing) {
+      setActiveTool(lastDrawingTool);
+    }
+    drawingPopover.toggle();
+  }, [activeTool, drawingPopover, lastDrawingTool]);
+
+  const handleUndoDrawing = useCallback(() => {
+    updateNote(prev => {
+      const blocks = prev.content as CanvasBlock[];
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const b = blocks[i];
+        if (b.type === 'canvas-drawing' && b.paths.length > 0) {
+          const nextPaths = b.paths.slice(0, -1);
+          const nextBlocks = nextPaths.length > 0
+            ? blocks.map((blk, idx) => (idx === i ? { ...b, paths: nextPaths } : blk))
+            : blocks.filter((_, idx) => idx !== i);
+          return { ...prev, content: nextBlocks };
+        }
+      }
+      return prev;
+    });
+  }, [updateNote]);
+
+  useEffect(() => {
+    const isDrawing = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
+    if (!isDrawing) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        handleUndoDrawing();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTool, handleUndoDrawing]);
+
+  const handleClearDrawing = () => {
+    if (!hasDrawings) return;
+    drawingPopover.close();
+    setShowClearConfirm(true);
+  };
+
+  const confirmClearDrawing = () => {
+    updateNote(prev => ({ ...prev, content: (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing') }));
+    setShowClearConfirm(false);
   };
 
   const { isRecording, startRecording, stopRecording } = useAudioRecorder(handleBlockAdd);
@@ -323,7 +376,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     textColorPopover.close();
   };
 
-  const currentDrawingColor = activeTool === Tool.Pen ? penColor : highlighterColor;
+  const currentDrawingColor = activeTool === Tool.Highlighter ? highlighterColor : penColor;
+  const anyPopoverOpen = drawingPopover.isOpen || textColorPopover.isOpen || paperPopover.isOpen || showClearConfirm;
 
   return (
     <div className="flex flex-col h-screen w-screen bg-paper dark:bg-paper-dark animate-fade-in">
@@ -333,13 +387,16 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
         activeTool={activeTool}
+        drawingColor={currentDrawingColor}
+        canUndoDrawing={hasDrawings}
         isRecording={isRecording}
         isDrawingPopoverOpen={drawingPopover.isOpen}
         isTextColorPopoverOpen={textColorPopover.isOpen}
         onBack={handleBack}
         onTitleChange={handleTitleChange}
-        onToolChange={setActiveTool}
-        onToggleDrawingPopover={drawingPopover.toggle}
+        onToolChange={handleSelectTool}
+        onToggleDrawingPopover={handleToggleDrawingPopover}
+        onUndoDrawing={handleUndoDrawing}
         onToggleTextColorPopover={textColorPopover.toggle}
         onTogglePaperPopover={paperPopover.toggle}
         onTextCommand={handleTextCommand}
@@ -370,14 +427,16 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
           popoverStyle={drawingPopover.popoverStyle}
           popoverRef={drawingPopover.popoverRef}
           activeTool={activeTool}
-          setActiveTool={setActiveTool}
+          setActiveTool={handleSelectTool}
           penColor={penColor}
           setPenColor={setPenColor}
           highlighterColor={highlighterColor}
           setHighlighterColor={setHighlighterColor}
           strokeWidth={strokeWidth}
           setStrokeWidth={setStrokeWidth}
+          hasDrawings={hasDrawings}
           onClearDrawing={handleClearDrawing}
+          onClose={drawingPopover.close}
         />
       )}
 
@@ -387,7 +446,44 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
           popoverStyle={textColorPopover.popoverStyle}
           popoverRef={textColorPopover.popoverRef}
           onColorChange={handleTextColorChange}
+          onClose={textColorPopover.close}
         />
+      )}
+
+      {showClearConfirm && (
+        <div
+          className="fixed inset-0 bg-black/45 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => setShowClearConfirm(false)}
+        >
+          <div
+            className="bg-white dark:bg-charcoal-dark rounded-2xl shadow-2xl p-6 w-full max-w-sm text-center border border-chrome/30 dark:border-border-dark/40 animate-pop-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-12 h-12 rounded-full bg-coral/10 flex items-center justify-center mx-auto mb-3.5 text-coral">
+              {React.cloneElement(ICONS.clearCanvas, { className: 'h-6 w-6' })}
+            </div>
+            <h3 className="text-lg font-bold font-sans text-charcoal dark:text-text-dark">Clear all drawings?</h3>
+            <p className="text-sm text-charcoal/60 dark:text-text-dark/60 mt-1.5">
+              This removes every drawn stroke on this note. Your text stays untouched.
+            </p>
+            <div className="flex gap-3 mt-5">
+              <button
+                type="button"
+                onClick={() => setShowClearConfirm(false)}
+                className="flex-1 px-4 py-2.5 rounded-xl bg-chrome/40 dark:bg-border-dark/40 hover:bg-chrome/60 dark:hover:bg-border-dark/60 font-semibold text-sm active:scale-95 transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmClearDrawing}
+                className="flex-1 px-4 py-2.5 rounded-xl bg-coral text-white font-semibold text-sm hover:bg-coral/90 active:scale-95 transition-all shadow-sm"
+              >
+                Clear Drawings
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <NoteCanvas
@@ -401,6 +497,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         fontSize={currentNote.font_size}
         drawingColor={currentDrawingColor}
         strokeWidth={strokeWidth}
+        isPopoverOpen={anyPopoverOpen}
         onInteractionStart={() => setIsInteracting(true)}
         onInteractionEnd={() => setIsInteracting(false)}
       />

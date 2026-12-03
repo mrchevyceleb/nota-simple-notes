@@ -11,7 +11,7 @@ interface DrawingCanvasProps {
   width: number;
   height: number;
   yOffset: number;
-  originalWidth?: number;
+  scale?: number;
   className?: string;
   onDrawStart?: () => void;
   onDrawEnd?: () => void;
@@ -28,14 +28,13 @@ const getPathBounds = (path: DrawingPath): { minY: number; maxY: number } => {
     return { minY, maxY };
 };
 
-const getTransformedPath = (path: DrawingPath, yOffset: number, scaleFactor: number): DrawingPath => {
+const getTransformedPath = (path: DrawingPath, yOffset: number): DrawingPath => {
   return {
     ...path,
     points: path.points.map(p => ({
-        x: p.x * scaleFactor,
+        x: p.x,
         y: p.y - yOffset,
     })),
-    strokeWidth: path.strokeWidth * scaleFactor,
   };
 };
 
@@ -97,7 +96,7 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   width,
   height,
   yOffset,
-  originalWidth,
+  scale = 1,
   className = '',
   onDrawStart,
   onDrawEnd,
@@ -117,12 +116,11 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   }, [paths, yOffset, height]);
 
   const transformedVisiblePaths = useMemo(() => {
-    const scaleFactor = (originalWidth && originalWidth > 0) ? width / originalWidth : 1;
     return visiblePaths.map(path => ({
         originalId: path.id,
-        ...getTransformedPath(path, yOffset, scaleFactor)
+        ...getTransformedPath(path, yOffset)
     }));
-  }, [visiblePaths, yOffset, width, originalWidth]);
+  }, [visiblePaths, yOffset]);
 
 
   // This effect handles rendering committed paths to the static canvas.
@@ -208,9 +206,10 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     const canvas = drawingCanvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+    const invScale = scale > 0 ? 1 / scale : 1;
     const localPoint = {
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top,
+        x: (event.clientX - rect.left) * invScale,
+        y: (event.clientY - rect.top) * invScale,
     };
     const absolutePoint = {
         x: localPoint.x,
@@ -255,9 +254,10 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     if (!canvas) return;
 
     const rect = canvas.getBoundingClientRect();
+    const invScale = scale > 0 ? 1 / scale : 1;
     const getLocalPoint = (e: { clientX: number; clientY: number }) => ({
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
+        x: (e.clientX - rect.left) * invScale,
+        y: (e.clientY - rect.top) * invScale,
     });
     
     const coalescedLocalPoints = (event.nativeEvent as PointerEvent).getCoalescedEvents?.().map(getLocalPoint) ?? [getLocalPoint(event)];
