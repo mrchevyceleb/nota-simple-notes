@@ -24,7 +24,7 @@ let toastId = 0;
 const ToastContainer: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => void }> = ({ toasts, onDismiss }) => {
   if (toasts.length === 0) return null;
   return (
-    <div className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm">
+    <div className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] md:bottom-4 left-4 right-4 md:left-auto md:right-4 z-[100] flex flex-col gap-2 md:max-w-sm">
       {toasts.map(toast => (
         <div
           key={toast.id}
@@ -109,13 +109,13 @@ const App: React.FC = () => {
 
   if (authLoading) {
     content = (
-      <div className="flex items-center justify-center h-screen w-screen bg-paper dark:bg-paper-dark">
+      <div className="flex items-center justify-center h-[100dvh] w-full bg-paper dark:bg-paper-dark">
         <div className="text-xl font-semibold font-sans text-charcoal dark:text-text-dark">Connecting...</div>
       </div>
     );
   } else if (networkError && !session) {
     content = (
-      <div className="flex items-center justify-center h-screen w-screen bg-paper dark:bg-paper-dark">
+      <div className="flex items-center justify-center h-[100dvh] w-full px-4 bg-paper dark:bg-paper-dark">
         <div className="max-w-md p-8 bg-white dark:bg-charcoal-dark rounded-xl shadow-soft border border-coral text-center">
             <h1 className="text-xl font-bold font-sans text-coral mb-3">Connection Error</h1>
             <p className="text-charcoal/80 dark:text-text-dark/80">{networkError}</p>
@@ -162,6 +162,8 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
   }, [searchQuery]);
 
   const initialUrlChecked = useRef(false);
+  const initialActionChecked = useRef(false);
+  const streamEdgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const [loadingMessageIndex, setLoadingMessageIndex] = useState(0);
 
   const LOADING_MESSAGES = [
@@ -221,6 +223,11 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
 
   useEffect(() => {
     if (!loading && allNotes.length > 0 && !initialUrlChecked.current) {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('action') === 'new') {
+            initialUrlChecked.current = true;
+            return;
+        }
         const hash = window.location.hash;
         const noteIdMatch = hash.match(/^#\/note\/(.+)$/);
         if (noteIdMatch) {
@@ -296,7 +303,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
     window.location.hash = `#/note/${note.id}`;
   };
 
-  const handleAddNote = async () => {
+  const handleAddNote = useCallback(async () => {
     let targetFolderId = activeFolderId;
     if (activeFolderId === 'all') {
         const quickNotesFolder = folders.find(f => f.name === 'Quick Notes');
@@ -319,6 +326,48 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
           window.location.hash = `#/note/${newNoteWithFolder.id}`;
         }
     }
+  }, [activeFolderId, folders, addNote]);
+
+  // Fast cold-open capture via PWA home-screen shortcut (/?action=new)
+  useEffect(() => {
+    if (loading || folders.length === 0 || initialActionChecked.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('action') === 'new') {
+      initialActionChecked.current = true;
+      initialUrlChecked.current = true;
+      params.delete('action');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
+      window.history.replaceState(null, '', nextUrl);
+      void handleAddNote();
+    } else {
+      initialActionChecked.current = true;
+    }
+  }, [loading, folders.length, handleAddNote]);
+
+  const handleStreamTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (isSidebarOpen || e.touches.length !== 1) {
+      streamEdgeSwipeRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    if (touch.clientX <= 32) {
+      streamEdgeSwipeRef.current = { x: touch.clientX, y: touch.clientY };
+    } else {
+      streamEdgeSwipeRef.current = null;
+    }
+  };
+
+  const handleStreamTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const start = streamEdgeSwipeRef.current;
+    streamEdgeSwipeRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (dx > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      setIsSidebarOpen(true);
+    }
   };
 
   const handleDeleteNote = (noteId: string, folderId: string) => {
@@ -340,7 +389,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
 
   if (loading) {
     return (
-      <div className="flex flex-col items-center justify-center h-screen w-screen bg-paper dark:bg-paper-dark text-center">
+      <div className="flex flex-col items-center justify-center h-[100dvh] w-full bg-paper dark:bg-paper-dark text-center">
           <div className="animate-pulse-slow">
               <Logo />
           </div>
@@ -353,7 +402,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
 
   if (noteTakerError) {
      return (
-      <div className="flex items-center justify-center h-screen w-screen bg-paper dark:bg-paper-dark">
+      <div className="flex items-center justify-center h-[100dvh] w-full px-4 bg-paper dark:bg-paper-dark">
         <div className="max-w-md p-8 bg-white dark:bg-charcoal-dark rounded-xl shadow-soft border border-coral text-center">
             <h1 className="text-xl font-bold font-sans text-coral mb-3">Error Loading Notes</h1>
             <p className="text-charcoal/80 dark:text-text-dark/80">{noteTakerError}</p>
@@ -373,7 +422,7 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
   const noteEditorFolderName = currentFolder ? currentFolder.name : (folders.length > 0 ? folders[0].name : 'Notes');
   
   return (
-    <div className="h-screen w-screen font-body text-charcoal dark:text-text-dark bg-paper dark:bg-paper-dark flex overflow-hidden">
+    <div className="h-[100dvh] w-full font-body text-charcoal dark:text-text-dark bg-paper dark:bg-paper-dark flex overflow-hidden">
       {activeNote && activeNote.id ? (
         <NoteEditor 
             key={activeNote.id}
@@ -411,7 +460,13 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
                 onMoveNote={moveNote}
                 onToast={onToast}
             />
-            <main className="flex-1 h-screen overflow-y-auto">
+            <main
+                onTouchStart={handleStreamTouchStart}
+                onTouchEnd={handleStreamTouchEnd}
+                onTouchCancel={() => { streamEdgeSwipeRef.current = null; }}
+                className="flex-1 h-[100dvh] overflow-y-auto overflow-x-hidden overscroll-contain"
+                style={{ WebkitOverflowScrolling: 'touch' }}
+            >
                 <NoteStream
                     title={activeFolderName}
                     showFolderPills={activeFolderId === 'all'}

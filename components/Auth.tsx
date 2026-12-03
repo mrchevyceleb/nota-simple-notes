@@ -102,7 +102,13 @@ const Auth: React.FC = () => {
   const canSubmit = !loading && email.trim().length > 0 && password.length >= 6;
 
   return (
-    <div className="relative flex flex-col items-center justify-center min-h-screen px-4 py-8 bg-paper dark:bg-paper-dark nota-ambient-bg overflow-hidden animate-fade-in">
+    <div
+      className="relative flex flex-col items-center justify-center min-h-[100dvh] px-4 bg-paper dark:bg-paper-dark nota-ambient-bg overflow-hidden animate-fade-in"
+      style={{
+        paddingTop: 'max(2rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(2rem, env(safe-area-inset-bottom))',
+      }}
+    >
       <div
         className="pointer-events-none absolute -top-24 -left-24 w-72 h-72 rounded-full bg-accent/10 blur-3xl animate-float-gentle"
         aria-hidden="true"
@@ -135,7 +141,7 @@ const Auth: React.FC = () => {
             aria-selected={mode === 'signin'}
             disabled={loading !== null}
             onClick={() => switchMode('signin')}
-            className={`py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
+            className={`min-h-[44px] py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
               mode === 'signin'
                 ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
                 : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
@@ -149,7 +155,7 @@ const Auth: React.FC = () => {
             aria-selected={mode === 'signup'}
             disabled={loading !== null}
             onClick={() => switchMode('signup')}
-            className={`py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
+            className={`min-h-[44px] py-2 text-sm font-semibold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
               mode === 'signup'
                 ? 'bg-white dark:bg-charcoal-dark text-charcoal dark:text-text-dark shadow-sm'
                 : 'text-charcoal/55 dark:text-text-dark/55 hover:text-charcoal dark:hover:text-text-dark'
@@ -166,8 +172,13 @@ const Auth: React.FC = () => {
             </label>
             <input
               id="email"
-              className="w-full px-3.5 py-2.5 text-sm text-charcoal dark:text-text-dark bg-paper/80 dark:bg-paper-dark/80 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent transition-all placeholder:text-charcoal/35 dark:placeholder:text-text-dark/35"
+              className="w-full min-h-[48px] px-3.5 py-2.5 text-base sm:text-sm text-charcoal dark:text-text-dark bg-paper/80 dark:bg-paper-dark/80 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent transition-all placeholder:text-charcoal/35 dark:placeholder:text-text-dark/35"
               type="email"
+              inputMode="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="next"
               placeholder="you@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -195,8 +206,9 @@ const Auth: React.FC = () => {
             <div className="relative">
               <input
                 id="password"
-                className="w-full px-3.5 py-2.5 pr-11 text-sm text-charcoal dark:text-text-dark bg-paper/80 dark:bg-paper-dark/80 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent transition-all placeholder:text-charcoal/35 dark:placeholder:text-text-dark/35"
+                className="w-full min-h-[48px] px-3.5 py-2.5 pr-12 text-base sm:text-sm text-charcoal dark:text-text-dark bg-paper/80 dark:bg-paper-dark/80 border border-chrome dark:border-border-dark rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent transition-all placeholder:text-charcoal/35 dark:placeholder:text-text-dark/35"
                 type={showPassword ? 'text' : 'password'}
+                enterKeyHint="done"
                 placeholder={mode === 'signup' ? 'Create a password (6+ characters)' : 'Your password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -206,7 +218,7 @@ const Auth: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowPassword(v => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-charcoal/45 dark:text-text-dark/45 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-charcoal/45 dark:text-text-dark/45 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
               >
                 {showPassword ? (
@@ -230,7 +242,7 @@ const Auth: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full py-2.5 px-4 font-semibold text-sm text-white bg-accent rounded-xl shadow-md hover:bg-accent/90 hover:shadow-lg active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent disabled:opacity-45 disabled:shadow-none disabled:active:scale-100 transition-all"
+            className="w-full min-h-[48px] py-2.5 px-4 font-semibold text-base sm:text-sm text-white bg-accent rounded-xl shadow-md hover:bg-accent/90 hover:shadow-lg active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent disabled:opacity-45 disabled:shadow-none disabled:active:scale-100 transition-all"
             disabled={!canSubmit}
           >
             {loading === 'submit'

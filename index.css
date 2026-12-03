@@ -35,11 +35,25 @@
   --radius-2xl: 1rem;
 }
 
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-family: 'Source Sans 3', 'system-ui', sans-serif;
   @apply transition-colors duration-300;
+}
+
+button,
+a,
+input,
+[role="button"],
+[role="tab"] {
+  touch-action: manipulation;
 }
 
 /* Refined scrollbar */
@@ -95,6 +109,21 @@ body {
 
 .animate-slide-in-down {
   animation: slide-in-down 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes slide-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-slide-in-up {
+  animation: slide-in-up 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes pop-in {
@@ -236,6 +265,7 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .animate-slide-in-right,
   .animate-slide-in-down,
+  .animate-slide-in-up,
   .animate-pop-in,
   .animate-fade-in,
   .animate-float-gentle,

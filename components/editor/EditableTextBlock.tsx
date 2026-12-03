@@ -10,6 +10,7 @@ interface EditableTextBlockProps {
   onUpdate: (block: CanvasTextBlock) => void;
   onFocus: () => void;
   onBlur: () => void;
+  onCaretActivity?: () => void;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
 }
 
@@ -69,6 +70,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   onUpdate,
   onFocus,
   onBlur,
+  onCaretActivity,
   registerRef,
 }) => {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -117,10 +119,15 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
       onClick={(e) => {
         if (isTextToolActive) {
           e.stopPropagation();
+          onCaretActivity?.();
         }
       }}
-      onFocus={onFocus}
+      onFocus={() => {
+        onFocus();
+        onCaretActivity?.();
+      }}
       onBlur={onBlur}
+      onKeyUp={() => onCaretActivity?.()}
       onCompositionStart={() => {
         isComposingRef.current = true;
       }}
@@ -136,6 +143,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
           pendingRemoteContentRef.current = null;
           applyRemoteContent(e.currentTarget, deferred);
         }
+        onCaretActivity?.();
       }}
       onInput={(e) => {
         if (isComposingRef.current) return;
@@ -144,6 +152,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
         lastCommittedHtmlRef.current = html;
         pendingRemoteContentRef.current = null;
         onUpdate({ ...block, content: html });
+        onCaretActivity?.();
       }}
       data-placeholder="Start typing..."
       className={`prose prose-stone ${paperColor === 'yellow' ? 'text-charcoal' : 'dark:prose-invert'} prose-img:rounded-xl prose-img:shadow-md prose-img:my-4 w-full max-w-4xl focus:outline-none font-body break-words min-h-[3em] rounded-lg transition-all ${fontSizeClass}

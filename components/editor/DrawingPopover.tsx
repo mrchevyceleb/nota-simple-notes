@@ -43,7 +43,7 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
     <>
       {isMobileView && (
         <div
-          className="fixed inset-0 bg-black/25 backdrop-blur-[2px] z-40 animate-fade-in"
+          className="fixed inset-0 bg-black/30 backdrop-blur-[2px] z-40 animate-fade-in"
           onClick={onClose}
           aria-hidden="true"
         />
@@ -52,15 +52,23 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
         style={isMobileView ? {} : popoverStyle}
         className={
           isMobileView
-            ? 'fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100vw-2rem)] max-w-sm'
+            ? 'fixed bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md'
             : 'fixed z-50 w-72'
         }
       >
         <div
           ref={popoverRef}
-          className="w-full max-h-[calc(100dvh-2rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md rounded-2xl shadow-xl border border-chrome/60 dark:border-border-dark/70 p-3.5 animate-slide-in-down"
+          style={isMobileView ? { paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' } : undefined}
+          className={`w-full max-h-[calc(100dvh-2rem)] overflow-y-auto bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/60 dark:border-border-dark/70 ${
+            isMobileView
+              ? 'rounded-t-3xl px-4 pt-2.5 animate-slide-in-up'
+              : 'rounded-2xl p-3.5 animate-slide-in-down'
+          }`}
         >
-          <div className="flex items-center justify-between mb-2 px-1">
+          {isMobileView && (
+            <div className="w-10 h-1 rounded-full bg-charcoal/15 dark:bg-text-dark/20 mx-auto mb-3" aria-hidden="true" />
+          )}
+          <div className="flex items-center justify-between mb-2.5 px-1">
             <span className="text-xs font-semibold uppercase tracking-wider text-charcoal/55 dark:text-text-dark/55">
               Drawing Tool
             </span>
@@ -68,7 +76,7 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="text-xs font-semibold text-accent hover:text-accent/80 px-2 py-0.5 rounded-full hover:bg-accent/10 transition-colors"
+                className="text-sm font-semibold text-accent hover:text-accent/80 px-2.5 py-1 rounded-full hover:bg-accent/10 transition-colors"
               >
                 Done
               </button>
@@ -78,10 +86,10 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
             <button
               type="button"
               onClick={() => setActiveTool(Tool.Pen)}
-              className={`h-10 rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+              className={`min-h-[44px] rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
                 activeTool === Tool.Pen
                   ? 'bg-accent/15 text-accent ring-1 ring-accent/30 dark:bg-accent/25'
-                  : 'bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+                  : 'bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
               }`}
             >
               {ICONS.pen}
@@ -90,10 +98,10 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
             <button
               type="button"
               onClick={() => setActiveTool(Tool.Highlighter)}
-              className={`h-10 rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+              className={`min-h-[44px] rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
                 activeTool === Tool.Highlighter
                   ? 'bg-accent/15 text-accent ring-1 ring-accent/30 dark:bg-accent/25'
-                  : 'bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+                  : 'bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
               }`}
             >
               {ICONS.highlighter}
@@ -102,10 +110,10 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
             <button
               type="button"
               onClick={() => setActiveTool(Tool.Eraser)}
-              className={`h-10 rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+              className={`min-h-[44px] rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
                 activeTool === Tool.Eraser
                   ? 'bg-accent/15 text-accent ring-1 ring-accent/30 dark:bg-accent/25'
-                  : 'bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
+                  : 'bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
               }`}
             >
               {ICONS.eraser}
@@ -133,7 +141,7 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
                         setActiveTool(Tool.Pen);
                       }
                     }}
-                    className={`h-8 w-8 rounded-full border-2 transition-all active:scale-90 ${
+                    className={`h-9 w-9 rounded-full border-2 transition-all active:scale-90 ${
                       currentDrawingColor === c
                         ? 'border-accent scale-110 ring-2 ring-accent/25 shadow-sm'
                         : 'border-black/10 dark:border-white/15 hover:scale-110'
@@ -155,10 +163,10 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
                 type="button"
                 aria-label={`Stroke width ${idx === 0 ? 'thin' : idx === 1 ? 'medium' : 'thick'}`}
                 onClick={() => setStrokeWidth(w)}
-                className={`h-10 rounded-xl flex items-center justify-center transition-all active:scale-95 ${
+                className={`min-h-[44px] rounded-xl flex items-center justify-center transition-all active:scale-95 ${
                   strokeWidth === w
                     ? 'bg-accent/15 ring-1 ring-accent/30 dark:bg-accent/25'
-                    : 'bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/5 dark:hover:bg-white/10'
+                    : 'bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/5 dark:hover:bg-white/10'
                 }`}
               >
                 <span
@@ -174,7 +182,7 @@ const DrawingPopover: React.FC<DrawingPopoverProps> = ({
             type="button"
             onClick={onClearDrawing}
             disabled={!hasDrawings}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-sm font-semibold text-coral bg-coral/10 hover:bg-coral/15 active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-sm font-semibold text-coral bg-coral/10 hover:bg-coral/15 active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
             {React.cloneElement(ICONS.clearCanvas, { className: 'h-4 w-4' })}
             <span>Clear All Drawings</span>

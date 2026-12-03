@@ -2,12 +2,13 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Note, Tool, CanvasBlock, CanvasDrawingBlock, PaperStyle, FontSize, CanvasTextBlock } from '../types';
 import { ICONS, PEN_COLORS, HIGHLIGHTER_COLORS, STROKE_WIDTHS } from '../constants';
 import NoteCanvas from './NoteCanvas';
-import EditorToolbar from './editor/EditorToolbar';
+import EditorToolbar, { EditorToolStrip } from './editor/EditorToolbar';
 import DrawingPopover from './editor/DrawingPopover';
 import TextColorPopover from './editor/TextColorPopover';
 import PaperOptionsPopover from './editor/PaperOptionsPopover';
 import { usePopover } from '../hooks/usePopover';
 import { useAudioRecorder } from '../hooks/useAudioRecorder';
+import { useVisualViewport } from '../hooks/useVisualViewport';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
 
 interface NoteEditorProps {
@@ -160,6 +161,20 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const [isInteracting, setIsInteracting] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [undoDepth, setUndoDepth] = useState(0);
+  const { viewportHeight, offsetTop, isKeyboardOpen } = useVisualViewport(isMobileView);
+  const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
+
+  const isBrandNewEmptyNote = useMemo(() => {
+    const hasTitle = Boolean(note.title?.trim());
+    const hasBody = migratedContent.some(
+      b =>
+        (b.type === 'canvas-text' && Boolean((b as CanvasTextBlock).content.replace(/<[^>]+>/g, '').trim())) ||
+        (b.type === 'canvas-drawing' && (b as CanvasDrawingBlock).paths.length > 0) ||
+        b.type === 'canvas-image' ||
+        b.type === 'audio'
+    );
+    return !hasTitle && !hasBody;
+  }, [note.id]);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
@@ -559,48 +574,102 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const displayDrawingTool = isDrawingActive ? activeTool : lastDrawingTool;
   const currentDrawingColor = displayDrawingTool === Tool.Highlighter ? highlighterColor : penColor;
 
+  const handleDismissKeyboard = useCallback(() => {
+    const activeEl = document.activeElement as HTMLElement | null;
+    activeEl?.blur();
+  }, []);
+
+  const handleEdgeTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isMobileView || activeTool !== Tool.Text || anyPopoverOpen || e.touches.length !== 1) {
+      edgeSwipeRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    if (touch.clientX <= 28) {
+      edgeSwipeRef.current = { x: touch.clientX, y: touch.clientY };
+    } else {
+      edgeSwipeRef.current = null;
+    }
+  };
+
+  const handleEdgeTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = edgeSwipeRef.current;
+    edgeSwipeRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (dx > 72 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      void handleBack();
+    }
+  };
+
+  const editorContainerStyle: React.CSSProperties | undefined = isMobileView
+    ? {
+        height: viewportHeight ? `${viewportHeight}px` : '100dvh',
+        transform: offsetTop > 0 ? `translateY(${offsetTop}px)` : undefined,
+      }
+    : undefined;
+
+  const sharedToolStripProps = {
+    activeTool,
+    displayDrawingTool,
+    drawingColor: currentDrawingColor,
+    canUndoDrawing: undoDepth > 0,
+    isRecording,
+    isDrawingPopoverOpen: drawingPopover.isOpen,
+    isTextColorPopoverOpen: textColorPopover.isOpen,
+    onToolChange: handleSelectTool,
+    onActivateDrawingTool: handleActivateDrawingTool,
+    onToggleDrawingPopover: handleToggleDrawingPopover,
+    onUndoDrawing: handleUndoDrawing,
+    onToggleTextColorPopover: textColorPopover.toggle,
+    onTextCommand: handleTextCommand,
+    onImageUploadClick: () => imageInputRef.current?.click(),
+    onRecordToggle: isRecording ? stopRecording : startRecording,
+    drawingToolsRef: drawingPopover.toggleRef as React.RefObject<HTMLDivElement | null>,
+    textColorButtonRef: textColorPopover.toggleRef as React.RefObject<HTMLButtonElement | null>,
+    imageInputRef,
+    onImageUpload: handleImageUpload,
+  };
+
   return (
-    <div className="flex flex-col h-screen w-screen bg-paper dark:bg-paper-dark animate-fade-in">
+    <div
+      style={editorContainerStyle}
+      onTouchStart={handleEdgeTouchStart}
+      onTouchEnd={handleEdgeTouchEnd}
+      onTouchCancel={() => { edgeSwipeRef.current = null; }}
+      className={
+        isMobileView
+          ? 'fixed inset-x-0 top-0 flex flex-col w-full bg-paper dark:bg-paper-dark animate-fade-in overflow-hidden'
+          : 'flex flex-col h-[100dvh] w-full bg-paper dark:bg-paper-dark animate-fade-in overflow-hidden'
+      }
+    >
       <EditorToolbar
         title={currentNote.title}
         folderName={folderName}
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
-        activeTool={activeTool}
-        displayDrawingTool={displayDrawingTool}
-        drawingColor={currentDrawingColor}
-        canUndoDrawing={undoDepth > 0}
-        isRecording={isRecording}
-        isDrawingPopoverOpen={drawingPopover.isOpen}
-        isTextColorPopoverOpen={textColorPopover.isOpen}
         onBack={handleBack}
         onTitleChange={handleTitleChange}
-        onToolChange={handleSelectTool}
-        onActivateDrawingTool={handleActivateDrawingTool}
-        onToggleDrawingPopover={handleToggleDrawingPopover}
-        onUndoDrawing={handleUndoDrawing}
-        onToggleTextColorPopover={textColorPopover.toggle}
         onTogglePaperPopover={paperPopover.toggle}
-        onTextCommand={handleTextCommand}
-        onImageUploadClick={() => imageInputRef.current?.click()}
-        onRecordToggle={isRecording ? stopRecording : startRecording}
-        drawingToolsRef={drawingPopover.toggleRef as React.RefObject<HTMLDivElement | null>}
         paperToolsRef={paperPopover.toggleRef as React.RefObject<HTMLButtonElement | null>}
-        textColorButtonRef={textColorPopover.toggleRef as React.RefObject<HTMLButtonElement | null>}
-        imageInputRef={imageInputRef}
         isPaperPopoverOpen={paperPopover.isOpen}
+        showInlineToolStrip={!isMobileView}
         paperPopoverContent={
           <PaperOptionsPopover
             popoverRef={paperPopover.popoverRef}
+            isMobileView={isMobileView}
             paperColor={currentNote.paper_color}
             paperStyle={currentNote.paper_style}
             fontSize={currentNote.font_size}
             onPaperColorChange={handlePaperColorChange}
             onPaperStyleChange={handlePaperStyleChange}
             onFontSizeChange={handleFontSizeChange}
+            onClose={paperPopover.close}
           />
         }
-        onImageUpload={handleImageUpload}
+        {...sharedToolStripProps}
       />
 
       {drawingPopover.isOpen && (
@@ -688,9 +757,30 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         drawingColor={currentDrawingColor}
         strokeWidth={strokeWidth}
         isPopoverOpen={anyPopoverOpen}
+        isMobileView={isMobileView}
+        isKeyboardOpen={isKeyboardOpen}
+        viewportHeight={viewportHeight}
+        autoFocusOnMount={isBrandNewEmptyNote}
         onInteractionStart={() => setIsInteracting(true)}
         onInteractionEnd={() => setIsInteracting(false)}
       />
+
+      {isMobileView && (
+        <nav
+          aria-label="Editor tools"
+          className="shrink-0 z-20 bg-paper/95 dark:bg-paper-dark/95 backdrop-blur-md border-t border-chrome/70 dark:border-border-dark/70 shadow-[0_-4px_20px_-6px_rgba(15,23,42,0.08)] dark:shadow-[0_-4px_20px_-6px_rgba(0,0,0,0.4)]"
+          style={{
+            paddingBottom: isKeyboardOpen ? '4px' : 'max(4px, env(safe-area-inset-bottom))',
+          }}
+        >
+          <EditorToolStrip
+            {...sharedToolStripProps}
+            isMobileDock
+            isKeyboardOpen={isKeyboardOpen}
+            onDismissKeyboard={handleDismissKeyboard}
+          />
+        </nav>
+      )}
     </div>
   );
 };

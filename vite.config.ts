@@ -17,7 +17,7 @@ export default defineConfig(() => {
         VitePWA({
           registerType: 'autoUpdate',
           injectRegister: null,
-          includeAssets: ['icon-192.svg', 'icon-512.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'],
+          includeAssets: ['apple-touch-icon.png', 'icon-192.svg', 'icon-512.svg', 'icon-maskable.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'],
           manifest: false, // We use our own manifest.json in public/
           workbox: {
             cleanupOutdatedCaches: true,

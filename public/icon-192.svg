@@ -1,5 +1,14 @@
-<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'>
-  <rect width='192' height='192' rx='36' fill='#4A90E2'/>
-  <path d='M192 128L128 192H192V128Z' fill='white' fill-opacity='0.3'/>
+<svg xmlns='http://www.w3.org/2000/svg' width='192' height='192' viewBox='0 0 192 192'>
+  <defs>
+    <linearGradient id='bg' x1='0' y1='0' x2='1' y2='1'>
+      <stop offset='0%' stop-color='#5CA3F2'/>
+      <stop offset='100%' stop-color='#4A90E2'/>
+    </linearGradient>
+    <clipPath id='r'><rect width='192' height='192' rx='42'/></clipPath>
+  </defs>
+  <g clip-path='url(#r)'>
+    <rect width='192' height='192' fill='url(#bg)'/>
+    <path d='M192 127 L127 192 H192 Z' fill='white' fill-opacity='0.34'/>
+    <text x='93' y='129' text-anchor='middle' fill='white' font-family='Georgia, serif' font-weight='700' font-size='100'>N</text>
+  </g>
 </svg>
-

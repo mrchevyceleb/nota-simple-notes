@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useMemo } from 'react';
-import { DrawingPath, Point, Tool } from '../types';
+import { DrawingPath, Tool } from '../types';
 
 interface DrawingCanvasProps {
   paths: DrawingPath[];
@@ -18,73 +18,72 @@ interface DrawingCanvasProps {
 }
 
 const getPathBounds = (path: DrawingPath): { minY: number; maxY: number } => {
-    if (path.points.length === 0) return { minY: Infinity, maxY: -Infinity };
-    let minY = path.points[0].y;
-    let maxY = path.points[0].y;
-    for (let i = 1; i < path.points.length; i++) {
-        minY = Math.min(minY, path.points[i].y);
-        maxY = Math.max(maxY, path.points[i].y);
-    }
-    return { minY, maxY };
+  if (path.points.length === 0) return { minY: Infinity, maxY: -Infinity };
+  let minY = path.points[0].y;
+  let maxY = path.points[0].y;
+  for (let i = 1; i < path.points.length; i++) {
+    minY = Math.min(minY, path.points[i].y);
+    maxY = Math.max(maxY, path.points[i].y);
+  }
+  return { minY, maxY };
 };
 
 const getTransformedPath = (path: DrawingPath, yOffset: number): DrawingPath => {
   return {
     ...path,
     points: path.points.map(p => ({
-        x: p.x,
-        y: p.y - yOffset,
+      x: p.x,
+      y: p.y - yOffset,
     })),
   };
 };
 
 const drawSmoothedPath = (ctx: CanvasRenderingContext2D, path: DrawingPath) => {
-    if (!path || path.points.length < 1) return;
-    const { points } = path;
+  if (!path || path.points.length < 1) return;
+  const { points } = path;
 
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = path.strokeWidth;
-    
-    if (path.tool === Tool.Highlighter) {
-        ctx.globalCompositeOperation = 'multiply';
-        ctx.globalAlpha = 0.5;
-        ctx.strokeStyle = path.color;
-    } else {
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = path.color;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = path.strokeWidth;
+
+  if (path.tool === Tool.Highlighter) {
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha = 0.5;
+    ctx.strokeStyle = path.color;
+  } else {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = path.color;
+  }
+
+  if (points.length < 2) {
+    const p = points[0];
+    const radius = Math.max(1, path.strokeWidth / 2);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, 2 * Math.PI);
+    ctx.fillStyle = path.color;
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+
+    for (let i = 1; i < points.length - 2; i++) {
+      const c = (points[i].x + points[i + 1].x) / 2;
+      const d = (points[i].y + points[i + 1].y) / 2;
+      ctx.quadraticCurveTo(points[i].x, points[i].y, c, d);
     }
+    ctx.quadraticCurveTo(
+      points[points.length - 2].x,
+      points[points.length - 2].y,
+      points[points.length - 1].x,
+      points[points.length - 1].y
+    );
+    ctx.stroke();
+  }
 
-    if (points.length < 2) {
-        const p = points[0];
-        const radius = path.strokeWidth / 2;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, radius, 0, 2 * Math.PI);
-        ctx.fillStyle = path.color;
-        ctx.fill();
-    } else {
-        ctx.beginPath();
-        ctx.moveTo(points[0].x, points[0].y);
-
-        for (let i = 1; i < points.length - 2; i++) {
-            const c = (points[i].x + points[i + 1].x) / 2;
-            const d = (points[i].y + points[i + 1].y) / 2;
-            ctx.quadraticCurveTo(points[i].x, points[i].y, c, d);
-        }
-        ctx.quadraticCurveTo(
-            points[points.length - 2].x,
-            points[points.length - 2].y,
-            points[points.length - 1].x,
-            points[points.length - 1].y
-        );
-        ctx.stroke();
-    }
-
-    ctx.restore();
+  ctx.restore();
 };
-
 
 const pointToSegmentDistance = (
   px: number,
@@ -149,83 +148,78 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
 }) => {
   const staticCanvasRef = useRef<HTMLCanvasElement>(null);
   const drawingCanvasRef = useRef<HTMLCanvasElement>(null);
-  
+
   const isDrawingRef = useRef(false);
+  const drawingPointerIdRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
+  const strokeStartedAtRef = useRef<number>(0);
   const currentPathRef = useRef<DrawingPath | null>(null);
+  const lastLocalPointRef = useRef<{ x: number; y: number } | null>(null);
+  const lastMidPointRef = useRef<{ x: number; y: number } | null>(null);
   const lastEraserPointRef = useRef<{ x: number; y: number } | null>(null);
 
   const visiblePaths = useMemo(() => {
     return paths.filter(path => {
-        const { minY, maxY } = getPathBounds(path);
-        // Check for overlap between path's vertical bounds and this canvas segment's bounds
-        return maxY >= yOffset && minY <= yOffset + height;
+      const { minY, maxY } = getPathBounds(path);
+      return maxY >= yOffset && minY <= yOffset + height;
     });
   }, [paths, yOffset, height]);
 
   const transformedVisiblePaths = useMemo(() => {
     return visiblePaths.map(path => ({
-        originalId: path.id,
-        ...getTransformedPath(path, yOffset)
+      originalId: path.id,
+      ...getTransformedPath(path, yOffset),
     }));
   }, [visiblePaths, yOffset]);
 
-
-  // This effect handles rendering committed paths to the static canvas.
+  // Render committed paths to the static canvas (rounded pixel sizing prevents DPR thrash on Android)
   useEffect(() => {
     const dpr = window.devicePixelRatio || 1;
     const staticCanvas = staticCanvasRef.current;
     const staticCtx = staticCanvas?.getContext('2d');
-    
+
     if (!staticCanvas || !staticCtx) return;
 
-    // A resize clears the canvas, so we always need to redraw everything.
-    const needsStaticResize = staticCanvas.width !== width * dpr || staticCanvas.height !== height * dpr;
-    if (needsStaticResize) {
-        staticCanvas.width = width * dpr;
-        staticCanvas.height = height * dpr;
-        staticCanvas.style.width = `${width}px`;
-        staticCanvas.style.height = `${height}px`;
-        staticCtx.scale(dpr, dpr);
+    const targetW = Math.max(1, Math.round(width * dpr));
+    const targetH = Math.max(1, Math.round(height * dpr));
+    if (staticCanvas.width !== targetW || staticCanvas.height !== targetH) {
+      staticCanvas.width = targetW;
+      staticCanvas.height = targetH;
+      staticCanvas.style.width = `${width}px`;
+      staticCanvas.style.height = `${height}px`;
     }
-    
+
+    staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     staticCtx.clearRect(0, 0, width, height);
-    
+
     transformedVisiblePaths.forEach(path => {
-        drawSmoothedPath(staticCtx, path);
+      drawSmoothedPath(staticCtx, path);
     });
-    
   }, [transformedVisiblePaths, width, height]);
 
-  // This effect solely handles resizing of the temporary drawing canvas.
+  // Resize temporary live drawing canvas cleanly
   useEffect(() => {
     const dpr = window.devicePixelRatio || 1;
     const drawingCanvas = drawingCanvasRef.current;
     if (!drawingCanvas) return;
-    
-    const needsResize = drawingCanvas.width !== width * dpr || drawingCanvas.height !== height * dpr;
-    
-    if (needsResize) {
-        const ctx = drawingCanvas.getContext('2d');
-        drawingCanvas.width = width * dpr;
-        drawingCanvas.height = height * dpr;
-        drawingCanvas.style.width = `${width}px`;
-        drawingCanvas.style.height = `${height}px`;
-        ctx?.scale(dpr, dpr);
+
+    const targetW = Math.max(1, Math.round(width * dpr));
+    const targetH = Math.max(1, Math.round(height * dpr));
+    if (drawingCanvas.width !== targetW || drawingCanvas.height !== targetH) {
+      drawingCanvas.width = targetW;
+      drawingCanvas.height = targetH;
+      drawingCanvas.style.width = `${width}px`;
+      drawingCanvas.style.height = `${height}px`;
     }
+    const ctx = drawingCanvas.getContext('2d');
+    ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
   }, [width, height]);
 
-  // FIX: Implemented a critical memory management enhancement. This cleanup function
-  // runs when the component unmounts (e.g., when switching notes).
+  // Release GPU backing stores immediately on unmount
   useEffect(() => {
     return () => {
       const staticCanvas = staticCanvasRef.current;
       const drawingCanvas = drawingCanvasRef.current;
-
-      // By resizing the canvases to a minimal 1x1 size, we signal to the browser
-      // that the large backing stores (the actual pixel data in memory, which can be
-      // hundreds of MB) are no longer needed and can be garbage collected immediately.
-      // This prevents the "lingering ghost" memory issue that caused performance to
-      // degrade across the entire session.
       if (staticCanvas) {
         staticCanvas.width = 1;
         staticCanvas.height = 1;
@@ -235,13 +229,53 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
         drawingCanvas.height = 1;
       }
     };
-  }, []); // Empty dependency array ensures this runs only on mount and unmount.
+  }, []);
+
+  const clearLiveCanvas = () => {
+    const canvas = drawingCanvasRef.current;
+    const drawingCtx = canvas?.getContext('2d');
+    if (drawingCtx) {
+      const dpr = window.devicePixelRatio || 1;
+      drawingCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawingCtx.clearRect(0, 0, width, height);
+    }
+  };
+
+  const finishStroke = (commit: boolean) => {
+    if (!isDrawingRef.current) return;
+    isDrawingRef.current = false;
+
+    const pointerId = drawingPointerIdRef.current;
+    drawingPointerIdRef.current = null;
+    const canvas = drawingCanvasRef.current;
+    if (pointerId !== null && canvas?.hasPointerCapture?.(pointerId)) {
+      try {
+        canvas.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore if capture already released
+      }
+    }
+
+    if (commit && currentPathRef.current && currentPathRef.current.points.length > 0) {
+      onPathAdd(currentPathRef.current);
+    }
+
+    clearLiveCanvas();
+    currentPathRef.current = null;
+    lastLocalPointRef.current = null;
+    lastMidPointRef.current = null;
+    lastEraserPointRef.current = null;
+    onDrawEnd?.();
+  };
 
   const eraseAlongSegment = (
     fromPt: { x: number; y: number },
-    toPt: { x: number; y: number }
+    toPt: { x: number; y: number },
+    isTouch: boolean
   ) => {
-    const eraserRadius = Math.max(12, strokeWidth * 2);
+    const eraserRadius = isTouch
+      ? Math.max(18, strokeWidth * 2.5)
+      : Math.max(12, strokeWidth * 2);
     const idsToDelete = new Set<string>();
     for (const path of transformedVisiblePaths) {
       const pts = path.points;
@@ -267,67 +301,98 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     event.stopPropagation();
-    onDrawStart?.();
+    activePointersRef.current.add(event.pointerId);
+
+    // Second finger touched down -> hand off cleanly to two-finger pan/pinch without leaving stray ink dots.
+    if (activePointersRef.current.size > 1) {
+      if (isDrawingRef.current) {
+        const isAccidentalStart =
+          Date.now() - strokeStartedAtRef.current < 180 &&
+          (currentPathRef.current?.points.length ?? 0) <= 6;
+        finishStroke(!isAccidentalStart);
+      }
+      return;
+    }
+
     const isPenEraser = event.pointerType === 'pen' && (event.button === 5 || (event.buttons & 32) === 32);
     if (event.button !== 0 && !isPenEraser) return;
-    
-    if (isPenEraser) event.preventDefault();
-    isDrawingRef.current = true;
-    
-    const activeTool = isPenEraser ? Tool.Eraser : tool;
 
+    if (isPenEraser) event.preventDefault();
     const canvas = drawingCanvasRef.current;
     if (!canvas) return;
+
+    try {
+      canvas.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointer id
+    }
+
+    onDrawStart?.();
+    isDrawingRef.current = true;
+    drawingPointerIdRef.current = event.pointerId;
+    strokeStartedAtRef.current = Date.now();
+
+    const activeTool = isPenEraser ? Tool.Eraser : tool;
     const rect = canvas.getBoundingClientRect();
     const invScale = scale > 0 ? 1 / scale : 1;
     const localPoint = {
-        x: (event.clientX - rect.left) * invScale,
-        y: (event.clientY - rect.top) * invScale,
+      x: (event.clientX - rect.left) * invScale,
+      y: (event.clientY - rect.top) * invScale,
     };
 
     if (activeTool === Tool.Eraser) {
       lastEraserPointRef.current = localPoint;
-      eraseAlongSegment(localPoint, localPoint);
+      eraseAlongSegment(localPoint, localPoint, event.pointerType === 'touch');
       return;
     }
+
     const absolutePoint = {
-        x: localPoint.x,
-        y: localPoint.y + yOffset,
+      x: localPoint.x,
+      y: localPoint.y + yOffset,
     };
 
     const newPath: DrawingPath = {
-      id: `path-${Date.now()}`,
+      id: `path-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       points: [absolutePoint],
-      color: color,
-      strokeWidth: strokeWidth,
+      color,
+      strokeWidth,
       tool: activeTool,
     };
     currentPathRef.current = newPath;
+    lastLocalPointRef.current = localPoint;
+    lastMidPointRef.current = localPoint;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    
+
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = newPath.strokeWidth;
-    
+
     if (newPath.tool === Tool.Highlighter) {
-        ctx.globalCompositeOperation = 'multiply';
-        ctx.globalAlpha = 0.5;
-        ctx.strokeStyle = newPath.color;
-    } else { // Pen
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = newPath.color;
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = newPath.color;
+      ctx.fillStyle = newPath.color;
+    } else {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = newPath.color;
+      ctx.fillStyle = newPath.color;
     }
 
-    // Start the path for the live drawing in local coordinates
+    // Immediate round dot feedback under finger for crisp taps/dots
     ctx.beginPath();
-    ctx.moveTo(localPoint.x, localPoint.y);
+    ctx.arc(localPoint.x, localPoint.y, Math.max(1, newPath.strokeWidth / 2), 0, 2 * Math.PI);
+    ctx.fill();
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isDrawingRef.current) return;
+    if (event.pointerId !== drawingPointerIdRef.current) return;
+    if (activePointersRef.current.size > 1) return;
 
     const canvas = drawingCanvasRef.current;
     if (!canvas) return;
@@ -335,67 +400,85 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     const rect = canvas.getBoundingClientRect();
     const invScale = scale > 0 ? 1 / scale : 1;
     const getLocalPoint = (e: { clientX: number; clientY: number }) => ({
-        x: (e.clientX - rect.left) * invScale,
-        y: (e.clientY - rect.top) * invScale,
+      x: (e.clientX - rect.left) * invScale,
+      y: (e.clientY - rect.top) * invScale,
     });
-    
-    const coalescedLocalPoints = (event.nativeEvent as PointerEvent).getCoalescedEvents?.().map(getLocalPoint) ?? [getLocalPoint(event)];
+
+    const nativeEvt = event.nativeEvent as PointerEvent;
+    const rawCoalesced = nativeEvt.getCoalescedEvents?.();
+    const coalescedLocalPoints =
+      rawCoalesced && rawCoalesced.length > 0
+        ? rawCoalesced.map(getLocalPoint)
+        : [getLocalPoint(event)];
     if (coalescedLocalPoints.length === 0) return;
-    
+
     const isPenEraser = event.pointerType === 'pen' && (event.buttons & 32) === 32;
     const activeTool = isPenEraser ? Tool.Eraser : tool;
 
     if (activeTool === Tool.Eraser) {
-        let prevPt = lastEraserPointRef.current ?? coalescedLocalPoints[0];
-        for (const localEraserPoint of coalescedLocalPoints) {
-            eraseAlongSegment(prevPt, localEraserPoint);
-            prevPt = localEraserPoint;
-        }
-        lastEraserPointRef.current = prevPt;
-        return;
+      let prevPt = lastEraserPointRef.current ?? coalescedLocalPoints[0];
+      const isTouch = event.pointerType === 'touch';
+      for (const localEraserPoint of coalescedLocalPoints) {
+        eraseAlongSegment(prevPt, localEraserPoint, isTouch);
+        prevPt = localEraserPoint;
+      }
+      lastEraserPointRef.current = prevPt;
+      return;
     }
 
     const ctx = canvas.getContext('2d');
     const path = currentPathRef.current;
     if (!ctx || !path) return;
 
-    // Convert local points to absolute for storage
-    const absolutePoints = coalescedLocalPoints.map(p => ({ x: p.x, y: p.y + yOffset }));
-    path.points.push(...absolutePoints);
+    // Filter sub-pixel finger jitter and smooth live strokes with midpoint quadratic curves
+    let prevPt = lastLocalPointRef.current ?? coalescedLocalPoints[0];
+    let prevMid = lastMidPointRef.current ?? prevPt;
+    const filtered: { x: number; y: number }[] = [];
 
-    // Draw new line segments immediately for lowest latency using local coordinates.
-    coalescedLocalPoints.forEach(point => {
-        ctx.lineTo(point.x, point.y);
-    });
-    
-    ctx.stroke();
-    // After stroking, we begin a new path starting from the last local point.
-    ctx.beginPath();
-    ctx.moveTo(coalescedLocalPoints[coalescedLocalPoints.length - 1].x, coalescedLocalPoints[coalescedLocalPoints.length - 1].y);
+    for (const pt of coalescedLocalPoints) {
+      if (Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y) < 0.65) continue;
+      filtered.push(pt);
+      const mid = { x: (prevPt.x + pt.x) / 2, y: (prevPt.y + pt.y) / 2 };
+      ctx.beginPath();
+      ctx.moveTo(prevMid.x, prevMid.y);
+      ctx.quadraticCurveTo(prevPt.x, prevPt.y, mid.x, mid.y);
+      ctx.stroke();
+      prevPt = pt;
+      prevMid = mid;
+    }
+
+    if (filtered.length > 0) {
+      lastLocalPointRef.current = prevPt;
+      lastMidPointRef.current = prevMid;
+      for (const pt of filtered) {
+        path.points.push({ x: pt.x, y: pt.y + yOffset });
+      }
+    }
   };
 
-  const handlePointerUp = () => {
-    if (!isDrawingRef.current) return;
-    isDrawingRef.current = false;
-    
-    if (currentPathRef.current && currentPathRef.current.points.length > 0) {
-      // Commit the completed path with absolute coordinates. (Pen/Highlighter only)
-      onPathAdd(currentPathRef.current);
-    }
+  const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(event.pointerId);
+    if (event.pointerId !== drawingPointerIdRef.current) return;
+    finishStroke(true);
+  };
 
-    const drawingCtx = drawingCanvasRef.current?.getContext('2d');
-    if (drawingCtx) {
-      // Clear the temporary drawing canvas.
-      drawingCtx.clearRect(0, 0, width, height);
-    }
+  const handlePointerCancel = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(event.pointerId);
+    if (event.pointerId !== drawingPointerIdRef.current) return;
+    const isShortAccidental =
+      Date.now() - strokeStartedAtRef.current < 160 &&
+      (currentPathRef.current?.points.length ?? 0) <= 5;
+    finishStroke(!isShortAccidental);
+  };
 
-    currentPathRef.current = null;
-    lastEraserPointRef.current = null;
-    onDrawEnd?.();
+  const handleLostPointerCapture = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(event.pointerId);
+    if (event.pointerId !== drawingPointerIdRef.current) return;
+    finishStroke(true);
   };
 
   return (
-     <div className={`absolute top-0 left-0 ${className}`} style={{ width, height: height + 1, top: `${yOffset}px` }}>
+    <div className={`absolute top-0 left-0 ${className}`} style={{ width, height: height + 1, top: `${yOffset}px` }}>
       <canvas ref={staticCanvasRef} className="absolute top-0 left-0 pointer-events-none" />
       <canvas
         ref={drawingCanvasRef}
@@ -403,10 +486,11 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
         onClick={(e) => e.stopPropagation()}
         onContextMenu={(e) => {
-          if (e.nativeEvent instanceof PointerEvent && e.nativeEvent.pointerType === 'pen') {
+          if (e.nativeEvent instanceof PointerEvent && (e.nativeEvent.pointerType === 'pen' || e.nativeEvent.pointerType === 'touch')) {
             e.preventDefault();
           }
         }}

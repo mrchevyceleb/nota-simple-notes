@@ -183,7 +183,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
         e.dataTransfer.effectAllowed = 'move';
     };
 
-    const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+    const [menu, setMenu] = useState<{ x: number; y: number; mobile: boolean } | null>(null);
     const pressTimer = useRef<number | null>(null);
     const pressOrigin = useRef<{ x: number; y: number } | null>(null);
     const longPressed = useRef(false);
@@ -217,7 +217,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
         pressTimer.current = window.setTimeout(() => {
             pressTimer.current = null;
             longPressed.current = true;
-            setMenu(origin);
+            setMenu({ ...origin, mobile: window.innerWidth < 768 });
         }, LONG_PRESS_MS);
     };
 
@@ -231,7 +231,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
     const handleContextMenu = (e: React.MouseEvent) => {
         e.preventDefault();
         cancelPress();
-        setMenu({ x: e.clientX, y: e.clientY });
+        setMenu({ x: e.clientX, y: e.clientY, mobile: window.innerWidth < 768 });
     };
 
     const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -310,10 +310,10 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
                 onClick={(e) => {
                     e.stopPropagation();
                     const rect = e.currentTarget.getBoundingClientRect();
-                    setMenu({ x: rect.left, y: rect.bottom + 4 });
+                    setMenu({ x: rect.left, y: rect.bottom + 4, mobile: window.innerWidth < 768 });
                 }}
-                className={`md:hidden note-action-btn absolute z-[1] p-1.5 rounded-lg text-charcoal/40 dark:text-text-dark/40 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all ${
-                    viewMode === 'grid' ? 'top-2.5 right-2' : 'top-1/2 -translate-y-1/2 right-2'
+                className={`md:hidden note-action-btn absolute z-[1] min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-charcoal/45 dark:text-text-dark/45 hover:text-charcoal dark:hover:text-text-dark hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all ${
+                    viewMode === 'grid' ? 'top-1.5 right-1' : 'top-1/2 -translate-y-1/2 right-1.5'
                 }`}
                 aria-label={`Note options for ${note.title || 'Untitled Note'}`}
             >
@@ -322,7 +322,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
 
             {/* Pinned indicator badge */}
             {note.is_pinned && (
-                <div className="absolute top-3 right-9 md:right-3 opacity-100 md:group-hover:opacity-0 transition-opacity duration-200 pointer-events-none">
+                <div className="absolute top-3 right-10 md:right-3 opacity-100 md:group-hover:opacity-0 transition-opacity duration-200 pointer-events-none">
                     <div className="p-1 bg-accent/12 rounded-lg">
                         {React.cloneElement(ICONS.pinFilled, { className: 'h-3.5 w-3.5 text-accent' })}
                     </div>
@@ -332,40 +332,83 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
             {menu && createPortal(
                 <>
                     <div
-                        className="fixed inset-0 z-[60]"
+                        className={`fixed inset-0 z-[60] ${menu.mobile ? 'bg-black/30 backdrop-blur-[2px] animate-fade-in' : ''}`}
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => { e.stopPropagation(); setMenu(null); }}
                         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu(null); }}
                     />
-                    <div
-                        ref={menuRef}
-                        role="menu"
-                        onKeyDown={handleMenuKeyDown}
-                        className="fixed z-[61] min-w-40 p-1.5 flex flex-col gap-1 rounded-2xl bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/50 dark:border-border-dark/50 animate-slide-in-down"
-                        style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 176)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 110)) }}
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => e.stopPropagation()}
-                        onContextMenu={(e) => e.stopPropagation()}
-                    >
-                        <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => { setMenu(null); onTogglePin(note.id, note.folderId); }}
-                            className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-charcoal dark:text-text-dark hover:bg-accent/10 transition-colors"
+                    {menu.mobile ? (
+                        <div
+                            ref={menuRef}
+                            role="menu"
+                            onKeyDown={handleMenuKeyDown}
+                            className="fixed bottom-0 inset-x-0 z-[61] mx-auto w-full max-w-md rounded-t-3xl bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-2xl border-t border-chrome/60 dark:border-border-dark/60 px-4 pt-2.5 animate-slide-in-up flex flex-col gap-1.5"
+                            style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            onContextMenu={(e) => e.stopPropagation()}
                         >
-                            {React.cloneElement(note.is_pinned ? ICONS.pinFilled : ICONS.pin, { className: 'h-4 w-4' })}
-                            {note.is_pinned ? 'Unpin note' : 'Pin note'}
-                        </button>
-                        <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => { setMenu(null); onDelete(); }}
-                            className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-coral hover:bg-coral/10 transition-colors"
+                            <div className="w-10 h-1 rounded-full bg-charcoal/15 dark:bg-text-dark/20 mx-auto mb-1.5" aria-hidden="true" />
+                            <p className="text-xs font-semibold text-charcoal/50 dark:text-text-dark/50 px-3 pb-1 truncate">
+                                {note.title || 'Untitled Note'}
+                            </p>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => { setMenu(null); onTogglePin(note.id, note.folderId); }}
+                                className="flex items-center gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-medium text-charcoal dark:text-text-dark hover:bg-accent/10 active:scale-[0.99] transition-all"
+                            >
+                                {React.cloneElement(note.is_pinned ? ICONS.pinFilled : ICONS.pin, { className: 'h-5 w-5 text-accent' })}
+                                {note.is_pinned ? 'Unpin note' : 'Pin note'}
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => { setMenu(null); onDelete(); }}
+                                className="flex items-center gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-medium text-coral hover:bg-coral/10 active:scale-[0.99] transition-all"
+                            >
+                                {React.cloneElement(ICONS.trash, { className: 'h-5 w-5' })}
+                                Delete note
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setMenu(null)}
+                                className="mt-1 min-h-[46px] rounded-2xl bg-chrome/45 dark:bg-border-dark/50 text-sm font-semibold text-charcoal dark:text-text-dark active:scale-[0.99] transition-all"
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                    ) : (
+                        <div
+                            ref={menuRef}
+                            role="menu"
+                            onKeyDown={handleMenuKeyDown}
+                            className="fixed z-[61] min-w-40 p-1.5 flex flex-col gap-1 rounded-2xl bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-md shadow-xl border border-chrome/50 dark:border-border-dark/50 animate-slide-in-down"
+                            style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 176)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 110)) }}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            onContextMenu={(e) => e.stopPropagation()}
                         >
-                            {React.cloneElement(ICONS.trash, { className: 'h-4 w-4' })}
-                            Delete note
-                        </button>
-                    </div>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => { setMenu(null); onTogglePin(note.id, note.folderId); }}
+                                className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-charcoal dark:text-text-dark hover:bg-accent/10 transition-colors"
+                            >
+                                {React.cloneElement(note.is_pinned ? ICONS.pinFilled : ICONS.pin, { className: 'h-4 w-4' })}
+                                {note.is_pinned ? 'Unpin note' : 'Pin note'}
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => { setMenu(null); onDelete(); }}
+                                className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-coral hover:bg-coral/10 transition-colors"
+                            >
+                                {React.cloneElement(ICONS.trash, { className: 'h-4 w-4' })}
+                                Delete note
+                            </button>
+                        </div>
+                    )}
                 </>,
                 document.body
             )}
@@ -407,7 +450,17 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
     const [nowMs, setNowMs] = useState(() => Date.now());
     const confirmationModalRef = useRef<HTMLDivElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const mobileSearchInputRef = useRef<HTMLInputElement>(null);
     useOnClickOutside(confirmationModalRef, () => setNoteToDelete(null));
+
+    const handleMobileSearchFocus = () => {
+        const input = [mobileSearchInputRef.current, searchInputRef.current].find(
+            (el): el is HTMLInputElement => Boolean(el && el.offsetParent !== null)
+        );
+        if (!input) return;
+        input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        input.focus();
+    };
 
     useEffect(() => {
         const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
@@ -471,14 +524,17 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
 
     return (
         <>
-            <div className="px-4 pb-8 sm:px-6 lg:px-8 w-full animate-slide-in-right">
-                <header className="sticky top-0 bg-paper/90 dark:bg-paper-dark/90 backdrop-blur-md z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 mb-6 sm:mb-8 border-b border-chrome/60 dark:border-border-dark/60 space-y-2.5 sm:space-y-0">
+            <div className="px-4 pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pb-8 sm:px-6 lg:px-8 w-full animate-slide-in-right">
+                <header
+                    className="sticky top-0 bg-paper/92 dark:bg-paper-dark/92 backdrop-blur-md z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 pb-3 sm:pb-4 mb-5 sm:mb-8 border-b border-chrome/60 dark:border-border-dark/60 space-y-2.5 sm:space-y-0"
+                    style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}
+                >
                     <div className="flex items-center justify-between gap-2 sm:gap-4">
-                        <div className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0">
+                        <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
                             <button
                                 type="button"
                                 onClick={onMenuClick}
-                                className="p-2 -ml-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all md:hidden shrink-0"
+                                className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all md:hidden shrink-0"
                                 aria-label="Open menu"
                             >
                                 {ICONS.menu}
@@ -498,7 +554,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
                                     placeholder="Search notes..."
                                     value={searchQuery}
                                     onChange={(e) => onSearchChange(e.target.value)}
-                                    className="w-full bg-chrome/45 dark:bg-charcoal-dark/60 border border-chrome/60 dark:border-border-dark/50 rounded-xl pl-9 pr-12 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent/60 transition-all placeholder:text-charcoal/40 dark:placeholder:text-text-dark/40"
+                                    className="w-full bg-chrome/45 dark:bg-charcoal-dark/60 border border-chrome/60 dark:border-border-dark/50 rounded-xl pl-9 pr-12 py-2 text-base md:text-sm focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent/60 transition-all placeholder:text-charcoal/40 dark:placeholder:text-text-dark/40"
                                 />
                                 {searchQuery ? (
                                     <button
@@ -523,7 +579,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
                             <button
                                 type="button"
                                 onClick={onToggleViewMode}
-                                className="p-2.5 rounded-xl text-charcoal/55 dark:text-text-dark/55 hover:bg-black/5 dark:hover:bg-white/10 hover:text-charcoal dark:hover:text-text-dark active:scale-90 transition-all"
+                                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-charcoal/60 dark:text-text-dark/60 hover:bg-black/5 dark:hover:bg-white/10 hover:text-charcoal dark:hover:text-text-dark active:scale-90 transition-all"
                                 aria-label={`Switch to ${viewMode === 'grid' ? 'list' : 'grid'} view`}
                                 title={`Switch to ${viewMode === 'grid' ? 'list' : 'grid'} view`}
                             >
@@ -533,34 +589,35 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
                                 type="button"
                                 onClick={onAddNote}
                                 aria-label="New Note"
-                                className="bg-accent hover:bg-accent/90 text-white font-semibold py-2 sm:py-2.5 px-3 sm:px-4 rounded-xl flex items-center gap-1.5 sm:gap-2 transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] shrink-0"
+                                className="hidden md:flex bg-accent hover:bg-accent/90 text-white font-semibold py-2.5 px-4 rounded-xl items-center gap-2 transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] shrink-0"
                             >
                                 {React.cloneElement(ICONS.plus, { className: 'h-5 w-5' })}
-                                <span className="font-sans text-sm hidden sm:inline">New Note</span>
+                                <span className="font-sans text-sm">New Note</span>
                             </button>
                         </div>
                     </div>
 
-                    {/* Dedicated crisp mobile search bar */}
+                    {/* Dedicated crisp mobile search bar (16px font prevents iOS Safari focus auto-zoom) */}
                     <div className="relative sm:hidden">
-                        <span className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-charcoal/40 dark:text-text-dark/40">
+                        <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-charcoal/40 dark:text-text-dark/40">
                             {React.cloneElement(ICONS.search, { className: 'h-4 w-4' })}
                         </span>
                         <input
+                            ref={mobileSearchInputRef}
                             type="text"
                             inputMode="search"
                             enterKeyHint="search"
                             placeholder="Search notes..."
                             value={searchQuery}
                             onChange={(e) => onSearchChange(e.target.value)}
-                            className="w-full bg-chrome/45 dark:bg-charcoal-dark/60 border border-chrome/60 dark:border-border-dark/50 rounded-xl pl-9 pr-9 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent/60 transition-all placeholder:text-charcoal/40 dark:placeholder:text-text-dark/40"
+                            className="w-full min-h-[44px] bg-chrome/45 dark:bg-charcoal-dark/60 border border-chrome/60 dark:border-border-dark/50 rounded-xl pl-10 pr-10 py-2 text-base focus:outline-none focus:ring-2 focus:ring-accent/45 focus:border-accent/60 transition-all placeholder:text-charcoal/40 dark:placeholder:text-text-dark/40"
                         />
                         {searchQuery && (
                             <button
                                 type="button"
                                 onClick={() => onSearchChange('')}
                                 aria-label="Clear search"
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-charcoal/45"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-charcoal/50"
                             >
                                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                                     <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -629,6 +686,45 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
                         )}
                     </div>
                 )}
+            </div>
+
+            {/* Mobile one-thumb floating bottom dock */}
+            <div
+                className="md:hidden fixed inset-x-0 bottom-0 z-20 pointer-events-none px-4"
+                style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+            >
+                <div className="flex items-center justify-between gap-3 max-w-md mx-auto">
+                    <div className="pointer-events-auto inline-flex items-center bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-lg rounded-full shadow-[0_8px_24px_-6px_rgba(15,23,42,0.18)] dark:shadow-[0_8px_24px_-6px_rgba(0,0,0,0.6)] border border-chrome/75 dark:border-border-dark/75 p-1">
+                        <button
+                            type="button"
+                            onClick={onMenuClick}
+                            aria-label="Open folders"
+                            className="min-h-[44px] px-3.5 rounded-full flex items-center gap-1.5 text-sm font-semibold text-charcoal dark:text-text-dark hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all"
+                        >
+                            <span className="text-accent">{React.cloneElement(ICONS.folder, { className: 'h-4 w-4' })}</span>
+                            <span>Folders</span>
+                        </button>
+                        <div className="h-5 w-px bg-chrome/70 dark:bg-border-dark/70" />
+                        <button
+                            type="button"
+                            onClick={handleMobileSearchFocus}
+                            aria-label="Focus search"
+                            className="min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center text-charcoal/75 dark:text-text-dark/80 hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all"
+                        >
+                            {React.cloneElement(ICONS.search, { className: 'h-5 w-5' })}
+                        </button>
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={onAddNote}
+                        aria-label="New Note"
+                        className="pointer-events-auto min-h-[52px] px-5 rounded-full bg-accent hover:bg-accent/95 text-white font-sans font-semibold text-[15px] flex items-center gap-2 shadow-[0_8px_24px_-4px_rgba(74,144,226,0.55)] active:scale-95 transition-all"
+                    >
+                        {React.cloneElement(ICONS.plus, { className: 'h-5 w-5' })}
+                        <span>New Note</span>
+                    </button>
+                </div>
             </div>
 
             {noteToDelete && (
