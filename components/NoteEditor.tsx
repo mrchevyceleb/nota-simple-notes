@@ -55,14 +55,32 @@ const debounce = <T extends (...args: any[]) => any,>(func: T, delay: number) =>
   return debounced;
 };
 
-const areNotesEqual = (a: Note, b: Note) => {
-  if (!a || !b) return false;
-  return a.title === b.title &&
-    a.paper_style === b.paper_style &&
-    a.paper_color === b.paper_color &&
-    a.font_size === b.font_size &&
-    JSON.stringify(a.content) === JSON.stringify(b.content);
+const canonicalStringify = (value: unknown): string => {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(item => (item === undefined ? 'null' : canonicalStringify(item))).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalStringify(v)}`).join(',')}}`;
 };
+
+type DrawingUndoEntry = {
+  block: CanvasDrawingBlock;
+  nextNonDrawingId: string | null;
+};
+
+const noteFingerprint = (n: Note): string =>
+  canonicalStringify({
+    title: n.title,
+    paper_style: n.paper_style,
+    paper_color: n.paper_color,
+    font_size: n.font_size,
+    content: n.content,
+  });
 
 const defaultCanvasBlock = (): CanvasBlock[] => [{
   id: `text-${Date.now()}`,
@@ -119,7 +137,9 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   const [undoDepth, setUndoDepth] = useState(0);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
-  const drawingUndoStackRef = useRef<CanvasDrawingBlock[][]>([]);
+  const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
+  const lastSeenNotePropRef = useRef<Note>(note);
+  const pendingLocalFingerprintsRef = useRef<Set<string>>(new Set());
   const clearCancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const clearConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -143,6 +163,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     }
 
     const promise = (async () => {
+      pendingLocalFingerprintsRef.current.add(noteFingerprint(noteToSave));
       let ok = false;
       try {
         ok = await onUpdateNoteRef.current(noteToSave);
@@ -221,20 +242,34 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
 
   useEffect(() => {
     if (isInteracting || saveStatus !== 'saved') return;
-    if (!areNotesEqual(note, currentNote)) {
-      const newContent = isLegacyContent(note.content)
-        ? migrateLegacyToCanvas(note.content, getDefaultCanvasWidth())
-        : note.content as CanvasBlock[];
-      const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
-      const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
-      if (JSON.stringify(prevDrawings) !== JSON.stringify(nextDrawings)) {
-        drawingUndoStackRef.current = [];
-        setUndoDepth(0);
-      }
-      const nextNote = { ...note, content: newContent };
-      draftRef.current = nextNote;
-      setCurrentNote(nextNote);
+    if (note === lastSeenNotePropRef.current) return;
+    lastSeenNotePropRef.current = note;
+
+    const newContent = isLegacyContent(note.content)
+      ? migrateLegacyToCanvas(note.content, getDefaultCanvasWidth())
+      : note.content as CanvasBlock[];
+    const incomingNote = { ...note, content: newContent };
+    const incomingFp = noteFingerprint(incomingNote);
+    const draftFp = noteFingerprint(draftRef.current);
+
+    if (incomingFp === draftFp) {
+      pendingLocalFingerprintsRef.current.clear();
+      return;
     }
+    if (pendingLocalFingerprintsRef.current.has(incomingFp)) {
+      pendingLocalFingerprintsRef.current.delete(incomingFp);
+      return;
+    }
+
+    pendingLocalFingerprintsRef.current.clear();
+    const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
+    const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
+    if (canonicalStringify(prevDrawings) !== canonicalStringify(nextDrawings)) {
+      drawingUndoStackRef.current = [];
+      setUndoDepth(0);
+    }
+    draftRef.current = incomingNote;
+    setCurrentNote(incomingNote);
   }, [note, isInteracting, saveStatus]);
 
   const canvasBlocks = currentNote.content as CanvasBlock[];
@@ -256,16 +291,33 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   };
 
   const pushDrawingUndoSnapshot = useCallback(() => {
-    const currentDrawings = (draftRef.current.content as CanvasBlock[])
-      .filter((b): b is CanvasDrawingBlock => b.type === 'canvas-drawing')
-      .map(b => ({ ...b, paths: [...b.paths] }));
-    drawingUndoStackRef.current = [...drawingUndoStackRef.current.slice(-49), currentDrawings];
+    const blocks = draftRef.current.content as CanvasBlock[];
+    const snapshot: DrawingUndoEntry[] = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.type === 'canvas-drawing') {
+        let nextNonDrawingId: string | null = null;
+        for (let j = i + 1; j < blocks.length; j++) {
+          if (blocks[j].type !== 'canvas-drawing') {
+            nextNonDrawingId = blocks[j].id;
+            break;
+          }
+        }
+        snapshot.push({
+          block: { ...b, paths: [...b.paths] },
+          nextNonDrawingId,
+        });
+      }
+    }
+    drawingUndoStackRef.current = [...drawingUndoStackRef.current.slice(-49), snapshot];
     setUndoDepth(drawingUndoStackRef.current.length);
   }, []);
 
   useEffect(() => {
     drawingUndoStackRef.current = [];
     setUndoDepth(0);
+    lastSeenNotePropRef.current = note;
+    pendingLocalFingerprintsRef.current.clear();
   }, [note.id]);
 
   const handleBlockUpdate = useCallback((block: CanvasBlock) => {
@@ -290,8 +342,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
   }, [pushDrawingUndoSnapshot, updateNote]);
 
   const handleBlockDelete = useCallback((blockId: string) => {
+    const deletingBlock = (draftRef.current.content as CanvasBlock[]).find(b => b.id === blockId);
+    if (deletingBlock?.type === 'canvas-drawing') {
+      pushDrawingUndoSnapshot();
+    }
     updateNote(prev => ({ ...prev, content: (prev.content as CanvasBlock[]).filter(b => b.id !== blockId) }));
-  }, [updateNote]);
+  }, [pushDrawingUndoSnapshot, updateNote]);
 
   const handlePaperStyleChange = (style: PaperStyle) => {
     updateNote(prev => ({ ...prev, paper_style: style }));
@@ -314,7 +370,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
 
   const handleSelectTool = useCallback((tool: Tool) => {
     setActiveTool(tool);
-    if (tool === Tool.Pen || tool === Tool.Highlighter || tool === Tool.Eraser) {
+    if (tool === Tool.Pen || tool === Tool.Highlighter) {
       setLastDrawingTool(tool);
     }
   }, []);
@@ -339,12 +395,22 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
 
   const handleUndoDrawing = useCallback(() => {
     if (drawingUndoStackRef.current.length === 0) return;
-    const previousDrawings = drawingUndoStackRef.current[drawingUndoStackRef.current.length - 1];
+    const snapshot = drawingUndoStackRef.current[drawingUndoStackRef.current.length - 1];
     drawingUndoStackRef.current = drawingUndoStackRef.current.slice(0, -1);
     setUndoDepth(drawingUndoStackRef.current.length);
     updateNote(prev => {
-      const nonDrawings = (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing');
-      return { ...prev, content: [...nonDrawings, ...previousDrawings] };
+      const restored: CanvasBlock[] = (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing');
+      for (const entry of snapshot) {
+        if (entry.nextNonDrawingId) {
+          const insertIdx = restored.findIndex(b => b.id === entry.nextNonDrawingId);
+          if (insertIdx >= 0) {
+            restored.splice(insertIdx, 0, entry.block);
+            continue;
+          }
+        }
+        restored.push(entry.block);
+      }
+      return { ...prev, content: restored };
     });
   }, [updateNote]);
 
@@ -456,7 +522,9 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
     textColorPopover.close();
   };
 
-  const currentDrawingColor = activeTool === Tool.Highlighter ? highlighterColor : penColor;
+  const isDrawingActive = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
+  const displayDrawingTool = isDrawingActive ? activeTool : lastDrawingTool;
+  const currentDrawingColor = displayDrawingTool === Tool.Highlighter ? highlighterColor : penColor;
 
   return (
     <div className="flex flex-col h-screen w-screen bg-paper dark:bg-paper-dark animate-fade-in">
@@ -466,6 +534,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, onBack, onUpd
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
         activeTool={activeTool}
+        displayDrawingTool={displayDrawingTool}
         drawingColor={currentDrawingColor}
         canUndoDrawing={undoDepth > 0}
         isRecording={isRecording}

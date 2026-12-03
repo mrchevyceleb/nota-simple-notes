@@ -8,6 +8,7 @@ interface EditorToolbarProps {
   saveStatus: 'saved' | 'saving' | 'error';
   onRetrySave?: () => void;
   activeTool: Tool;
+  displayDrawingTool: Tool;
   drawingColor: string;
   canUndoDrawing: boolean;
   isRecording: boolean;
@@ -39,6 +40,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
   saveStatus,
   onRetrySave,
   activeTool,
+  displayDrawingTool,
   drawingColor,
   canUndoDrawing,
   isRecording,
@@ -129,11 +131,11 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
       </div>
 
       <div className="border-t border-chrome/60 dark:border-border-dark/60">
-        <div className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-0.5 sm:gap-1.5 px-1.5 sm:px-3 py-1.5 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => onToolChange(Tool.Text)}
-            className={`p-2.5 sm:p-2.5 rounded-xl transition-all active:scale-90 shrink-0 ${
+            className={`p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl transition-all active:scale-90 shrink-0 ${
               activeTool === Tool.Text
                 ? 'bg-accent/15 text-accent ring-1 ring-accent/25 dark:bg-accent/25'
                 : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'
@@ -155,21 +157,27 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
             <button
               type="button"
               onClick={onActivateDrawingTool}
-              className="pl-2.5 pr-1.5 py-2.5 rounded-l-xl active:scale-95 transition-transform flex items-center"
+              className="pl-2 pr-1 sm:pl-2.5 sm:pr-1.5 py-1.5 sm:py-2.5 min-h-[36px] rounded-l-xl active:scale-95 transition-transform flex items-center"
               aria-label="Draw"
-              title={isDrawingToolActive ? 'Open drawing options' : 'Switch to drawing mode'}
+              title={
+                isDrawingToolActive
+                  ? 'Open drawing options'
+                  : displayDrawingTool === Tool.Highlighter
+                    ? 'Switch to highlighter'
+                    : 'Switch to pen'
+              }
             >
-              {activeTool === Tool.Eraser ? ICONS.eraser : activeTool === Tool.Highlighter ? ICONS.highlighter : ICONS.pen}
+              {displayDrawingTool === Tool.Eraser ? ICONS.eraser : displayDrawingTool === Tool.Highlighter ? ICONS.highlighter : ICONS.pen}
             </button>
             <button
               type="button"
               onClick={onToggleDrawingPopover}
-              className="pl-1 pr-2 py-2.5 rounded-r-xl active:scale-95 transition-transform flex items-center gap-1 border-l border-current/15"
+              className="pl-1 pr-1.5 sm:pl-1 sm:pr-2 py-1.5 sm:py-2.5 min-h-[36px] rounded-r-xl active:scale-95 transition-transform flex items-center gap-0.5 sm:gap-1 border-l border-current/15"
               aria-label="Drawing tools"
               aria-expanded={isDrawingPopoverOpen}
               title="Drawing tools & ink options"
             >
-              {activeTool !== Tool.Eraser && (
+              {displayDrawingTool !== Tool.Eraser && (
                 <span
                   className="h-2.5 w-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/25 shrink-0"
                   style={{ backgroundColor: drawingColor }}
@@ -186,7 +194,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
               type="button"
               onClick={onUndoDrawing}
               disabled={!canUndoDrawing}
-              className="p-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 disabled:opacity-35 disabled:cursor-not-allowed transition-all shrink-0 text-charcoal dark:text-text-dark"
+              className="p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 disabled:opacity-35 disabled:cursor-not-allowed transition-all shrink-0 text-charcoal dark:text-text-dark"
               aria-label="Undo last stroke"
               title="Undo last stroke (Ctrl/Cmd+Z)"
             >
@@ -196,24 +204,24 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
             </button>
           )}
 
-          <div className="h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0" />
+          <div className="h-5 sm:h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0" />
 
           {activeTool === Tool.Text && (
             <>
-              <button type="button" aria-label="Bold" title="Bold" onMouseDown={(e) => { e.preventDefault(); onTextCommand('bold'); }} className="p-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark">{ICONS.bold}</button>
-              <button type="button" aria-label="Italic" title="Italic" onMouseDown={(e) => { e.preventDefault(); onTextCommand('italic'); }} className="p-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark">{ICONS.italic}</button>
-              <button type="button" aria-label="Strikethrough" title="Strikethrough" onMouseDown={(e) => { e.preventDefault(); onTextCommand('strikeThrough'); }} className="p-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark">{ICONS.strikethrough}</button>
-              <button type="button" aria-label="Text color" title="Text color" ref={textColorButtonRef} onMouseDown={(e) => { e.preventDefault(); onToggleTextColorPopover(); }} className={`p-2.5 rounded-xl active:scale-90 transition-all shrink-0 ${isTextColorPopoverOpen ? 'bg-accent/15 text-accent dark:bg-accent/25' : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'}`}>{ICONS.textColor}</button>
-              <button type="button" aria-label="Bullet list" title="Bullet list" onMouseDown={(e) => { e.preventDefault(); onTextCommand('insertUnorderedList'); }} className="p-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark">{ICONS.bulletList}</button>
+              <button type="button" aria-label="Bold" title="Bold" onMouseDown={(e) => { e.preventDefault(); onTextCommand('bold'); }} className="p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark">{ICONS.bold}</button>
+              <button type="button" aria-label="Italic" title="Italic" onMouseDown={(e) => { e.preventDefault(); onTextCommand('italic'); }} className="p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark">{ICONS.italic}</button>
+              <button type="button" aria-label="Strikethrough" title="Strikethrough" onMouseDown={(e) => { e.preventDefault(); onTextCommand('strikeThrough'); }} className="p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark">{ICONS.strikethrough}</button>
+              <button type="button" aria-label="Text color" title="Text color" ref={textColorButtonRef} onMouseDown={(e) => { e.preventDefault(); onToggleTextColorPopover(); }} className={`p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 ${isTextColorPopoverOpen ? 'bg-accent/15 text-accent dark:bg-accent/25' : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'}`}>{ICONS.textColor}</button>
+              <button type="button" aria-label="Bullet list" title="Bullet list" onMouseDown={(e) => { e.preventDefault(); onTextCommand('insertUnorderedList'); }} className="p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark">{ICONS.bulletList}</button>
 
-              <div className="h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0" />
+              <div className="h-5 sm:h-6 w-px bg-chrome/70 dark:bg-border-dark/70 mx-0.5 shrink-0" />
             </>
           )}
 
-          <button type="button" onClick={onImageUploadClick} className="p-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark" aria-label="Add image" title="Add image">{ICONS.image}</button>
+          <button type="button" onClick={onImageUploadClick} className="p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 active:scale-90 transition-all shrink-0 text-charcoal dark:text-text-dark" aria-label="Add image" title="Add image">{ICONS.image}</button>
           <input type="file" accept="image/*" ref={imageInputRef} onChange={onImageUpload} className="hidden" />
 
-          <button type="button" onClick={onRecordToggle} className={`p-2.5 rounded-xl active:scale-90 transition-all shrink-0 ${isRecording ? 'text-coral bg-coral/10 pulse-rec-animation' : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'}`} aria-label={isRecording ? 'Stop recording' : 'Start recording'} title={isRecording ? 'Stop recording' : 'Voice memo'}>
+          <button type="button" onClick={onRecordToggle} className={`p-1.5 sm:p-2.5 min-h-[36px] min-w-[32px] flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 ${isRecording ? 'text-coral bg-coral/10 pulse-rec-animation' : 'hover:bg-black/5 dark:hover:bg-white/10 text-charcoal dark:text-text-dark'}`} aria-label={isRecording ? 'Stop recording' : 'Start recording'} title={isRecording ? 'Stop recording' : 'Voice memo'}>
             {isRecording ? ICONS.stop : ICONS.mic}
           </button>
         </div>

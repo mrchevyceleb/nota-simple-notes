@@ -52,7 +52,7 @@ const SketchBadge: React.FC = () => (
     </span>
 );
 
-const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; nowMs: number; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, nowMs }) => {
+const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; relativeDate: string; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, relativeDate }) => {
     const textPreview = getNoteTextPreview(note);
     const hasSketch = noteHasDrawing(note);
 
@@ -65,10 +65,10 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
                 <h3 className="font-semibold font-sans text-[14.5px] sm:text-[15px] leading-snug text-charcoal dark:text-text-dark mb-1.5 line-clamp-2 pr-7">
                     {note.title || 'Untitled Note'}
                 </h3>
-                <p className="text-[12.5px] sm:text-[13px] text-charcoal/55 dark:text-text-dark/55 line-clamp-3 leading-relaxed flex-grow">
+                <p className="text-[12.5px] sm:text-[13px] text-charcoal/65 dark:text-text-dark/65 line-clamp-3 leading-relaxed flex-grow">
                     {textPreview || (hasSketch
                         ? <span className="italic text-accent/80">Handwritten sketch</span>
-                        : <span className="italic text-charcoal/35 dark:text-text-dark/35">Blank page</span>
+                        : <span className="italic text-charcoal/45 dark:text-text-dark/45">Blank page</span>
                     )}
                 </p>
                 {hasSketch && (
@@ -79,14 +79,14 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
                 <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-chrome/35 dark:border-border-dark/35">
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
                         {showFolderPill && (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-charcoal/55 dark:text-text-dark/55 min-w-0">
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-charcoal/70 dark:text-text-dark/70 min-w-0">
                                 <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: accentColor }} />
                                 <span className="truncate">{note.folderName}</span>
                             </span>
                         )}
                     </div>
-                    <p className="text-[10.5px] text-charcoal/40 dark:text-text-dark/40 font-medium tracking-wide shrink-0">
-                        {formatRelativeDate(note.updated_at, nowMs)}
+                    <p className="text-[10.5px] text-charcoal/65 dark:text-text-dark/65 font-medium tracking-wide shrink-0">
+                        {relativeDate}
                     </p>
                 </div>
             </div>
@@ -94,7 +94,7 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
     );
 });
 
-const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; nowMs: number; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, nowMs }) => {
+const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; showNoteColorLabels: boolean; showFolderPill: boolean; relativeDate: string; }> = React.memo(({ note, accentColor, showNoteColorLabels, showFolderPill, relativeDate }) => {
     const textPreview = getNoteTextPreview(note);
     const hasSketch = noteHasDrawing(note);
 
@@ -111,31 +111,31 @@ const NotePreviewList: React.FC<{ note: NoteWithFolder; accentColor: string; sho
                         </h3>
                         {hasSketch && <SketchBadge />}
                     </div>
-                    <p className="text-[13px] text-charcoal/55 dark:text-text-dark/55 truncate mt-0.5">
+                    <p className="text-[13px] text-charcoal/65 dark:text-text-dark/65 truncate mt-0.5">
                         {textPreview || (hasSketch
                             ? <span className="italic text-accent/80">Handwritten sketch</span>
-                            : <span className="italic text-charcoal/35 dark:text-text-dark/35">Blank page</span>
+                            : <span className="italic text-charcoal/45 dark:text-text-dark/45">Blank page</span>
                         )}
                     </p>
-                    <div className="flex sm:hidden items-center gap-2 mt-1.5 text-[11px] text-charcoal/45 dark:text-text-dark/45 min-w-0">
+                    <div className="flex sm:hidden items-center gap-2 mt-1.5 text-[11px] text-charcoal/70 dark:text-text-dark/70 min-w-0">
                         {showFolderPill && (
                             <span className="inline-flex items-center gap-1 min-w-0 max-w-[140px]">
                                 <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: accentColor }} />
                                 <span className="truncate font-medium">{note.folderName}</span>
                             </span>
                         )}
-                        <span className="shrink-0 font-medium">{formatRelativeDate(note.updated_at, nowMs)}</span>
+                        <span className="shrink-0 font-medium">{relativeDate}</span>
                     </div>
                 </div>
                 <div className="ml-3 shrink-0 hidden sm:flex items-center gap-3 min-w-0">
                     {showFolderPill && (
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-chrome/40 dark:bg-border-dark/40 text-charcoal/65 dark:text-text-dark/65 max-w-[140px]">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-chrome/40 dark:bg-border-dark/40 text-charcoal/75 dark:text-text-dark/75 max-w-[140px]">
                             <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: accentColor }} />
                             <span className="truncate">{note.folderName}</span>
                         </span>
                     )}
-                    <p className="text-[11px] text-charcoal/40 dark:text-text-dark/40 font-medium tracking-wide shrink-0">
-                        {formatRelativeDate(note.updated_at, nowMs)}
+                    <p className="text-[11px] text-charcoal/65 dark:text-text-dark/65 font-medium tracking-wide shrink-0">
+                        {relativeDate}
                     </p>
                 </div>
             </div>
@@ -154,10 +154,10 @@ interface NoteCardProps {
     onDelete: () => void;
     showNoteColorLabels: boolean;
     showFolderPill: boolean;
-    nowMs: number;
+    relativeDate: string;
 }
 
-const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect, onTogglePin, onDelete, showNoteColorLabels, showFolderPill, nowMs }) => {
+const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect, onTogglePin, onDelete, showNoteColorLabels, showFolderPill, relativeDate }) => {
     const commonButtonClasses = "p-1.5 bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-sm rounded-lg text-charcoal/55 dark:text-text-dark/55 transition-all duration-150 shadow-sm border border-chrome/40 dark:border-border-dark/40";
     const pinButtonClasses = `${commonButtonClasses} hover:bg-accent/10 hover:text-accent hover:scale-105 active:scale-95`;
     const deleteButtonClasses = `${commonButtonClasses} hover:bg-coral/10 hover:text-coral hover:scale-105 active:scale-95`;
@@ -236,35 +236,19 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
         items[next]?.focus();
     };
 
-    const handleClick = (e: React.MouseEvent) => {
+    const handleClick = () => {
         if (longPressed.current) {
             longPressed.current = false;
-            return;
-        }
-        if ((e.target as HTMLElement).closest('.note-action-btn')) {
             return;
         }
         onSelect();
     };
 
-    const handleCardKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onSelect();
-        }
-    };
-
     return (
-        <div
-            role="button"
-            tabIndex={0}
-            aria-label={`Open note ${note.title || 'Untitled Note'}`}
-            className="relative group cursor-pointer md:cursor-grab active:md:cursor-grabbing rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent"
+        <article
+            className="relative group rounded-2xl"
             draggable
             onDragStart={handleDragStart}
-            onClick={handleClick}
-            onKeyDown={handleCardKeyDown}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={cancelPress}
@@ -272,11 +256,16 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
             onContextMenu={handleContextMenu}
             style={{ WebkitTouchCallout: 'none' }}
         >
-            <div className="w-full h-full text-left rounded-2xl transform transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.99]">
+            <button
+                type="button"
+                aria-label={`Open note ${note.title || 'Untitled Note'}`}
+                onClick={handleClick}
+                className="block w-full h-full text-left cursor-pointer md:cursor-grab active:md:cursor-grabbing rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent transform transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.99]"
+            >
                 {viewMode === 'grid'
-                    ? <NotePreviewGrid note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} nowMs={nowMs} />
-                    : <NotePreviewList note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} nowMs={nowMs} />}
-            </div>
+                    ? <NotePreviewGrid note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} relativeDate={relativeDate} />
+                    : <NotePreviewList note={note} accentColor={accentColor} showNoteColorLabels={showNoteColorLabels} showFolderPill={showFolderPill} relativeDate={relativeDate} />}
+            </button>
 
             {/* Desktop hover action buttons */}
             <div className={`hidden md:flex absolute items-center gap-1.5 z-[1] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-all duration-200 pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${
@@ -369,7 +358,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
                 </>,
                 document.body
             )}
-        </div>
+        </article>
     );
 }, (prevProps, nextProps) =>
     prevProps.note.id === nextProps.note.id &&
@@ -383,7 +372,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({ note, viewMode, onSelect
     prevProps.viewMode === nextProps.viewMode &&
     prevProps.showNoteColorLabels === nextProps.showNoteColorLabels &&
     prevProps.showFolderPill === nextProps.showFolderPill &&
-    Math.floor(prevProps.nowMs / 60_000) === Math.floor(nextProps.nowMs / 60_000)
+    prevProps.relativeDate === nextProps.relativeDate
 );
 
 interface NoteStreamProps {
@@ -453,7 +442,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
                         onDelete={() => setNoteToDelete(note)}
                         showNoteColorLabels={showNoteColorLabels}
                         showFolderPill={showFolderPills}
-                        nowMs={nowMs}
+                        relativeDate={formatRelativeDate(note.updated_at, nowMs)}
                     />
                 ))}
             </div>
