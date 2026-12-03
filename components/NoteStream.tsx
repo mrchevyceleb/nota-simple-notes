@@ -6,9 +6,18 @@ import { ICONS, FOLDER_COLOR_VALUES } from '../constants';
 import { ViewMode } from '../hooks/useViewMode';
 import { useOnClickOutside } from '../hooks/useOnClickOutside';
 
+const decodeHtmlEntities = (text: string): string =>
+    text
+        .replace(/&nbsp;|&#160;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&#x27;|&apos;/gi, "'");
+
 const getPlainText = (html: string | undefined) => {
     if (!html) return '';
-    const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const text = decodeHtmlEntities(html.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
     return text.length > 150 ? text.substring(0, 150) : text;
 };
 
@@ -529,7 +538,11 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
             <div className="px-4 pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pb-8 sm:px-6 lg:px-8 w-full animate-slide-in-right">
                 <header
                     className="sticky top-0 bg-paper/92 dark:bg-paper-dark/92 backdrop-blur-md z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 pb-3 sm:pb-4 mb-5 sm:mb-8 border-b border-chrome/60 dark:border-border-dark/60 space-y-2.5 sm:space-y-0"
-                    style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}
+                    style={{
+                        paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+                        paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+                        paddingRight: 'max(1rem, env(safe-area-inset-right))',
+                    }}
                 >
                     <div className="flex items-center justify-between gap-2 sm:gap-4">
                         <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
@@ -693,7 +706,11 @@ const NoteStream: React.FC<NoteStreamProps> = ({ title, showFolderPills, notes, 
             {/* Mobile one-thumb floating bottom dock */}
             <div
                 className="md:hidden fixed inset-x-0 bottom-0 z-20 pointer-events-none px-4"
-                style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+                style={{
+                    paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+                    paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+                    paddingRight: 'max(1rem, env(safe-area-inset-right))',
+                }}
             >
                 <div className="flex items-center justify-between gap-3 max-w-md mx-auto">
                     <div className="pointer-events-auto inline-flex items-center bg-white/95 dark:bg-charcoal-dark/95 backdrop-blur-lg rounded-full shadow-[0_8px_24px_-6px_rgba(15,23,42,0.18)] dark:shadow-[0_8px_24px_-6px_rgba(0,0,0,0.6)] border border-chrome/75 dark:border-border-dark/75 p-1">

@@ -28,22 +28,39 @@ interface StoredDraft {
   paper_color: 'white' | 'yellow';
   font_size: FontSize;
   content: CanvasBlock[];
+  baseFingerprint: string;
+  draftFingerprint: string;
+  inFlightFingerprints: string[];
   savedAt: number;
 }
+
+const MAX_LOCAL_DRAFT_CHARS = 2_000_000;
 
 const readStoredDraft = (noteId: string): StoredDraft | null => {
   try {
     const raw = window.localStorage.getItem(`${DRAFT_STORAGE_PREFIX}${noteId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredDraft;
-    if (!parsed || !Array.isArray(parsed.content) || typeof parsed.savedAt !== 'number') return null;
+    if (
+      !parsed ||
+      !Array.isArray(parsed.content) ||
+      typeof parsed.baseFingerprint !== 'string' ||
+      typeof parsed.draftFingerprint !== 'string'
+    ) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
   }
 };
 
-const writeStoredDraft = (note: Note): void => {
+const writeStoredDraft = (
+  note: Note,
+  baseFingerprint: string,
+  draftFingerprint: string,
+  inFlightFingerprints: string[]
+): void => {
   try {
     const draft: StoredDraft = {
       title: note.title,
@@ -51,16 +68,27 @@ const writeStoredDraft = (note: Note): void => {
       paper_color: note.paper_color,
       font_size: note.font_size,
       content: note.content as CanvasBlock[],
+      baseFingerprint,
+      draftFingerprint,
+      inFlightFingerprints: inFlightFingerprints.slice(-6),
       savedAt: Date.now(),
     };
-    window.localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${note.id}`, JSON.stringify(draft));
+    const serialized = JSON.stringify(draft);
+    if (serialized.length > MAX_LOCAL_DRAFT_CHARS) return;
+    window.localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${note.id}`, serialized);
   } catch {
     // Ignore storage quota / private-mode errors
   }
 };
 
-const clearStoredDraft = (noteId: string): void => {
+const clearStoredDraftIfMatching = (noteId: string, expectedDraftFingerprint?: string): void => {
   try {
+    if (expectedDraftFingerprint) {
+      const existing = readStoredDraft(noteId);
+      if (existing && existing.draftFingerprint !== expectedDraftFingerprint) {
+        return;
+      }
+    }
     window.localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${noteId}`);
   } catch {
     // Ignore storage errors
@@ -207,13 +235,24 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     }
   }, [note.id]);
 
-  // Recover any locally persisted unsaved draft newer than the server timestamp
+  // Recover a local unsaved draft ONLY when the server still matches this draft's base
+  // or one of this session's earlier in-flight saves — never clobbering another device's newer edit.
   const initialDraftRecovery = useMemo(() => {
     const baseNote: Note = { ...note, content: migratedContent };
+    const serverFp = noteFingerprint(baseNote);
     const stored = readStoredDraft(note.id);
-    if (!stored) return { note: baseNote, recovered: false };
-    const serverTs = Date.parse(note.updated_at || '') || 0;
-    if (stored.savedAt > serverTs) {
+    if (!stored) return { note: baseNote, recovered: false, baseFp: serverFp };
+
+    if (stored.draftFingerprint === serverFp) {
+      clearStoredDraftIfMatching(note.id, stored.draftFingerprint);
+      return { note: baseNote, recovered: false, baseFp: serverFp };
+    }
+
+    const serverMatchesOurLineage =
+      stored.baseFingerprint === serverFp ||
+      (Array.isArray(stored.inFlightFingerprints) && stored.inFlightFingerprints.includes(serverFp));
+
+    if (serverMatchesOurLineage) {
       return {
         note: {
           ...baseNote,
@@ -224,10 +263,13 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
           content: stored.content,
         },
         recovered: true,
+        baseFp: stored.baseFingerprint,
       };
     }
-    clearStoredDraft(note.id);
-    return { note: baseNote, recovered: false };
+
+    // Another device wrote a newer unrelated server revision; preserve server state and drop stale local draft.
+    clearStoredDraftIfMatching(note.id, stored.draftFingerprint);
+    return { note: baseNote, recovered: false, baseFp: serverFp };
   }, [note.id]);
 
   const [currentNote, setCurrentNote] = useState<Note>(initialDraftRecovery.note);
@@ -252,6 +294,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
   const lastSeenNotePropRef = useRef<Note>(note);
   const lastServerUpdatedAtRef = useRef<string>(note.updated_at);
+  const baseServerFingerprintRef = useRef<string>(initialDraftRecovery.baseFp);
   const pendingLocalFingerprintsRef = useRef<string[]>([]);
   const clearCancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const clearConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -298,7 +341,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       if (ok) {
         savedVersionRef.current = Math.max(savedVersionRef.current, version);
         if (savedVersionRef.current >= dirtyVersionRef.current) {
-          clearStoredDraft(noteToSave.id);
+          baseServerFingerprintRef.current = saveFp;
+          clearStoredDraftIfMatching(noteToSave.id, saveFp);
           if (mountedRef.current) {
             setSaveStatus('saved');
           }
@@ -334,7 +378,6 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     mountedRef.current = true;
     const flushIfDirty = () => {
       if (dirtyVersionRef.current > savedVersionRef.current) {
-        writeStoredDraft(draftRef.current);
         debouncedOnUpdateNote.flush();
       }
     };
@@ -426,6 +469,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     }
 
     lastServerUpdatedAtRef.current = note.updated_at;
+    baseServerFingerprintRef.current = incomingFp;
     const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
     const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
     if (canonicalStringify(prevDrawings) !== canonicalStringify(nextDrawings)) {
@@ -445,7 +489,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     setCurrentNote(prev => {
       const updatedNote = updater(prev);
       draftRef.current = updatedNote;
-      writeStoredDraft(updatedNote);
+      writeStoredDraft(
+        updatedNote,
+        baseServerFingerprintRef.current,
+        noteFingerprint(updatedNote),
+        pendingLocalFingerprintsRef.current
+      );
       debouncedOnUpdateNote(updatedNote, version);
       return updatedNote;
     });
@@ -691,6 +740,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       const textBlocks = canvasBlocks.filter(b => b.type === 'canvas-text') as CanvasTextBlock[];
       if (textBlocks.length > 0) {
         handleBlockUpdate({ ...textBlocks[0], content: textBlocks[0].content + imageHtml });
+        // Persist photo edits right away instead of waiting for debounce
+        window.setTimeout(() => debouncedOnUpdateNote.flush(), 0);
       }
     };
     reader.readAsDataURL(file);
@@ -942,6 +993,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
           className="shrink-0 z-20 bg-paper/95 dark:bg-paper-dark/95 backdrop-blur-md border-t border-chrome/70 dark:border-border-dark/70 shadow-[0_-4px_20px_-6px_rgba(15,23,42,0.08)] dark:shadow-[0_-4px_20px_-6px_rgba(0,0,0,0.4)]"
           style={{
             paddingBottom: isKeyboardOpen ? '4px' : 'max(4px, env(safe-area-inset-bottom))',
+            paddingLeft: 'env(safe-area-inset-left)',
+            paddingRight: 'env(safe-area-inset-right)',
           }}
         >
           <EditorToolStrip

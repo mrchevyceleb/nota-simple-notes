@@ -377,8 +377,9 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
             scroller.scrollTop = targetTop;
           });
         } else {
-          scroller.scrollLeft = targetLeft;
-          scroller.scrollTop = targetTop;
+          // Scale didn't cross the update threshold: pan purely at prevScale to avoid drift
+          scroller.scrollLeft = Math.max(0, scroller.scrollLeft + (prevMidX - midX));
+          scroller.scrollTop = Math.max(0, scroller.scrollTop + (prevMidY - midY));
         }
       } else {
         scroller.scrollLeft += prevMidX - midX;
@@ -669,6 +670,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                   height={SEGMENT_HEIGHT}
                   yOffset={yOffset}
                   scale={scale}
+                  isDarkPaper={theme === 'dark' && paperColor === 'white'}
                   sharedActivePointersRef={sharedActivePointersRef}
                   sharedMultiTouchRef={sharedMultiTouchRef}
                   className={`z-10 ${isDrawingToolActive && !isPopoverOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}

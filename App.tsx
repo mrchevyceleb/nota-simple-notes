@@ -51,7 +51,14 @@ export interface NoteWithFolder extends Note {
 const getPlainText = (html: string | undefined): string => {
     if (!html) return '';
     try {
-        return html.replace(/<[^>]+>/g, '');
+        return html
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&nbsp;|&#160;/gi, ' ')
+            .replace(/&amp;/gi, '&')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;|&#x27;|&apos;/gi, "'");
     } catch (e) {
         console.error("Error parsing HTML for plain text", e);
         return '';
@@ -335,18 +342,43 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
     setJustCreatedNoteId(newNoteWithFolder.id);
     setActiveNote(newNoteWithFolder);
 
-    // Consume any pending ?action=new query param and update the hash in one clean URL update
+    // Consume any pending ?action=new query param so refreshing never duplicates notes,
+    // and push a clean stream entry before the note URL so Android/browser Back returns to the list.
     const params = new URLSearchParams(window.location.search);
     if (params.has('action')) {
         params.delete('action');
         const nextSearch = params.toString();
-        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}#/note/${newNoteWithFolder.id}`;
-        window.history.replaceState(null, '', nextUrl);
+        const streamUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
+        window.history.replaceState(null, '', streamUrl);
+        window.history.pushState(null, '', `${streamUrl}#/note/${newNoteWithFolder.id}`);
     } else {
         window.location.hash = `#/note/${newNoteWithFolder.id}`;
     }
     return true;
   }, [activeFolderId, folders, addNote, onToast]);
+
+  // Sync browser/Android hardware Back navigation with activeNote
+  useEffect(() => {
+    const syncFromHash = () => {
+      const hash = window.location.hash;
+      const match = hash.match(/^#\/note\/(.+)$/);
+      if (!match) {
+        setJustCreatedNoteId(null);
+        setActiveNote(null);
+        return;
+      }
+      const target = allNotes.find(n => n.id === match[1]);
+      if (target) {
+        setActiveNote(prev => (prev?.id === target.id ? prev : target));
+      }
+    };
+    window.addEventListener('hashchange', syncFromHash);
+    window.addEventListener('popstate', syncFromHash);
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash);
+      window.removeEventListener('popstate', syncFromHash);
+    };
+  }, [allNotes]);
 
   // Fast cold-open capture via PWA home-screen shortcut (/?action=new)
   useEffect(() => {

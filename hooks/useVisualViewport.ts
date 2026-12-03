@@ -141,8 +141,11 @@ export const scrollCaretIntoView = (
   if (caretRect.height === 0 && caretRect.top === 0) return;
 
   const containerRect = scrollContainer.getBoundingClientRect();
-  const visibleBottom = containerRect.bottom - bottomMargin;
-  const visibleTop = containerRect.top + topMargin;
+  const maxMargin = Math.max(4, Math.floor(containerRect.height * 0.18));
+  const effBottom = Math.min(bottomMargin, maxMargin);
+  const effTop = Math.min(topMargin, maxMargin);
+  const visibleBottom = containerRect.bottom - effBottom;
+  const visibleTop = containerRect.top + effTop;
 
   if (caretRect.bottom > visibleBottom) {
     scrollContainer.scrollTop += Math.ceil(caretRect.bottom - visibleBottom);

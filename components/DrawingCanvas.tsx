@@ -12,6 +12,7 @@ interface DrawingCanvasProps {
   height: number;
   yOffset: number;
   scale?: number;
+  isDarkPaper?: boolean;
   sharedActivePointersRef?: React.MutableRefObject<Set<number>>;
   sharedMultiTouchRef?: React.MutableRefObject<boolean>;
   className?: string;
@@ -40,9 +41,23 @@ const getTransformedPath = (path: DrawingPath, yOffset: number): DrawingPath => 
   };
 };
 
-const drawSmoothedPath = (ctx: CanvasRenderingContext2D, path: DrawingPath) => {
+// Adapt primary neutral ink (black/white) to the active paper surface so strokes stay readable across themes
+const resolveStrokeColor = (color: string, tool: Tool, isDarkPaper: boolean): string => {
+  if (tool === Tool.Highlighter) return color;
+  const upper = color.toUpperCase();
+  if (isDarkPaper && (upper === '#2E2E2E' || upper === '#000000' || upper === '#1E293B')) {
+    return '#F1F5F9';
+  }
+  if (!isDarkPaper && (upper === '#F8FAFC' || upper === '#FFFFFF' || upper === '#F1F5F9')) {
+    return '#1E293B';
+  }
+  return color;
+};
+
+const drawSmoothedPath = (ctx: CanvasRenderingContext2D, path: DrawingPath, isDarkPaper: boolean) => {
   if (!path || path.points.length < 1) return;
   const { points } = path;
+  const displayColor = resolveStrokeColor(path.color, path.tool, isDarkPaper);
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -52,11 +67,11 @@ const drawSmoothedPath = (ctx: CanvasRenderingContext2D, path: DrawingPath) => {
   if (path.tool === Tool.Highlighter) {
     ctx.globalCompositeOperation = 'multiply';
     ctx.globalAlpha = 0.5;
-    ctx.strokeStyle = path.color;
+    ctx.strokeStyle = displayColor;
   } else {
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = path.color;
+    ctx.strokeStyle = displayColor;
   }
 
   if (points.length < 2) {
@@ -64,7 +79,7 @@ const drawSmoothedPath = (ctx: CanvasRenderingContext2D, path: DrawingPath) => {
     const radius = Math.max(1, path.strokeWidth / 2);
     ctx.beginPath();
     ctx.arc(p.x, p.y, radius, 0, 2 * Math.PI);
-    ctx.fillStyle = path.color;
+    ctx.fillStyle = displayColor;
     ctx.fill();
   } else {
     ctx.beginPath();
@@ -144,6 +159,7 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   height,
   yOffset,
   scale = 1,
+  isDarkPaper = false,
   sharedActivePointersRef,
   sharedMultiTouchRef,
   className = '',
@@ -152,6 +168,8 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
 }) => {
   const staticCanvasRef = useRef<HTMLCanvasElement>(null);
   const drawingCanvasRef = useRef<HTMLCanvasElement>(null);
+  const onDrawEndRef = useRef(onDrawEnd);
+  onDrawEndRef.current = onDrawEnd;
 
   const localActivePointersRef = useRef<Set<number>>(new Set());
   const localMultiTouchRef = useRef<boolean>(false);
@@ -203,9 +221,9 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     staticCtx.clearRect(0, 0, width, height);
 
     transformedVisiblePaths.forEach(path => {
-      drawSmoothedPath(staticCtx, path);
+      drawSmoothedPath(staticCtx, path, isDarkPaper);
     });
-  }, [transformedVisiblePaths, width, height]);
+  }, [transformedVisiblePaths, width, height, isDarkPaper]);
 
   // Resize temporary live drawing canvas cleanly
   useEffect(() => {
@@ -225,9 +243,14 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
   }, [width, height]);
 
-  // Release GPU backing stores immediately on unmount
+  // Release GPU backing stores and clear interaction state immediately on unmount
   useEffect(() => {
     return () => {
+      if (isDrawingRef.current) {
+        isDrawingRef.current = false;
+        drawingPointerIdRef.current = null;
+        onDrawEndRef.current?.();
+      }
       const staticCanvas = staticCanvasRef.current;
       const drawingCanvas = drawingCanvasRef.current;
       if (staticCanvas) {
@@ -401,16 +424,17 @@ const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     ctx.lineJoin = 'round';
     ctx.lineWidth = newPath.strokeWidth;
 
+    const displayColor = resolveStrokeColor(newPath.color, newPath.tool, isDarkPaper);
     if (newPath.tool === Tool.Highlighter) {
       ctx.globalCompositeOperation = 'multiply';
       ctx.globalAlpha = 0.5;
-      ctx.strokeStyle = newPath.color;
-      ctx.fillStyle = newPath.color;
+      ctx.strokeStyle = displayColor;
+      ctx.fillStyle = displayColor;
     } else {
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = newPath.color;
-      ctx.fillStyle = newPath.color;
+      ctx.strokeStyle = displayColor;
+      ctx.fillStyle = displayColor;
     }
 
     ctx.beginPath();

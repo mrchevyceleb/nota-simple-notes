@@ -56,9 +56,9 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
     [activeTool]
   );
 
-  // Mobile dock buttons fit all 9 Text-mode tools cleanly inside 390px with >=38x44px hit targets and zero ring clipping.
+  // Mobile dock buttons fit all 9 Text-mode tools cleanly even on 360px-390px phones with >=44px height and zero ring clipping.
   const btnSize = isMobileDock
-    ? 'min-h-[44px] min-w-[38px] px-1 py-2'
+    ? 'min-h-[44px] min-w-[36px] px-1 py-2'
     : 'p-2.5 min-h-[38px] min-w-[36px]';
 
   return (
@@ -324,7 +324,11 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
   return (
     <header
       className="shrink-0 z-20 bg-paper/95 dark:bg-paper-dark/95 backdrop-blur-md border-b border-chrome/70 dark:border-border-dark/70"
-      style={{ paddingTop: 'env(safe-area-inset-top)' }}
+      style={{
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+      }}
     >
       <div className="flex items-center px-2 sm:px-4 py-2 sm:py-2.5 gap-1.5 sm:gap-3">
         <button
