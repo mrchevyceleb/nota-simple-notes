@@ -1,14 +1,15 @@
 import crypto from 'node:crypto';
-import { ApiError, UUID_RE } from './errors.mjs';
+import { ApiError } from './errors.mjs';
 import { restRequest } from './supabase.mjs';
 
 const UNAUTHORIZED_HEADERS = { 'WWW-Authenticate': 'Bearer realm="nota-api"' };
+const AUTH_TIMEOUT_MS = 10_000;
 
 export function sha256Hex(value) {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-function timingSafeHexEqual(a, b) {
+export function timingSafeHexEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
     return false;
   }
@@ -20,9 +21,71 @@ function base64UrlEncode(input) {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function base64UrlDecode(str) {
+  if (typeof str !== 'string' || !/^[A-Za-z0-9_-]+$/.test(str)) {
+    return null;
+  }
+  const padded = str + '='.repeat((4 - (str.length % 4)) % 4);
+  try {
+    return Buffer.from(padded.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify an HS256 JWT signed by local self-hosted Supabase (`notadb`).
+ * Returns the parsed payload or null if signature/format/expiry fails.
+ */
+function verifySupabaseHs256Jwt(token, jwtSecret) {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const headerBuf = base64UrlDecode(headerB64);
+  const payloadBuf = base64UrlDecode(payloadB64);
+  const sigBuf = base64UrlDecode(sigB64);
+  if (!headerBuf || !payloadBuf || !sigBuf) return null;
+
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(headerBuf.toString('utf8'));
+    payload = JSON.parse(payloadBuf.toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  if (!header || header.alg !== 'HS256') return null;
+  if (!payload || typeof payload !== 'object') return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', jwtSecret)
+    .update(`${headerB64}.${payloadB64}`)
+    .digest();
+
+  if (expectedSig.length !== sigBuf.length || !crypto.timingSafeEqual(expectedSig, sigBuf)) {
+    return null;
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= now) {
+    return null;
+  }
+  if (typeof payload.nbf === 'number' && payload.nbf > now + 30) {
+    return null;
+  }
+
+  return payload;
+}
+
 /**
  * Mint a short-lived HS256 Supabase `authenticated` JWT for one exact user_id.
- * PostgREST validates this JWT and applies `auth.uid() = user_id` RLS policies.
+ * PostgREST validates this JWT and applies `user_id = auth.uid() AND public.mfa_satisfied()`.
+ *
+ * `aal: 'aal2'` lets an authenticated agent credential continue reading/writing the owner's
+ * notes & folders after the owner enables 2FA, while `iss: 'nota-api'` is explicitly blocked
+ * by RLS from touching `public.api_keys`.
  */
 export function mintUserJwt(userId, jwtSecret, ttlSeconds = 60) {
   const now = Math.floor(Date.now() / 1000);
@@ -32,6 +95,7 @@ export function mintUserJwt(userId, jwtSecret, ttlSeconds = 60) {
     aud: 'authenticated',
     sub: userId,
     iss: 'nota-api',
+    aal: 'aal2',
     iat: now,
     exp: now + ttlSeconds,
   }));
@@ -40,11 +104,7 @@ export function mintUserJwt(userId, jwtSecret, ttlSeconds = 60) {
   return `${signingInput}.${base64UrlEncode(sig)}`;
 }
 
-/**
- * Authenticate an incoming request and return `{ userId, userJwt, authSource }`.
- * Never accepts credentials in URL query parameters.
- */
-export async function authenticateRequest(req, url, config) {
+function extractBearerToken(req, url) {
   for (const forbidden of ['api_key', 'apikey', 'token', 'key', 'access_token']) {
     if (url.searchParams.has(forbidden)) {
       throw new ApiError(
@@ -76,67 +136,49 @@ export async function authenticateRequest(req, url, config) {
     );
   }
 
-  const token = match[1];
-  if (token.length < 16 || token.length > 512) {
+  return match[1];
+}
+
+/**
+ * Authenticate an incoming agent API request strictly against SHA-256 hashes in `public.api_keys`.
+ * Plaintext agent keys are NEVER stored in the API server's env, memory, or database.
+ * User Supabase JWTs are refused here (they must authenticate via Supabase or `/v1/auth/*`).
+ */
+export async function authenticateRequest(req, url, config) {
+  const token = extractBearerToken(req, url);
+  if (token.length < 16 || token.length > 256 || token.includes('.')) {
     throw new ApiError(401, 'unauthorized', 'Invalid API credential.', UNAUTHORIZED_HEADERS);
   }
 
   const presentedHash = sha256Hex(token);
 
-  // 1. Check per-user database API keys (`public.api_keys`, service_role auth lookup only).
   const rows = await restRequest(config, {
     method: 'GET',
-    path: `api_keys?select=id,user_id,key_hash&key_hash=eq.${encodeURIComponent(presentedHash)}&revoked_at=is.null&limit=1`,
+    path: `api_keys?select=id,user_id,owner_email,key_hash,name&key_hash=eq.${encodeURIComponent(presentedHash)}&revoked_at=is.null&limit=1`,
     bearer: config.serviceRoleKey,
   });
 
-  if (Array.isArray(rows) && rows.length === 1 && timingSafeHexEqual(rows[0].key_hash, presentedHash)) {
-    const row = rows[0];
-    restRequest(config, {
-      method: 'PATCH',
-      path: `api_keys?id=eq.${encodeURIComponent(row.id)}`,
-      bearer: config.serviceRoleKey,
-      body: { last_used_at: new Date().toISOString() },
-      prefer: 'return=minimal',
-    }).catch(() => {});
-
-    return {
-      userId: row.user_id,
-      userJwt: mintUserJwt(row.user_id, config.jwtSecret),
-      authSource: 'api_key',
-    };
+  if (!Array.isArray(rows) || rows.length !== 1 || !timingSafeHexEqual(rows[0].key_hash, presentedHash)) {
+    throw new ApiError(401, 'unauthorized', 'Invalid or revoked API credential.', UNAUTHORIZED_HEADERS);
   }
 
-  // 2. Check secret-store owner API key (`NOTA_API_KEY`).
-  // Prefer immutable pinned `NOTA_API_OWNER_USER_ID` when configured; otherwise resolve `NOTA_API_OWNER_EMAIL`.
-  if (config.ownerApiKeyHash && timingSafeHexEqual(config.ownerApiKeyHash, presentedHash)) {
-    if (config.ownerUserId) {
-      if (!UUID_RE.test(config.ownerUserId)) {
-        throw new ApiError(503, 'owner_not_configured', 'NOTA_API_OWNER_USER_ID is invalid.');
-      }
-      return {
-        userId: config.ownerUserId.toLowerCase(),
-        userJwt: mintUserJwt(config.ownerUserId.toLowerCase(), config.jwtSecret),
-        authSource: 'owner_key',
-      };
+  const row = rows[0];
+  let userId = row.user_id;
+
+  // Lazily resolve & immutably pin a pre-provisioned hash-only owner key once the owner signs up.
+  if (!userId) {
+    if (!row.owner_email || !row.owner_email.trim()) {
+      throw new ApiError(503, 'owner_not_configured', 'API key has no owner binding configured.');
     }
 
-    if (!config.ownerEmail) {
-      throw new ApiError(
-        503,
-        'owner_not_configured',
-        'NOTA_API_OWNER_EMAIL is not configured on this server.'
-      );
-    }
-
-    const userId = await restRequest(config, {
+    const resolvedId = await restRequest(config, {
       method: 'POST',
       path: 'rpc/resolve_user_id_by_email',
       bearer: config.serviceRoleKey,
-      body: { target_email: config.ownerEmail },
+      body: { target_email: row.owner_email.trim() },
     });
 
-    if (!userId || typeof userId !== 'string') {
+    if (!resolvedId || typeof resolvedId !== 'string') {
       throw new ApiError(
         503,
         'owner_not_found',
@@ -144,12 +186,101 @@ export async function authenticateRequest(req, url, config) {
       );
     }
 
-    return {
-      userId,
-      userJwt: mintUserJwt(userId, config.jwtSecret),
-      authSource: 'owner_key',
-    };
+    userId = resolvedId;
+    restRequest(config, {
+      method: 'PATCH',
+      path: `api_keys?id=eq.${encodeURIComponent(row.id)}&user_id=is.null`,
+      bearer: config.serviceRoleKey,
+      body: { user_id: userId, owner_email: null, last_used_at: new Date().toISOString() },
+      prefer: 'return=minimal',
+    }).catch(() => {});
+  } else {
+    restRequest(config, {
+      method: 'PATCH',
+      path: `api_keys?id=eq.${encodeURIComponent(row.id)}`,
+      bearer: config.serviceRoleKey,
+      body: { last_used_at: new Date().toISOString() },
+      prefer: 'return=minimal',
+    }).catch(() => {});
   }
 
-  throw new ApiError(401, 'unauthorized', 'Invalid API credential.', UNAUTHORIZED_HEADERS);
+  return {
+    keyId: row.id,
+    keyName: row.name,
+    userId,
+    userJwt: mintUserJwt(userId, config.jwtSecret),
+    authSource: 'api_key',
+  };
+}
+
+/**
+ * Authenticate a signed-in Nota user via their live Supabase GoTrue access JWT.
+ * Verifies HS256 signature + expiry locally AND confirms the session & MFA factor state live
+ * with GoTrue (`GET /auth/v1/user`), rejecting password-only (`aal1`) tokens whenever a
+ * verified MFA factor exists unless `requireMfa: false` (used solely by recovery-code unlock).
+ */
+export async function authenticateUserJwt(req, url, config, { requireMfa = true } = {}) {
+  const token = extractBearerToken(req, url);
+  if (token.length < 32 || token.length > 4096) {
+    throw new ApiError(401, 'unauthorized', 'Invalid user session token.', UNAUTHORIZED_HEADERS);
+  }
+
+  const payload = verifySupabaseHs256Jwt(token, config.jwtSecret);
+  if (!payload || payload.role !== 'authenticated' || !payload.sub || payload.iss === 'nota-api') {
+    throw new ApiError(401, 'unauthorized', 'Invalid or expired user session token.', UNAUTHORIZED_HEADERS);
+  }
+
+  let res;
+  try {
+    res = await fetch(`${config.supabaseUrl.replace(/\/$/, '')}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: config.anonKey,
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+    });
+  } catch (err) {
+    console.error('[nota-api] GoTrue /auth/v1/user error:', err?.message || 'network failure');
+    throw new ApiError(502, 'upstream_unavailable', 'Authentication service is temporarily unavailable.');
+  }
+
+  if (!res.ok) {
+    throw new ApiError(401, 'unauthorized', 'Session is no longer valid. Please sign in again.', UNAUTHORIZED_HEADERS);
+  }
+
+  let user;
+  try {
+    user = await res.json();
+  } catch {
+    throw new ApiError(502, 'upstream_unavailable', 'Invalid response from authentication service.');
+  }
+
+  if (!user || user.id !== payload.sub) {
+    throw new ApiError(401, 'unauthorized', 'Session identity mismatch.', UNAUTHORIZED_HEADERS);
+  }
+
+  const factors = Array.isArray(user.factors) ? user.factors : [];
+  const verifiedFactors = factors.filter(f => f && f.status === 'verified');
+  const hasVerifiedMfa = verifiedFactors.length > 0;
+  const aal = typeof payload.aal === 'string' ? payload.aal : 'aal1';
+
+  if (requireMfa && hasVerifiedMfa && aal !== 'aal2') {
+    throw new ApiError(
+      403,
+      'mfa_required',
+      'Two-factor authentication verification is required before accessing security settings.'
+    );
+  }
+
+  return {
+    userId: user.id,
+    email: typeof user.email === 'string' ? user.email : null,
+    aal,
+    hasVerifiedMfa,
+    factors,
+    verifiedFactors,
+    rawJwt: token,
+  };
 }

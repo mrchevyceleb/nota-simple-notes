@@ -7,6 +7,8 @@ import NoteEditor from './components/NoteEditor';
 import { supabase, supabaseInitError } from './supabaseClient';
 import { Session } from '@supabase/supabase-js';
 import Auth from './components/Auth';
+import MfaChallenge from './components/MfaChallenge';
+import SecurityModal from './components/SecurityModal';
 import Logo from './components/Logo';
 import { useTheme } from './hooks/useTheme';
 import { useViewMode } from './hooks/useViewMode';
@@ -65,11 +67,23 @@ const getPlainText = (html: string | undefined): string => {
     }
 };
 
+interface MfaGateState {
+  status: 'checking' | 'clear' | 'required' | 'error';
+  userId: string | null;
+  mfaEnabled: boolean;
+}
+
 const App: React.FC = () => {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [networkError, setNetworkError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [mfaGate, setMfaGate] = useState<MfaGateState>({
+    status: 'checking',
+    userId: null,
+    mfaEnabled: false,
+  });
+  const [recoveredFromMfa, setRecoveredFromMfa] = useState(false);
 
   const addToast = useCallback((message: string, type: Toast['type'] = 'error') => {
     const id = ++toastId;
@@ -79,6 +93,32 @@ const App: React.FC = () => {
 
   const dismissToast = useCallback((id: number) => {
     setToasts(prev => prev.filter(t => t.id !== id));
+  }, []);
+
+  const checkMfaAssurance = useCallback(async (activeSession: Session | null) => {
+    if (!activeSession) {
+      setMfaGate({ status: 'clear', userId: null, mfaEnabled: false });
+      setRecoveredFromMfa(false);
+      return;
+    }
+
+    const uid = activeSession.user.id;
+    try {
+      const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (error || !data) {
+        setMfaGate({ status: 'error', userId: uid, mfaEnabled: false });
+        return;
+      }
+
+      const needsMfa = data.nextLevel === 'aal2' && data.currentLevel !== 'aal2';
+      setMfaGate({
+        status: needsMfa ? 'required' : 'clear',
+        userId: uid,
+        mfaEnabled: data.nextLevel === 'aal2',
+      });
+    } catch {
+      setMfaGate({ status: 'error', userId: uid, mfaEnabled: false });
+    }
   }, []);
 
   useEffect(() => {
@@ -112,6 +152,38 @@ const App: React.FC = () => {
     return () => subscription.unsubscribe();
   }, []);
 
+  useEffect(() => {
+    if (authLoading) return;
+    void checkMfaAssurance(session);
+  }, [authLoading, session, checkMfaAssurance]);
+
+  const handleMfaVerified = useCallback(async () => {
+    const { data } = await supabase.auth.getSession();
+    const nextSession = data.session || session;
+    setSession(nextSession);
+    await checkMfaAssurance(nextSession);
+    addToast('Two-factor check passed!', 'success');
+  }, [session, checkMfaAssurance, addToast]);
+
+  const handleMfaRecovered = useCallback(async (remainingCodes: number) => {
+    const { data } = await supabase.auth.getSession();
+    const nextSession = data.session || session;
+    setSession(nextSession);
+    setRecoveredFromMfa(true);
+    await checkMfaAssurance(nextSession);
+    addToast(
+      `Unlocked with recovery code (${remainingCodes} unused left). Please set up 2FA again in Security.`,
+      'info'
+    );
+  }, [session, checkMfaAssurance, addToast]);
+
+  const handleMfaChanged = useCallback((enabled: boolean) => {
+    setMfaGate(prev => ({ ...prev, mfaEnabled: enabled }));
+    if (enabled) {
+      setRecoveredFromMfa(false);
+    }
+  }, []);
+
   let content: React.ReactNode = null;
 
   if (authLoading) {
@@ -134,8 +206,59 @@ const App: React.FC = () => {
     );
   } else if (!session) {
     content = <Auth />;
+  } else if (mfaGate.userId !== session.user.id || mfaGate.status === 'checking') {
+    content = (
+      <div className="flex flex-col items-center justify-center h-[100dvh] w-full bg-paper dark:bg-paper-dark text-center">
+        <div className="animate-pulse-slow"><Logo /></div>
+        <p className="text-sm font-medium text-charcoal/65 dark:text-text-dark/65 mt-3">Checking account security…</p>
+      </div>
+    );
+  } else if (mfaGate.status === 'required') {
+    content = (
+      <MfaChallenge
+        userEmail={session.user.email}
+        onVerified={handleMfaVerified}
+        onRecovered={handleMfaRecovered}
+      />
+    );
+  } else if (mfaGate.status === 'error') {
+    content = (
+      <div className="flex items-center justify-center h-[100dvh] w-full px-4 bg-paper dark:bg-paper-dark">
+        <div className="max-w-sm w-full p-7 bg-white dark:bg-charcoal-dark rounded-2xl shadow-card border border-coral/40 text-center space-y-4">
+          <h1 className="text-lg font-bold font-sans text-coral">Could not verify 2FA status</h1>
+          <p className="text-sm text-charcoal/75 dark:text-text-dark/75">
+            For your security, Nota blocked access until two-factor status can be confirmed.
+          </p>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => void checkMfaAssurance(session)}
+              className="w-full min-h-[46px] px-4 py-2.5 bg-accent text-white font-semibold rounded-xl hover:bg-accent/90 transition-colors"
+            >
+              Try Again
+            </button>
+            <button
+              type="button"
+              onClick={() => void supabase.auth.signOut()}
+              className="w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-charcoal/65 dark:text-text-dark/65 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl transition-colors"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   } else {
-    content = <NotaApp session={session} onToast={addToast} />;
+    content = (
+      <NotaApp
+        session={session}
+        onToast={addToast}
+        mfaEnabled={mfaGate.mfaEnabled}
+        recoveredFromMfa={recoveredFromMfa}
+        onDismissRecoveredBanner={() => setRecoveredFromMfa(false)}
+        onMfaChanged={handleMfaChanged}
+      />
+    );
   }
 
   return (
@@ -149,13 +272,25 @@ const App: React.FC = () => {
 interface NotaAppProps {
   session: Session;
   onToast: (message: string, type?: Toast['type']) => void;
+  mfaEnabled: boolean;
+  recoveredFromMfa: boolean;
+  onDismissRecoveredBanner: () => void;
+  onMfaChanged: (enabled: boolean) => void;
 }
 
-const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
+const NotaApp: React.FC<NotaAppProps> = ({
+  session,
+  onToast,
+  mfaEnabled,
+  recoveredFromMfa,
+  onDismissRecoveredBanner,
+  onMfaChanged,
+}) => {
   const { folders, loading, error: noteTakerError, addFolder, deleteFolder, updateFolder, reorderFolders, addNote, deleteNote, updateNote, togglePinNote, moveNote } = useNoteTaker(session);
   const [theme, toggleTheme] = useTheme();
   const [viewMode, toggleViewMode] = useViewMode();
   const [showNoteColorLabels, toggleShowNoteColorLabels] = useNoteColorLabels();
+  const [isSecurityOpen, setIsSecurityOpen] = useState(false);
   
   const [activeFolderId, setActiveFolderId] = useState<string>('all');
   const [activeNote, setActiveNote] = useState<NoteWithFolder | null>(null);
@@ -509,6 +644,11 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
                 onToggleNoteColorLabels={toggleShowNoteColorLabels}
                 onMoveNote={moveNote}
                 onToast={onToast}
+                mfaEnabled={mfaEnabled}
+                onOpenSecurity={() => {
+                    setIsSidebarOpen(false);
+                    setIsSecurityOpen(true);
+                }}
             />
             <main
                 onTouchStart={handleStreamTouchStart}
@@ -517,6 +657,33 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
                 className="flex-1 h-[100dvh] overflow-y-auto overflow-x-hidden overscroll-contain"
                 style={{ WebkitOverflowScrolling: 'touch' }}
             >
+                {recoveredFromMfa && (
+                    <div
+                        className="mx-4 mt-3 md:mx-8 md:mt-5 px-4 py-3 rounded-2xl bg-amber-500/12 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2.5"
+                        role="status"
+                    >
+                        <p className="text-xs sm:text-sm font-medium text-amber-900 dark:text-amber-200 flex-1 min-w-[12rem]">
+                            You signed in with a recovery code and your old authenticator was removed. Re-enable 2FA to protect your notes.
+                        </p>
+                        <div className="flex items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                onClick={() => setIsSecurityOpen(true)}
+                                className="min-h-[38px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                            >
+                                Set Up 2FA
+                            </button>
+                            <button
+                                type="button"
+                                onClick={onDismissRecoveredBanner}
+                                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-amber-800/70 dark:text-amber-200/70 hover:bg-amber-500/15"
+                                aria-label="Dismiss notice"
+                            >
+                                &times;
+                            </button>
+                        </div>
+                    </div>
+                )}
                 <NoteStream
                     title={activeFolderName}
                     showFolderPills={activeFolderId === 'all'}
@@ -535,6 +702,13 @@ const NotaApp: React.FC<NotaAppProps> = ({ session, onToast }) => {
             </main>
         </>
       )}
+      <SecurityModal
+        isOpen={isSecurityOpen}
+        onClose={() => setIsSecurityOpen(false)}
+        userEmail={session.user.email}
+        onMfaChanged={onMfaChanged}
+        onToast={onToast}
+      />
     </div>
   );
 };

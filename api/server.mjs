@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { ApiError } from './errors.mjs';
-import { authenticateRequest, sha256Hex } from './auth.mjs';
+import { authenticateRequest, authenticateUserJwt } from './auth.mjs';
+import { consumeRateLimit, getClientIp, isRateLimited } from './rate-limit.mjs';
 import {
   handleIndex,
   handleHealth,
@@ -17,8 +18,19 @@ import {
   handleMoveNote,
   handleDeleteNote,
 } from './routes.mjs';
+import {
+  handleRecoveryCodesStatus,
+  handleGenerateRecoveryCodes,
+  handleRecoverWithCode,
+  handleListApiKeys,
+  handleCreateApiKey,
+  handleRevokeApiKey,
+} from './mfa-routes.mjs';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
+const ONE_MINUTE_MS = 60_000;
+const FIVE_MINUTES_MS = 5 * 60_000;
+const FIFTEEN_MINUTES_MS = 15 * 60_000;
 
 function loadConfig() {
   const required = ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_JWT_SECRET'];
@@ -26,9 +38,17 @@ function loadConfig() {
   if (missing.length > 0) {
     throw new Error(`Missing required environment variables: ${missing.join(', ')}`);
   }
-  const ownerApiKey = (process.env.NOTA_API_KEY || '').trim();
-  const ownerEmail = (process.env.NOTA_API_OWNER_EMAIL || '').trim();
-  const ownerUserId = (process.env.NOTA_API_OWNER_USER_ID || '').trim();
+
+  const parsedLimit = Number(process.env.NOTA_API_RATE_LIMIT_PER_MIN || 60);
+  const rateLimitPerMin = Number.isInteger(parsedLimit) && parsedLimit >= 5 && parsedLimit <= 10_000
+    ? parsedLimit
+    : 60;
+
+  const allowedOrigins = (process.env.NOTA_API_ALLOWED_ORIGINS || 'https://notes.example.com')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+
   return {
     host: (process.env.NOTA_API_HOST || '127.0.0.1').trim(),
     port: Number(process.env.NOTA_API_PORT || 8802),
@@ -36,9 +56,54 @@ function loadConfig() {
     anonKey: process.env.SUPABASE_ANON_KEY.trim(),
     serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY.trim(),
     jwtSecret: process.env.SUPABASE_JWT_SECRET.trim(),
-    ownerApiKeyHash: ownerApiKey ? sha256Hex(ownerApiKey) : null,
-    ownerEmail: ownerEmail || null,
-    ownerUserId: ownerUserId || null,
+    rateLimitPerMin,
+    allowedOrigins: new Set(allowedOrigins),
+  };
+}
+
+function isLoopbackHost(hostHeader) {
+  if (!hostHeader || typeof hostHeader !== 'string') return false;
+  const hostOnly = hostHeader.trim().toLowerCase().replace(/:\d+$/, '');
+  return hostOnly === '127.0.0.1' || hostOnly === 'localhost' || hostOnly === '[::1]';
+}
+
+/**
+ * Defense-in-depth origin HTTPS enforcement (behind Cloudflare WAF plain-HTTP refusal).
+ * Loopback health checks (`http://127.0.0.1:3000/health`) pass; any proxied or public-host
+ * plain-HTTP request is refused with 426 Upgrade Required.
+ */
+function enforceHttps(req) {
+  const cfVisitor = typeof req.headers['cf-visitor'] === 'string' ? req.headers['cf-visitor'] : '';
+  const xfp = typeof req.headers['x-forwarded-proto'] === 'string'
+    ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
+    : '';
+
+  if (cfVisitor.includes('"scheme":"http"')) {
+    throw new ApiError(426, 'https_required', 'HTTPS is required. Plain HTTP requests are refused.');
+  }
+  if (xfp && xfp !== 'https') {
+    throw new ApiError(426, 'https_required', 'HTTPS is required. Plain HTTP requests are refused.');
+  }
+  if (!isLoopbackHost(req.headers.host)) {
+    const provenHttps = cfVisitor.includes('"scheme":"https"') || xfp === 'https';
+    if (!provenHttps) {
+      throw new ApiError(426, 'https_required', 'HTTPS is required. Plain HTTP requests are refused.');
+    }
+  }
+}
+
+function getCorsHeaders(req, pathname, config) {
+  if (!pathname.startsWith('/v1/auth/')) return {};
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || !config.allowedOrigins.has(origin)) {
+    return {};
+  }
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age': '600',
+    Vary: 'Origin',
   };
 }
 
@@ -112,27 +177,40 @@ async function readJsonBody(req) {
 }
 
 function sendJson(res, status, body, extraHeaders = {}, headOnly = false, closeSocketAfter = null) {
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
+  const payload = body === null ? '' : JSON.stringify(body);
+  const headers = {
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
     ...extraHeaders,
-  });
+  };
+  if (body !== null) {
+    headers['Content-Type'] = 'application/json; charset=utf-8';
+    headers['Content-Length'] = Buffer.byteLength(payload);
+  }
+  res.writeHead(status, headers);
   if (closeSocketAfter) {
     res.once('finish', () => {
       if (!closeSocketAfter.destroyed) closeSocketAfter.destroy();
     });
   }
-  res.end(headOnly ? undefined : payload);
+  res.end(headOnly || body === null ? undefined : payload);
 }
 
 async function dispatch(req, res, config) {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
   const method = (req.method || 'GET').toUpperCase();
+  const corsHeaders = getCorsHeaders(req, pathname, config);
+
+  enforceHttps(req);
+
+  // CORS preflight for browser security endpoints (`/v1/auth/*` only)
+  if (method === 'OPTIONS' && pathname.startsWith('/v1/auth/')) {
+    return sendJson(res, 204, null, corsHeaders);
+  }
 
   // Public unauthenticated endpoints (no user data)
   if (pathname === '/' && (method === 'GET' || method === 'HEAD')) {
@@ -144,32 +222,189 @@ async function dispatch(req, res, config) {
     return sendJson(res, result.status, result.body, {}, method === 'HEAD');
   }
 
-  // All /v1/* endpoints require a valid bearer credential
   if (!pathname.startsWith('/v1/')) {
     throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`);
   }
 
-  const auth = await authenticateRequest(req, url, config);
+  const clientIp = getClientIp(req);
+
+  // Pre-auth IP flood protection on all /v1/* traffic
+  const ipFlood = consumeRateLimit(`ip_v1:${clientIp}`, { limit: 300, windowMs: ONE_MINUTE_MS });
+  if (!ipFlood.allowed) {
+    throw new ApiError(
+      429,
+      'rate_limited',
+      'Too many requests from this IP address. Please wait before retrying.',
+      { ...corsHeaders, ...ipFlood.headers }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // User-authenticated security endpoints (/v1/auth/*) — require live Supabase user JWT
+  // ---------------------------------------------------------------------------
+  if (pathname.startsWith('/v1/auth/')) {
+    const isRecoverRoute = pathname === '/v1/auth/mfa/recover';
+
+    const failedAuthCheck = isRateLimited(`auth_fail:${clientIp}`, { limit: 20 });
+    if (failedAuthCheck.limited) {
+      throw new ApiError(
+        429,
+        'rate_limited',
+        'Too many failed authentication attempts. Please wait before retrying.',
+        { ...corsHeaders, ...failedAuthCheck.headers }
+      );
+    }
+
+    let userAuth;
+    try {
+      userAuth = await authenticateUserJwt(req, url, config, { requireMfa: !isRecoverRoute });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        consumeRateLimit(`auth_fail:${clientIp}`, { limit: 20, windowMs: FIVE_MINUTES_MS });
+      }
+      if (err instanceof ApiError) {
+        err.headers = { ...corsHeaders, ...err.headers };
+      }
+      throw err;
+    }
+
+    if (isRecoverRoute) {
+      if (method !== 'POST') {
+        throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { ...corsHeaders, Allow: 'POST' });
+      }
+      const userRl = consumeRateLimit(`mfa_recover_user:${userAuth.userId}`, { limit: 5, windowMs: FIFTEEN_MINUTES_MS });
+      const ipRl = consumeRateLimit(`mfa_recover_ip:${clientIp}`, { limit: 10, windowMs: FIFTEEN_MINUTES_MS });
+      if (!userRl.allowed || !ipRl.allowed) {
+        const rlHeaders = !userRl.allowed ? userRl.headers : ipRl.headers;
+        throw new ApiError(
+          429,
+          'rate_limited',
+          'Too many recovery code attempts. Please wait 15 minutes before trying again.',
+          { ...corsHeaders, ...rlHeaders }
+        );
+      }
+      const body = await readJsonBody(req);
+      try {
+        const result = await handleRecoverWithCode(config, userAuth, body);
+        return sendJson(res, result.status, result.body, { ...corsHeaders, ...userRl.headers });
+      } catch (err) {
+        if (err instanceof ApiError) {
+          err.headers = { ...corsHeaders, ...userRl.headers, ...err.headers };
+        }
+        throw err;
+      }
+    }
+
+    const mgmtRl = consumeRateLimit(`auth_mgmt:${userAuth.userId}`, { limit: 30, windowMs: FIVE_MINUTES_MS });
+    if (!mgmtRl.allowed) {
+      throw new ApiError(
+        429,
+        'rate_limited',
+        'Too many security settings requests. Please wait before retrying.',
+        { ...corsHeaders, ...mgmtRl.headers }
+      );
+    }
+    const authHeaders = { ...corsHeaders, ...mgmtRl.headers };
+
+    try {
+      if (pathname === '/v1/auth/mfa/recovery-codes/status') {
+        if (method !== 'GET') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET' });
+        const result = await handleRecoveryCodesStatus(config, userAuth);
+        return sendJson(res, result.status, result.body, authHeaders);
+      }
+
+      if (pathname === '/v1/auth/mfa/recovery-codes') {
+        if (method !== 'POST') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'POST' });
+        const result = await handleGenerateRecoveryCodes(config, userAuth);
+        return sendJson(res, result.status, result.body, authHeaders);
+      }
+
+      if (pathname === '/v1/auth/keys') {
+        if (method === 'GET') {
+          const result = await handleListApiKeys(config, userAuth);
+          return sendJson(res, result.status, result.body, authHeaders);
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const result = await handleCreateApiKey(config, userAuth, body);
+          return sendJson(res, result.status, result.body, authHeaders);
+        }
+        throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET, POST' });
+      }
+
+      const keyMatch = pathname.match(/^\/v1\/auth\/keys\/([^/]+)$/);
+      if (keyMatch) {
+        if (method !== 'DELETE') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'DELETE' });
+        const keyId = decodeURIComponent(keyMatch[1]);
+        const result = await handleRevokeApiKey(config, userAuth, keyId);
+        return sendJson(res, result.status, result.body, authHeaders);
+      }
+
+      throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        err.headers = { ...authHeaders, ...err.headers };
+      }
+      throw err;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Agent API endpoints (/v1/me, /v1/folders, /v1/notes) — hashed DB API key ONLY
+  // ---------------------------------------------------------------------------
+  const failedAuthCheck = isRateLimited(`auth_fail:${clientIp}`, { limit: 20 });
+  if (failedAuthCheck.limited) {
+    throw new ApiError(
+      429,
+      'rate_limited',
+      'Too many failed authentication attempts. Please wait before retrying.',
+      failedAuthCheck.headers
+    );
+  }
+
+  let auth;
+  try {
+    auth = await authenticateRequest(req, url, config);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      consumeRateLimit(`auth_fail:${clientIp}`, { limit: 20, windowMs: FIVE_MINUTES_MS });
+    }
+    throw err;
+  }
+
+  // Per-key rate limit for authenticated agent requests
+  const keyRl = consumeRateLimit(`agent_key:${auth.keyId}`, {
+    limit: config.rateLimitPerMin,
+    windowMs: ONE_MINUTE_MS,
+  });
+  if (!keyRl.allowed) {
+    throw new ApiError(
+      429,
+      'rate_limited',
+      `Rate limit of ${config.rateLimitPerMin} requests/minute exceeded for this API key.`,
+      keyRl.headers
+    );
+  }
 
   // /v1/me
   if (pathname === '/v1/me') {
-    if (method !== 'GET') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET' });
+    if (method !== 'GET') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { ...keyRl.headers, Allow: 'GET' });
     const result = await handleMe(config, auth);
-    return sendJson(res, result.status, result.body);
+    return sendJson(res, result.status, result.body, keyRl.headers);
   }
 
   // /v1/folders
   if (pathname === '/v1/folders') {
     if (method === 'GET') {
       const result = await handleListFolders(config, auth, url);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
     if (method === 'POST') {
       const body = await readJsonBody(req);
       const result = await handleCreateFolder(config, auth, body);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
-    throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET, POST' });
+    throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { ...keyRl.headers, Allow: 'GET, POST' });
   }
 
   // /v1/folders/:id
@@ -178,42 +413,42 @@ async function dispatch(req, res, config) {
     const folderId = decodeURIComponent(folderMatch[1]);
     if (method === 'GET') {
       const result = await handleGetFolder(config, auth, folderId);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
     if (method === 'PATCH') {
       const body = await readJsonBody(req);
       const result = await handleUpdateFolder(config, auth, folderId, body);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
     if (method === 'DELETE') {
       const result = await handleDeleteFolder(config, auth, folderId);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
-    throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET, PATCH, DELETE' });
+    throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { ...keyRl.headers, Allow: 'GET, PATCH, DELETE' });
   }
 
   // /v1/notes
   if (pathname === '/v1/notes') {
     if (method === 'GET') {
       const result = await handleListNotes(config, auth, url);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
     if (method === 'POST') {
       const body = await readJsonBody(req);
       const result = await handleCreateNote(config, auth, body);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
-    throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET, POST' });
+    throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { ...keyRl.headers, Allow: 'GET, POST' });
   }
 
   // /v1/notes/:id/move
   const noteMoveMatch = pathname.match(/^\/v1\/notes\/([^/]+)\/move$/);
   if (noteMoveMatch) {
-    if (method !== 'POST') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'POST' });
+    if (method !== 'POST') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { ...keyRl.headers, Allow: 'POST' });
     const noteId = decodeURIComponent(noteMoveMatch[1]);
     const body = await readJsonBody(req);
     const result = await handleMoveNote(config, auth, noteId, body);
-    return sendJson(res, result.status, result.body);
+    return sendJson(res, result.status, result.body, keyRl.headers);
   }
 
   // /v1/notes/:id
@@ -222,21 +457,21 @@ async function dispatch(req, res, config) {
     const noteId = decodeURIComponent(noteMatch[1]);
     if (method === 'GET') {
       const result = await handleGetNote(config, auth, noteId);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
     if (method === 'PATCH') {
       const body = await readJsonBody(req);
       const result = await handleUpdateNote(config, auth, noteId, body);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
     if (method === 'DELETE') {
       const result = await handleDeleteNote(config, auth, noteId);
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, keyRl.headers);
     }
-    throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET, PATCH, DELETE' });
+    throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { ...keyRl.headers, Allow: 'GET, PATCH, DELETE' });
   }
 
-  throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`);
+  throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`, keyRl.headers);
 }
 
 const config = loadConfig();
@@ -270,7 +505,7 @@ server.headersTimeout = 15_000;
 server.keepAliveTimeout = 65_000;
 
 server.listen(config.port, config.host, () => {
-  console.log(`[nota-api] listening on http://${config.host}:${config.port}`);
+  console.log(`[nota-api] listening on http://${config.host}:${config.port} (rate_limit=${config.rateLimitPerMin}/min)`);
 });
 
 function shutdown(signal) {

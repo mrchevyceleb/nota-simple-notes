@@ -213,6 +213,7 @@ export function handleIndex() {
     body: {
       service: 'nota-api',
       version: 'v1',
+      https_only: true,
       auth: 'Authorization: Bearer <NOTA_API_KEY>',
       endpoints: [
         'GET /health',

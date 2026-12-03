@@ -15,10 +15,15 @@ NOTA_API_KEY="$(< ~/.config/self-hosted-services/secret-store/values/NOTA_API_KE
 curl -H "Authorization: Bearer $NOTA_API_KEY" https://api.example.com/v1/me
 ```
 
-- **Credential location (self-hosted secret-store):** `NOTA_API_KEY` (`~/.config/self-hosted-services/secret-store/values/NOTA_API_KEY`, mode `0600`). Never print, log, or commit it.
-- **Scoping:** `NOTA_API_KEY` is bound to Matt's Nota account (`NOTA_API_OWNER_EMAIL` in secret-store). Per-user keys in `public.api_keys` are bound to a single `user_id`. All data queries run with a minted `authenticated` JWT enforced by Postgres RLS — an agent can never read or modify another user's notes or folders.
-- **Re-binding owner email (self-hosted admin):** `deploy/self-hosted/nota-api/bind-owner.sh <email>`.
-- **Minting an additional per-user key (self-hosted admin):** `deploy/self-hosted/nota-api/mint-key.sh <email> "Key Name" /path/to/0600/file`.
+- **HTTPS-only:** Both `https://api.example.com` and `https://supabase.example.com` refuse plain HTTP outright (`403` at Cloudflare edge, `426` at origin) and send HSTS headers.
+- **Credential location (self-hosted secret-store):** `NOTA_API_KEY` (`~/.config/self-hosted-services/secret-store/values/NOTA_API_KEY`, mode `0600`) is for client agents only. Never print, log, or commit it. The API server itself NEVER stores plaintext agent keys — only SHA-256 hashes live in `public.api_keys`.
+- **Scoping & 2FA:** Every agent key is bound to one exact `user_id` and runs through Postgres Row Level Security (`user_id = auth.uid()`). Agents cannot access other users' notes or touch `public.api_keys`. Once 2FA is enabled on Matt's account, password-only (`aal1`) tokens are rejected by Postgres RLS, Supabase Realtime, and `/v1/auth/*`.
+- **Rate limits:** Authenticated agent keys default to `60` requests/minute (`X-RateLimit-*` headers on every response; `429 Too Many Requests` + `Retry-After` when exceeded). Failed auth attempts are also IP rate-limited.
+- **Revoking & rotating keys:**
+  - In the Nota app: open **Security & 2FA → Agent API Keys** to create or immediately revoke any key.
+  - On self-hosted: `deploy/self-hosted/nota-api/rotate-key.sh` atomically revokes the old secret-store key, hashes & activates a fresh key in `public.api_keys`, and updates secret-store (`0600`). `deploy/self-hosted/nota-api/revoke-key.sh --list | --owner | --id <uuid> | --prefix <prefix>` revokes immediately with zero restart.
+  - Re-binding owner email: `deploy/self-hosted/nota-api/bind-owner.sh <email>`.
+  - Minting an additional per-user key: `deploy/self-hosted/nota-api/mint-key.sh <email> "Key Name" /path/to/0600/file`.
 
 ---
 
@@ -115,4 +120,4 @@ curl -sS -X DELETE -H "Authorization: Bearer $NOTA_API_KEY" \
   - `content` — full Nota `CanvasBlock[]` array (`canvas-text`, `canvas-drawing`, `canvas-image`, `audio`).
 - **Drawings:** `add_strokes` accepts `[{ points: [{ x, y }, ...], color?: "#1E293B", strokeWidth?: 4, tool?: "pen" | "highlighter" }]`; `clear_drawings: true` clears drawing blocks without touching text.
 - **Paper & styling:** `paper_style` (`blank` | `wide` | `college` | `grid` | `dotted`), `paper_color` (`white` | `yellow`), `font_size` (`small` | `medium` | `large`), `is_pinned` (`boolean`), folder `color_index` (`0` = blue, `1` = yellow, `2` = green, `3` = pink, or `null`).
-- **Errors:** JSON `{ "error": "<code>", "message": "<human explanation>" }` with standard HTTP codes (`400`, `401`, `404`, `405`, `409`, `413`, `502`, `503`). A `409` with `"error": "concurrent_modification"` means another tab or agent updated the note at the same instant and is safe to retry.
+- **Errors:** JSON `{ "error": "<code>", "message": "<human explanation>" }` with standard HTTP codes (`400`, `401`, `403`, `404`, `405`, `409`, `413`, `426`, `429`, `502`, `503`). A `409` with `"error": "concurrent_modification"` means another tab or agent updated the note at the same instant and is safe to retry. A `429` includes a `Retry-After` header in seconds.
