@@ -57,7 +57,7 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
     const hasSketch = noteHasDrawing(note);
 
     return (
-        <div className="bg-white dark:bg-charcoal-dark rounded-2xl shadow-card hover:shadow-card-hover dark:shadow-card-dark dark:hover:shadow-card-hover-dark transition-all duration-200 overflow-hidden h-44 sm:h-48 flex flex-col border border-chrome/50 dark:border-border-dark/50">
+        <div className="bg-white dark:bg-charcoal-dark rounded-2xl shadow-card hover:shadow-card-hover dark:shadow-card-dark dark:hover:shadow-card-hover-dark transition-all duration-200 overflow-hidden h-48 sm:h-52 flex flex-col border border-chrome/50 dark:border-border-dark/50">
             {showNoteColorLabels && (
                 <div className="h-1 w-full shrink-0" style={{ backgroundColor: accentColor }} />
             )}
@@ -71,15 +71,19 @@ const NotePreviewGrid: React.FC<{ note: NoteWithFolder; accentColor: string; sho
                         : <span className="italic text-charcoal/35 dark:text-text-dark/35">Blank page</span>
                     )}
                 </p>
-                <div className="flex items-center justify-between gap-2 mt-2.5 pt-2 border-t border-chrome/35 dark:border-border-dark/35">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                {hasSketch && (
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                        <SketchBadge />
+                    </div>
+                )}
+                <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-chrome/35 dark:border-border-dark/35">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
                         {showFolderPill && (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-charcoal/55 dark:text-text-dark/55 truncate max-w-[92px]">
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-charcoal/55 dark:text-text-dark/55 min-w-0">
                                 <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: accentColor }} />
                                 <span className="truncate">{note.folderName}</span>
                             </span>
                         )}
-                        {hasSketch && <SketchBadge />}
                     </div>
                     <p className="text-[10.5px] text-charcoal/40 dark:text-text-dark/40 font-medium tracking-wide shrink-0">
                         {formatRelativeDate(note.updated_at)}

@@ -79,14 +79,14 @@ const NavItem: React.FC<NavItemProps> = React.memo(({ folder, index, totalFolder
         >
             <button
                 type="button"
-                className={`w-full flex items-center gap-3 pl-3 pr-10 py-2.5 rounded-xl transition-all active:scale-[0.98] cursor-pointer text-left ${isActive ? 'bg-accent/12 text-accent dark:bg-accent/20 shadow-[inset_0_0_0_1px_rgba(74,144,226,0.18)]' : 'text-charcoal/75 dark:text-text-dark/75 hover:bg-black/[0.04] dark:hover:bg-white/[0.04]'}`}
+                className={`w-full flex items-center gap-3 pl-3 pr-10 md:pr-3 py-2.5 rounded-xl transition-all active:scale-[0.98] cursor-pointer text-left ${isActive ? 'bg-accent/12 text-accent dark:bg-accent/20 shadow-[inset_0_0_0_1px_rgba(74,144,226,0.18)]' : 'text-charcoal/75 dark:text-text-dark/75 hover:bg-black/[0.04] dark:hover:bg-white/[0.04]'}`}
                 onClick={() => onSelectFolder(folder.id)}
             >
                 <span className={`${color.icon} shrink-0`}>
                     {ICONS.folder}
                 </span>
                 <span className="flex-grow truncate font-medium text-[14px]">{folder.name}</span>
-                <span className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded-md transition-opacity md:group-hover:opacity-0 ${isActive ? 'bg-accent/15 text-accent' : 'text-charcoal/40 dark:text-text-dark/40'}`}>
+                <span className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded-md transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0 ${isActive ? 'bg-accent/15 text-accent' : 'text-charcoal/40 dark:text-text-dark/40'}`}>
                     {folder.notes.length}
                 </span>
             </button>
