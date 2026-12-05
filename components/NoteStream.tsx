@@ -262,12 +262,19 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                                     </button>
                                     <button
                                         type="button"
+                                        data-note-card-retry={note.id}
                                         onClick={() => {
                                             reset();
                                             requestAnimationFrame(() => {
                                                 const triggers = document.querySelectorAll<HTMLButtonElement>('[data-note-card-trigger]');
                                                 const match = Array.from(triggers).find(el => el.dataset.noteCardTrigger === note.id);
-                                                match?.focus();
+                                                if (match) {
+                                                    match.focus();
+                                                    return;
+                                                }
+                                                const retryBtns = document.querySelectorAll<HTMLButtonElement>('[data-note-card-retry]');
+                                                const retryMatch = Array.from(retryBtns).find(el => el.dataset.noteCardRetry === note.id);
+                                                retryMatch?.focus();
                                             });
                                         }}
                                         className="text-xs font-semibold text-charcoal/80 dark:text-text-dark/80 hover:underline cursor-pointer"
