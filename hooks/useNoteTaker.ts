@@ -62,8 +62,24 @@ type NoteWriteState = {
   serverUpdatedAt: string;
   baseRow: Note | null;
   bufferedRemote: BufferedRemoteNote | null;
+  needsMetadataReconcile: boolean;
+  hasFailedEditorDraft: boolean;
+  reconcileSeq: number;
   waiters: Array<(res: NoteWriteResult) => void>;
 };
+
+const EDITOR_NOTE_FIELDS: ReadonlyArray<EditableNoteField> = [
+  'title',
+  'content',
+  'paper_style',
+  'paper_color',
+  'font_size',
+];
+
+const METADATA_NOTE_FIELDS: ReadonlyArray<EditableNoteField> = ['folder_id', 'is_pinned'];
+
+const hasAnyField = (patch: NotePatch, fields: ReadonlyArray<EditableNoteField>): boolean =>
+  fields.some(field => Object.prototype.hasOwnProperty.call(patch, field));
 
 export interface MoveNoteResult {
   moved: boolean;
@@ -146,8 +162,6 @@ export const useNoteTaker = (session: Session | null) => {
   const noteWrites = useRef(new Map<string, NoteWriteState>());
   const hydratingNotesRef = useRef(new Set<string>());
   const hydratingFoldersRef = useRef(new Set<string>());
-  const moveOpSeqRef = useRef(new Map<string, number>());
-  const pinOpSeqRef = useRef(new Map<string, number>());
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -167,6 +181,9 @@ export const useNoteTaker = (session: Session | null) => {
         serverUpdatedAt: '',
         baseRow: null,
         bufferedRemote: null,
+        needsMetadataReconcile: false,
+        hasFailedEditorDraft: false,
+        reconcileSeq: 0,
         waiters: [],
       };
       noteWrites.current.set(noteId, state);
@@ -231,7 +248,7 @@ export const useNoteTaker = (session: Session | null) => {
       if (sessionGenRef.current !== gen || fetchError || !data) return;
       const w = getNoteWrite(noteId);
       if (w.deleted) return;
-      const existing = w.baseRow ?? storeRef.current.notesById[noteId] ?? undefined;
+      const existing = w.baseRow ?? undefined;
       const normalized = normalizeNoteRow(data, existing);
       if (!normalized || normalized.contentOmitted) return;
 
@@ -248,7 +265,16 @@ export const useNoteTaker = (session: Session | null) => {
       if (!w.serverUpdatedAt || compareNoteRevision(normalized.note.updated_at, w.serverUpdatedAt) >= 0) {
         w.serverUpdatedAt = normalized.note.updated_at;
         w.baseRow = normalized.note;
-        applyServerNote(normalized.note, { allowInsert: true, enforceRevision: false });
+        if (w.hasFailedEditorDraft) {
+          setStore(curr =>
+            patchNoteInStore(curr, noteId, {
+              folder_id: normalized.note.folder_id,
+              is_pinned: normalized.note.is_pinned,
+            })
+          );
+        } else {
+          applyServerNote(normalized.note, { allowInsert: true, enforceRevision: false });
+        }
       }
       if (!storeRef.current.foldersById[normalized.note.folder_id]) {
         void hydrateFolderFromServer(normalized.note.folder_id);
@@ -264,6 +290,83 @@ export const useNoteTaker = (session: Session | null) => {
     }
   }, [applyServerNote, getNoteWrite, hydrateFolderFromServer]);
 
+  const reconcileNoteMetadataFromServer = useCallback(
+    async (noteId: string, gen: number, reconcileSeq: number) => {
+      const w = getNoteWrite(noteId);
+      const canApply = () =>
+        sessionGenRef.current === gen &&
+        !w.deleted &&
+        !w.inFlight &&
+        !w.queuedPatch &&
+        w.reconcileSeq === reconcileSeq;
+
+      const fallbackRestoreFromBase = () => {
+        if (!canApply() || !w.baseRow) return;
+        setStore(curr =>
+          patchNoteInStore(curr, noteId, {
+            folder_id: w.baseRow!.folder_id,
+            is_pinned: w.baseRow!.is_pinned,
+            ...(w.hasFailedEditorDraft ? {} : { updated_at: w.baseRow!.updated_at }),
+          })
+        );
+      };
+
+      try {
+        const { data, error: fetchError } = await supabase
+          .from('notes')
+          .select('*')
+          .eq('id', noteId)
+          .maybeSingle();
+
+        if (!canApply()) return;
+
+        if (fetchError) {
+          fallbackRestoreFromBase();
+          return;
+        }
+
+        if (!data) {
+          w.deleted = true;
+          setStore(curr => removeNoteFromStore(curr, noteId));
+          return;
+        }
+
+        const normalized = normalizeNoteRow(data, w.baseRow ?? undefined);
+        if (!normalized || normalized.contentOmitted) {
+          fallbackRestoreFromBase();
+          return;
+        }
+
+        const serverRow = normalized.note;
+        if (w.serverUpdatedAt && compareNoteRevision(serverRow.updated_at, w.serverUpdatedAt) < 0) {
+          fallbackRestoreFromBase();
+          return;
+        }
+
+        w.serverUpdatedAt = serverRow.updated_at;
+        w.baseRow = serverRow;
+
+        if (w.hasFailedEditorDraft) {
+          setStore(curr =>
+            patchNoteInStore(curr, noteId, {
+              folder_id: serverRow.folder_id,
+              is_pinned: serverRow.is_pinned,
+            })
+          );
+        } else {
+          setStore(curr => upsertNoteInStore(curr, serverRow, { allowInsert: false, enforceRevision: false }));
+        }
+
+        if (!storeRef.current.foldersById[serverRow.folder_id]) {
+          void hydrateFolderFromServer(serverRow.folder_id);
+        }
+      } catch {
+        fallbackRestoreFromBase();
+      }
+    },
+    [getNoteWrite, hydrateFolderFromServer]
+  );
+
   const enqueueNotePatch = useCallback(
     (noteId: string, patch: NotePatch): Promise<NoteWriteResult> => {
       const gen = sessionGenRef.current;
@@ -271,6 +374,8 @@ export const useNoteTaker = (session: Session | null) => {
       if (w.deleted) {
         return Promise.resolve({ ok: false, error: 'This note was deleted.' });
       }
+      // Invalidate any in-flight reconciliation from an earlier failure before starting new work.
+      w.reconcileSeq += 1;
       const existingLocal = storeRef.current.notesById[noteId];
       if (!w.baseRow && existingLocal) {
         w.baseRow = existingLocal;
@@ -292,6 +397,8 @@ export const useNoteTaker = (session: Session | null) => {
               const patchToWrite = w.queuedPatch;
               w.queuedPatch = null;
               const batchWaiters = w.waiters.splice(0);
+              const touchedEditor = hasAnyField(patchToWrite, EDITOR_NOTE_FIELDS);
+              const touchedMetadata = hasAnyField(patchToWrite, METADATA_NOTE_FIELDS);
               lastBatchSucceeded = false;
 
               let settled = false;
@@ -333,16 +440,17 @@ export const useNoteTaker = (session: Session | null) => {
                     w.deleted = true;
                     w.queuedPatch = null;
                     w.bufferedRemote = null;
+                    w.needsMetadataReconcile = false;
+                    w.hasFailedEditorDraft = false;
                     setStore(curr => removeNoteFromStore(curr, noteId));
                     settled = true;
                     batchWaiters.forEach(fn => fn({ ok: false, error: 'This note was deleted.' }));
                     continue;
                   } else {
-                    const normalizedRemote = normalizeNoteRow(
-                      freshRow,
-                      w.baseRow ?? storeRef.current.notesById[noteId]
-                    );
-                    if (!normalizedRemote) {
+                    const normalizedRemote = normalizeNoteRow(freshRow, w.baseRow ?? undefined);
+                    if (!normalizedRemote || normalizedRemote.contentOmitted) {
+                      if (touchedEditor) w.hasFailedEditorDraft = true;
+                      if (touchedMetadata) w.needsMetadataReconcile = true;
                       settled = true;
                       batchWaiters.forEach(fn => fn({ ok: false, error: 'Received invalid note data from server.' }));
                       continue;
@@ -355,6 +463,8 @@ export const useNoteTaker = (session: Session | null) => {
                     if (Object.keys(mergedPatch).length === 0) {
                       lastCommittedRow = remoteNote;
                       lastBatchSucceeded = true;
+                      if (touchedEditor) w.hasFailedEditorDraft = false;
+                      if (touchedMetadata) w.needsMetadataReconcile = false;
                       settled = true;
                       batchWaiters.forEach(fn => fn({ ok: true, committed: remoteNote }));
                       continue;
@@ -376,14 +486,15 @@ export const useNoteTaker = (session: Session | null) => {
                     ? getErrorMessage(writeError, 'Could not save changes.')
                     : 'Could not save changes because the note was updated elsewhere.';
                   if (writeError) console.error('Error updating note:', writeError.message);
+                  if (touchedEditor) w.hasFailedEditorDraft = true;
+                  if (touchedMetadata) w.needsMetadataReconcile = true;
                   settled = true;
                   batchWaiters.forEach(fn => fn({ ok: false, error: msg }));
                 } else {
-                  const normalizedCommitted = normalizeNoteRow(
-                    data[0],
-                    w.baseRow ?? storeRef.current.notesById[noteId]
-                  );
-                  if (!normalizedCommitted) {
+                  const normalizedCommitted = normalizeNoteRow(data[0], w.baseRow ?? undefined);
+                  if (!normalizedCommitted || normalizedCommitted.contentOmitted) {
+                    if (touchedEditor) w.hasFailedEditorDraft = true;
+                    if (touchedMetadata) w.needsMetadataReconcile = true;
                     settled = true;
                     batchWaiters.forEach(fn => fn({ ok: false, error: 'Received invalid note data from server.' }));
                   } else {
@@ -392,6 +503,8 @@ export const useNoteTaker = (session: Session | null) => {
                     lastBatchSucceeded = true;
                     w.serverUpdatedAt = committed.updated_at;
                     w.baseRow = committed;
+                    w.needsMetadataReconcile = false;
+                    if (touchedEditor) w.hasFailedEditorDraft = false;
                     settled = true;
                     batchWaiters.forEach(fn => fn({ ok: true, committed }));
                   }
@@ -400,6 +513,8 @@ export const useNoteTaker = (session: Session | null) => {
                 if (sessionGenRef.current === gen) {
                   console.error('Unexpected error updating note:', err);
                 }
+                if (touchedEditor) w.hasFailedEditorDraft = true;
+                if (touchedMetadata) w.needsMetadataReconcile = true;
                 if (!settled) {
                   batchWaiters.forEach(fn => fn({ ok: false, error: getErrorMessage(err, 'Could not save changes.') }));
                 }
@@ -410,6 +525,8 @@ export const useNoteTaker = (session: Session | null) => {
             if (sessionGenRef.current !== gen) {
               w.queuedPatch = null;
               w.bufferedRemote = null;
+              w.needsMetadataReconcile = false;
+              w.hasFailedEditorDraft = false;
               w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'Session changed.' }));
             } else {
               if (!w.deleted) {
@@ -426,13 +543,31 @@ export const useNoteTaker = (session: Session | null) => {
                     w.serverUpdatedAt = mergedBuffered.updated_at;
                     w.baseRow = mergedBuffered;
                     if (!w.queuedPatch) {
-                      applyServerNote(mergedBuffered, { allowInsert: false, enforceRevision: false });
+                      if (w.hasFailedEditorDraft) {
+                        setStore(curr =>
+                          patchNoteInStore(curr, noteId, {
+                            folder_id: mergedBuffered.folder_id,
+                            is_pinned: mergedBuffered.is_pinned,
+                          })
+                        );
+                      } else {
+                        applyServerNote(mergedBuffered, { allowInsert: false, enforceRevision: false });
+                      }
                     }
                     if (!storeRef.current.foldersById[mergedBuffered.folder_id]) {
                       void hydrateFolderFromServer(mergedBuffered.folder_id);
                     }
                   } else if (lastCommittedRow && !w.queuedPatch) {
-                    applyServerNote(lastCommittedRow, { allowInsert: false, enforceRevision: false });
+                    if (w.hasFailedEditorDraft) {
+                      setStore(curr =>
+                        patchNoteInStore(curr, noteId, {
+                          folder_id: lastCommittedRow!.folder_id,
+                          is_pinned: lastCommittedRow!.is_pinned,
+                        })
+                      );
+                    } else {
+                      applyServerNote(lastCommittedRow, { allowInsert: false, enforceRevision: false });
+                    }
                   }
                 } else if (
                   buffered &&
@@ -445,6 +580,13 @@ export const useNoteTaker = (session: Session | null) => {
                   w.serverUpdatedAt = mergedBuffered.updated_at;
                   w.baseRow = mergedBuffered;
                 }
+
+                // If any move/pin failed and no newer write is queued, reconcile authoritative metadata cleanly.
+                if (w.needsMetadataReconcile && !w.queuedPatch) {
+                  w.needsMetadataReconcile = false;
+                  const reconcileSeq = ++w.reconcileSeq;
+                  void reconcileNoteMetadataFromServer(noteId, gen, reconcileSeq);
+                }
               }
               if (w.deleted && w.waiters.length > 0) {
                 w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'This note was deleted.' }));
@@ -456,7 +598,7 @@ export const useNoteTaker = (session: Session | null) => {
         void drain();
       });
     },
-    [applyServerNote, getNoteWrite, hydrateFolderFromServer]
+    [applyServerNote, getNoteWrite, hydrateFolderFromServer, reconcileNoteMetadataFromServer]
   );
 
   // Initial fetch + reset on account change
@@ -467,8 +609,6 @@ export const useNoteTaker = (session: Session | null) => {
     noteWrites.current.clear();
     hydratingNotesRef.current.clear();
     hydratingFoldersRef.current.clear();
-    moveOpSeqRef.current.clear();
-    pinOpSeqRef.current.clear();
 
     if (!user) {
       setStore(EMPTY_NOTE_STORE);
@@ -600,29 +740,21 @@ export const useNoteTaker = (session: Session | null) => {
             const w = getNoteWrite(noteId);
             if (w.deleted) return;
 
-            // Prefer the newest authoritative row synchronously (w.baseRow is updated synchronously on every
-            // Realtime/server event, avoiding stale content if a second TOAST-omitted event arrives before React commits).
-            const storeNote = storeRef.current.notesById[noteId];
-            let existingNote: Note | undefined;
-            if (w.inFlight || w.queuedPatch) {
-              existingNote = w.bufferedRemote?.note ?? w.baseRow ?? storeNote ?? undefined;
-            } else if (w.baseRow && storeNote) {
-              existingNote =
-                compareNoteRevision(w.baseRow.updated_at, storeNote.updated_at) >= 0
-                  ? w.baseRow
-                  : storeNote;
-            } else {
-              existingNote = w.baseRow ?? storeNote ?? undefined;
-            }
+            // Normalize strictly against authoritative server rows ONLY (w.bufferedRemote / w.baseRow),
+            // never against optimistic store state, so an unsaved failed draft can never contaminate w.baseRow.
+            const authoritativeBase: Note | undefined =
+              (w.inFlight || w.queuedPatch
+                ? (w.bufferedRemote?.note ?? w.baseRow)
+                : w.baseRow) ?? undefined;
 
-            const normalized = normalizeNoteRow(newRecord, existingNote);
+            const normalized = normalizeNoteRow(newRecord, authoritativeBase);
             if (!normalized) return;
 
             const { note: incomingNote, contentOmitted, needsHydration } = normalized;
 
-            // Never insert an unhydrated empty-content shell for a note we don't have locally yet:
+            // Never insert an unhydrated empty-content shell for a note without an authoritative server baseline:
             // fetch the complete row from Supabase first so editing can never overwrite server content.
-            if (!existingNote && (contentOmitted || needsHydration)) {
+            if (!authoritativeBase && (contentOmitted || needsHydration)) {
               void hydrateNoteFromServer(noteId);
               if (!storeRef.current.foldersById[incomingNote.folder_id]) {
                 void hydrateFolderFromServer(incomingNote.folder_id);
@@ -636,7 +768,16 @@ export const useNoteTaker = (session: Session | null) => {
                   w.serverUpdatedAt = incomingNote.updated_at;
                   w.baseRow = incomingNote;
                 }
-                applyServerNote(incomingNote, { allowInsert: true, enforceRevision: true });
+                if (w.hasFailedEditorDraft) {
+                  setStore(curr =>
+                    patchNoteInStore(curr, noteId, {
+                      folder_id: incomingNote.folder_id,
+                      is_pinned: incomingNote.is_pinned,
+                    })
+                  );
+                } else {
+                  applyServerNote(incomingNote, { allowInsert: true, enforceRevision: true });
+                }
               } else if (
                 !w.bufferedRemote ||
                 compareNoteRevision(incomingNote.updated_at, w.bufferedRemote.note.updated_at) >= 0
@@ -663,7 +804,16 @@ export const useNoteTaker = (session: Session | null) => {
               }
               w.serverUpdatedAt = incomingNote.updated_at;
               w.baseRow = incomingNote;
-              applyServerNote(incomingNote, { allowInsert: true, enforceRevision: true });
+              if (w.hasFailedEditorDraft) {
+                setStore(curr =>
+                  patchNoteInStore(curr, noteId, {
+                    folder_id: incomingNote.folder_id,
+                    is_pinned: incomingNote.is_pinned,
+                  })
+                );
+              } else {
+                applyServerNote(incomingNote, { allowInsert: true, enforceRevision: true });
+              }
             }
 
             if (!storeRef.current.foldersById[incomingNote.folder_id]) {
@@ -1088,42 +1238,12 @@ export const useNoteTaker = (session: Session | null) => {
     const w = getNoteWrite(noteId);
     if (!existing || w.deleted) return null;
 
-    const previousPinned = Boolean(existing.is_pinned);
-    const nextPinned = !previousPinned;
-    const opSeq = (pinOpSeqRef.current.get(noteId) ?? 0) + 1;
-    pinOpSeqRef.current.set(noteId, opSeq);
-
+    const nextPinned = !Boolean(existing.is_pinned);
     setStore(curr => patchNoteInStore(curr, noteId, { is_pinned: nextPinned }));
 
     const result = await enqueueNotePatch(noteId, { is_pinned: nextPinned });
     if (sessionGenRef.current !== gen) return null;
     if (result.ok) return null;
-
-    // Reconcile if no newer pin toggle superseded this one.
-    if (pinOpSeqRef.current.get(noteId) === opSeq && !w.deleted) {
-      try {
-        const { data, error: fetchError } = await supabase
-          .from('notes')
-          .select('*')
-          .eq('id', noteId)
-          .maybeSingle();
-        if (sessionGenRef.current !== gen) return null;
-        if (!fetchError && data && !w.inFlight && !w.queuedPatch) {
-          const normalized = normalizeNoteRow(data, w.baseRow ?? storeRef.current.notesById[noteId]);
-          if (normalized) {
-            w.serverUpdatedAt = normalized.note.updated_at;
-            w.baseRow = normalized.note;
-            setStore(curr => upsertNoteInStore(curr, normalized.note, { allowInsert: false, enforceRevision: false }));
-          }
-        } else if (!w.inFlight && !w.queuedPatch) {
-          setStore(curr => patchNoteInStore(curr, noteId, { is_pinned: previousPinned }));
-        }
-      } catch {
-        if (sessionGenRef.current === gen && !w.inFlight && !w.queuedPatch) {
-          setStore(curr => patchNoteInStore(curr, noteId, { is_pinned: previousPinned }));
-        }
-      }
-    }
 
     return result.error || 'Could not update pin status.';
   }, [enqueueNotePatch, getNoteWrite]);
@@ -1145,14 +1265,9 @@ export const useNoteTaker = (session: Session | null) => {
         return { moved: false, error: 'That notebook is no longer available.' };
       }
 
-      const previousFolderId = existing.folder_id;
-      const previousUpdatedAt = existing.updated_at;
-      if (previousFolderId === destinationFolderId) {
+      if (existing.folder_id === destinationFolderId) {
         return { moved: false, error: null };
       }
-
-      const opSeq = (moveOpSeqRef.current.get(noteId) ?? 0) + 1;
-      moveOpSeqRef.current.set(noteId, opSeq);
 
       // Instant optimistic move — touches only folder_id + updated_at, preserving full content.
       setStore(curr =>
@@ -1168,49 +1283,6 @@ export const useNoteTaker = (session: Session | null) => {
       }
       if (result.ok) {
         return { moved: true, error: null };
-      }
-
-      // Reconcile or revert to the real previous folder if no newer move superseded this one.
-      if (moveOpSeqRef.current.get(noteId) === opSeq && !w.deleted) {
-        try {
-          const { data, error: fetchError } = await supabase
-            .from('notes')
-            .select('*')
-            .eq('id', noteId)
-            .maybeSingle();
-          if (sessionGenRef.current !== gen) {
-            return { moved: false, error: null };
-          }
-          if (!fetchError) {
-            if (!data) {
-              w.deleted = true;
-              setStore(curr => removeNoteFromStore(curr, noteId));
-            } else if (!w.inFlight && !w.queuedPatch) {
-              const normalized = normalizeNoteRow(data, w.baseRow ?? storeRef.current.notesById[noteId]);
-              if (normalized) {
-                w.serverUpdatedAt = normalized.note.updated_at;
-                w.baseRow = normalized.note;
-                setStore(curr => upsertNoteInStore(curr, normalized.note, { allowInsert: false, enforceRevision: false }));
-              }
-            }
-          } else if (!w.inFlight && !w.queuedPatch) {
-            setStore(curr =>
-              patchNoteInStore(curr, noteId, {
-                folder_id: previousFolderId,
-                updated_at: previousUpdatedAt,
-              })
-            );
-          }
-        } catch {
-          if (sessionGenRef.current === gen && !w.inFlight && !w.queuedPatch) {
-            setStore(curr =>
-              patchNoteInStore(curr, noteId, {
-                folder_id: previousFolderId,
-                updated_at: previousUpdatedAt,
-              })
-            );
-          }
-        }
       }
 
       return {

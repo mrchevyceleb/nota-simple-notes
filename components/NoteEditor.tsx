@@ -684,6 +684,41 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
     void onMoveNote(currentNote.id, currentNote.folder_id, destinationFolderId);
   }, [currentNote.folder_id, currentNote.id, folderPopover, onMoveNote]);
 
+  const wasFolderPopoverOpenRef = useRef(false);
+  useEffect(() => {
+    if (folderPopover.isOpen) {
+      wasFolderPopoverOpenRef.current = true;
+      const container = folderPopover.popoverRef.current;
+      const target =
+        container?.querySelector<HTMLElement>('[role="menuitem"][aria-current="true"]') ||
+        container?.querySelector<HTMLElement>('[role="menuitem"]');
+      target?.focus();
+      return;
+    }
+    if (wasFolderPopoverOpenRef.current) {
+      wasFolderPopoverOpenRef.current = false;
+      folderPopover.toggleRef.current?.focus();
+    }
+  }, [folderPopover.isOpen, folderPopover.popoverRef, folderPopover.toggleRef]);
+
+  const handleFolderMenuKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      folderPopover.close();
+      return;
+    }
+    const forward = e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey);
+    const backward = e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey);
+    if (!forward && !backward) return;
+    e.preventDefault();
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled])'));
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLElement);
+    const next = idx < 0 ? 0 : (idx + (forward ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  }, [folderPopover]);
+
   useEffect(() => {
     const isDrawing = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
     if (!isDrawing) return;
@@ -897,6 +932,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
             <div
               ref={folderPopover.popoverRef}
               role="menu"
+              aria-label="Move to notebook"
+              onKeyDown={handleFolderMenuKeyDown}
               className="absolute left-0 top-full mt-1.5 z-50 w-56 p-1.5 rounded-2xl nota-sheet-surface animate-slide-in-down"
             >
               <div className="px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.1em] text-charcoal/50 dark:text-text-dark/50">
@@ -974,7 +1011,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
           />
           <div
             ref={folderPopover.popoverRef}
-            role="menu"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Move to notebook"
+            onKeyDown={handleFolderMenuKeyDown}
             className="fixed bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md rounded-t-3xl nota-sheet-surface px-4 pt-2.5 animate-slide-in-up flex flex-col gap-1.5"
             style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}
           >
@@ -982,7 +1022,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
             <p className="font-display text-sm font-bold text-charcoal dark:text-text-dark px-2 pb-1">
               Move to notebook
             </p>
-            <div className="max-h-[48dvh] overflow-y-auto overscroll-contain flex flex-col gap-1">
+            <div role="menu" aria-label="Notebooks" className="max-h-[48dvh] overflow-y-auto overscroll-contain flex flex-col gap-1">
               {folders.map((folder, idx) => {
                 const rawIdx = folder.color_index ?? idx;
                 const safeIdx = ((rawIdx % FOLDER_COLORS.length) + FOLDER_COLORS.length) % FOLDER_COLORS.length;
