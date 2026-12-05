@@ -641,6 +641,433 @@ input,
   background-repeat: no-repeat;
 }
 
+/* ============================================================================
+   Rich Text & Comparison Tables (.nota-prose)
+   Crafted for Pocket Field Press across Light, Dark, and Legal Pad surfaces.
+   ============================================================================ */
+
+.nota-prose {
+  color: #231B15;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) {
+  color: #F5EFE7;
+}
+
+/* Editorial Display Headings */
+.nota-prose h1,
+.nota-prose h2,
+.nota-prose h3,
+.nota-prose h4,
+.nota-prose h5,
+.nota-prose h6 {
+  font-family: var(--font-display);
+  font-variation-settings: "SOFT" 45, "opsz" 32;
+  letter-spacing: -0.02em;
+  color: #231B15;
+}
+
+.nota-prose h2 {
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid rgba(65, 48, 33, 0.12);
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) h1,
+.dark .nota-prose:not([data-paper-surface="yellow"]) h2,
+.dark .nota-prose:not([data-paper-surface="yellow"]) h3,
+.dark .nota-prose:not([data-paper-surface="yellow"]) h4,
+.dark .nota-prose:not([data-paper-surface="yellow"]) h5,
+.dark .nota-prose:not([data-paper-surface="yellow"]) h6 {
+  color: #FAF4EC;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) h2 {
+  border-bottom-color: rgba(255, 232, 208, 0.11);
+}
+
+/* Clickable Links */
+.nota-prose a {
+  color: #C2431C;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  text-decoration-color: rgba(194, 67, 28, 0.42);
+  cursor: pointer;
+  transition: color 140ms ease, text-decoration-color 140ms ease;
+}
+
+.nota-prose a:hover {
+  color: #9E3210;
+  text-decoration-color: currentColor;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) a {
+  color: #F5885E;
+  text-decoration-color: rgba(245, 136, 94, 0.48);
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) a:hover {
+  color: #FFA682;
+  text-decoration-color: currentColor;
+}
+
+/* Inline Code — strip typography plugin's raw backticks and render crisp monospace chips */
+.nota-prose code::before,
+.nota-prose code::after {
+  content: none !important;
+}
+
+.nota-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  font-weight: 500;
+  color: #7D2A12;
+  background-color: rgba(58, 43, 28, 0.075);
+  border: 1px solid rgba(65, 48, 33, 0.12);
+  border-radius: 0.375rem;
+  padding: 0.12em 0.38em;
+  word-break: break-word;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) :not(pre) > code {
+  color: #F6AE8F;
+  background-color: rgba(255, 232, 208, 0.085);
+  border-color: rgba(255, 232, 208, 0.13);
+}
+
+/* Fenced Code Blocks — recessed stationery block with horizontal scroll on narrow screens */
+.nota-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  line-height: 1.62;
+  background-color: #F4EDE2;
+  color: #261E18;
+  border: 1px solid rgba(65, 48, 33, 0.14);
+  border-radius: 0.85rem;
+  padding: 0.9em 1.1em;
+  margin: 1.15em 0;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  box-shadow: inset 0 1px 2px rgba(35, 27, 21, 0.05);
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) pre {
+  background-color: #14110F;
+  color: #EFE7DD;
+  border-color: rgba(255, 232, 208, 0.11);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.nota-prose pre code {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 400;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  white-space: pre;
+  word-break: normal;
+}
+
+/* Blockquotes */
+.nota-prose blockquote {
+  font-style: normal;
+  font-weight: 400;
+  color: #463A30;
+  background-color: rgba(217, 85, 45, 0.055);
+  border-left: 3.5px solid #D9552D;
+  border-radius: 0 0.75rem 0.75rem 0;
+  padding: 0.65em 1.05em;
+  margin: 1.15em 0;
+}
+
+.nota-prose blockquote > :first-child {
+  margin-top: 0;
+}
+
+.nota-prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.nota-prose blockquote p:first-of-type::before,
+.nota-prose blockquote p:last-of-type::after {
+  content: none !important;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) blockquote {
+  color: #D9CEC2;
+  background-color: rgba(234, 104, 61, 0.09);
+  border-left-color: #EA683D;
+}
+
+/* Lists & Markdown Checklists */
+.nota-prose ul:not(.nota-checklist) > li::marker,
+.nota-prose ol > li::marker {
+  color: rgba(108, 93, 80, 0.85);
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) ul:not(.nota-checklist) > li::marker,
+.dark .nota-prose:not([data-paper-surface="yellow"]) ol > li::marker {
+  color: rgba(174, 161, 148, 0.85);
+}
+
+.nota-prose ul.nota-checklist {
+  list-style: none;
+  padding-left: 0;
+}
+
+.nota-prose ul.nota-checklist > li.checklist-item {
+  padding-left: 2.1em;
+}
+
+/* Horizontal Rules */
+.nota-prose hr {
+  border-color: rgba(65, 48, 33, 0.14);
+  margin: 1.5em 0;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) hr {
+  border-color: rgba(255, 232, 208, 0.12);
+}
+
+/* Responsive Comparison Tables */
+.nota-prose .nota-table-wrap {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  margin: 1.25em 0;
+  border-radius: 0.875rem;
+  background-color: rgba(255, 253, 248, 0.92);
+  border: 1px solid rgba(65, 48, 33, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 1px 2px rgba(35, 27, 21, 0.05),
+    0 6px 16px -8px rgba(35, 27, 21, 0.10);
+}
+
+.nota-prose .nota-table-wrap:not(:has(table)) {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  margin: 0;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) .nota-table-wrap {
+  background-color: rgba(34, 30, 27, 0.94);
+  border-color: rgba(255, 232, 208, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 224, 0.07),
+    0 2px 6px rgba(0, 0, 0, 0.38),
+    0 10px 24px -10px rgba(0, 0, 0, 0.58);
+}
+
+.nota-prose .nota-table-wrap::-webkit-scrollbar {
+  height: 7px;
+}
+
+.nota-prose .nota-table-wrap::-webkit-scrollbar-thumb {
+  background: rgba(65, 48, 33, 0.22);
+  border-radius: 999px;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) .nota-table-wrap::-webkit-scrollbar-thumb {
+  background: rgba(255, 232, 208, 0.22);
+}
+
+.nota-prose .nota-table-wrap table,
+.nota-prose > table {
+  width: 100%;
+  margin: 0 !important;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.86em;
+  line-height: 1.48;
+  text-align: left;
+  color: inherit;
+}
+
+.nota-prose table thead th {
+  background-color: #F3ECE0;
+  color: #231B15;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  border-bottom: 1.5px solid rgba(65, 48, 33, 0.17);
+  border-right: 1px solid rgba(65, 48, 33, 0.08);
+  padding: 0.65em 0.9em !important;
+  vertical-align: bottom;
+}
+
+.nota-prose table thead th:last-child {
+  border-right: none;
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) table thead th {
+  background-color: #2B2622;
+  color: #FAF4EC;
+  border-bottom-color: rgba(255, 232, 208, 0.17);
+  border-right-color: rgba(255, 232, 208, 0.08);
+}
+
+.nota-prose table tbody td,
+.nota-prose table tbody th,
+.nota-prose table tfoot td,
+.nota-prose table tfoot th {
+  padding: 0.62em 0.9em !important;
+  vertical-align: top;
+  border-bottom: 1px solid rgba(65, 48, 33, 0.10);
+  border-right: 1px solid rgba(65, 48, 33, 0.07);
+}
+
+.nota-prose table tbody td:last-child,
+.nota-prose table tbody th:last-child,
+.nota-prose table tfoot td:last-child,
+.nota-prose table tfoot th:last-child {
+  border-right: none;
+}
+
+.nota-prose table tbody tr:last-child td,
+.nota-prose table tbody tr:last-child th {
+  border-bottom: none;
+}
+
+.nota-prose table tbody tr:nth-child(even) {
+  background-color: rgba(58, 43, 28, 0.032);
+}
+
+.nota-prose table tbody tr:hover {
+  background-color: rgba(217, 85, 45, 0.05);
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) table tbody td,
+.dark .nota-prose:not([data-paper-surface="yellow"]) table tbody th,
+.dark .nota-prose:not([data-paper-surface="yellow"]) table tfoot td,
+.dark .nota-prose:not([data-paper-surface="yellow"]) table tfoot th {
+  border-bottom-color: rgba(255, 232, 208, 0.09);
+  border-right-color: rgba(255, 232, 208, 0.065);
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) table tbody tr:nth-child(even) {
+  background-color: rgba(255, 232, 208, 0.032);
+}
+
+.dark .nota-prose:not([data-paper-surface="yellow"]) table tbody tr:hover {
+  background-color: rgba(234, 104, 61, 0.075);
+}
+
+/* Keep columns comfortably readable on phones (wide tables scroll cleanly inside .nota-table-wrap) */
+.nota-prose table th,
+.nota-prose table td {
+  min-width: 6.75rem;
+  max-width: 22rem;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+@media (max-width: 639px) {
+  .nota-prose .nota-table-wrap {
+    margin: 1em 0;
+    border-radius: 0.75rem;
+  }
+
+  .nota-prose .nota-table-wrap table,
+  .nota-prose > table {
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+
+  .nota-prose table thead th,
+  .nota-prose table tbody td,
+  .nota-prose table tbody th,
+  .nota-prose table tfoot td,
+  .nota-prose table tfoot th {
+    padding: 0.55rem 0.75rem !important;
+    min-width: 6.75rem;
+    max-width: 14.5rem;
+  }
+}
+
+/* Yellow Legal Pad overrides (paper remains bright yellow #FBF1C7 in BOTH light & dark mode) */
+.nota-prose[data-paper-surface="yellow"] {
+  color: #2B2010;
+}
+
+.nota-prose[data-paper-surface="yellow"] h1,
+.nota-prose[data-paper-surface="yellow"] h2,
+.nota-prose[data-paper-surface="yellow"] h3,
+.nota-prose[data-paper-surface="yellow"] h4,
+.nota-prose[data-paper-surface="yellow"] h5,
+.nota-prose[data-paper-surface="yellow"] h6,
+.nota-prose[data-paper-surface="yellow"] strong,
+.nota-prose[data-paper-surface="yellow"] b {
+  color: #231A0C;
+}
+
+.nota-prose[data-paper-surface="yellow"] h2 {
+  border-bottom-color: rgba(148, 108, 28, 0.24);
+}
+
+.nota-prose[data-paper-surface="yellow"] a {
+  color: #A63512;
+  text-decoration-color: rgba(166, 53, 18, 0.45);
+}
+
+.nota-prose[data-paper-surface="yellow"] :not(pre) > code {
+  color: #7A2910;
+  background-color: rgba(148, 108, 28, 0.14);
+  border-color: rgba(148, 108, 28, 0.25);
+}
+
+.nota-prose[data-paper-surface="yellow"] pre {
+  background-color: rgba(148, 108, 28, 0.11);
+  color: #2B2010;
+  border-color: rgba(148, 108, 28, 0.26);
+}
+
+.nota-prose[data-paper-surface="yellow"] blockquote {
+  color: #4D3B1D;
+  background-color: rgba(180, 134, 38, 0.12);
+  border-left-color: #C2431C;
+}
+
+.nota-prose[data-paper-surface="yellow"] .checklist-item::before {
+  border-color: #9A7B3D;
+}
+
+.nota-prose[data-paper-surface="yellow"] .nota-table-wrap {
+  background-color: rgba(255, 251, 228, 0.85);
+  border-color: rgba(148, 108, 28, 0.30);
+  box-shadow: 0 1px 3px rgba(96, 68, 18, 0.09);
+}
+
+.nota-prose[data-paper-surface="yellow"] table thead th {
+  background-color: rgba(217, 175, 76, 0.28);
+  color: #231A0C;
+  border-bottom-color: rgba(148, 108, 28, 0.30);
+  border-right-color: rgba(148, 108, 28, 0.14);
+}
+
+.nota-prose[data-paper-surface="yellow"] table tbody td,
+.nota-prose[data-paper-surface="yellow"] table tbody th {
+  border-bottom-color: rgba(148, 108, 28, 0.18);
+  border-right-color: rgba(148, 108, 28, 0.12);
+}
+
+.nota-prose[data-paper-surface="yellow"] table tbody tr:nth-child(even) {
+  background-color: rgba(148, 108, 28, 0.065);
+}
+
+.nota-prose[data-paper-surface="yellow"] table tbody tr:hover {
+  background-color: rgba(180, 134, 38, 0.13);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-slide-in-right,
   .animate-card-enter,

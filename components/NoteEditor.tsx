@@ -779,6 +779,11 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       edgeSwipeRef.current = null;
       return;
     }
+    const scrollable = (e.target as HTMLElement | null)?.closest<HTMLElement>('.nota-table-wrap, pre');
+    if (scrollable && scrollable.scrollWidth > scrollable.clientWidth + 2) {
+      edgeSwipeRef.current = null;
+      return;
+    }
     const scroller = e.currentTarget.querySelector<HTMLElement>('[data-editor-scroller]');
     if (scroller && scroller.scrollLeft > 2) {
       edgeSwipeRef.current = null;

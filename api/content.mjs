@@ -1,22 +1,29 @@
 import crypto from 'node:crypto';
 import { ApiError } from './errors.mjs';
+import { markdownToHtml, looksLikeMarkdown } from './markdown.mjs';
+
+export { markdownToHtml, looksLikeMarkdown };
 
 export const PAPER_STYLES = new Set(['blank', 'wide', 'college', 'grid', 'dotted']);
 export const PAPER_COLORS = new Set(['white', 'yellow']);
 export const FONT_SIZES = new Set(['small', 'medium', 'large']);
 
 const ALLOWED_HTML_TAGS = new Set([
-  'b', 'i', 'u', 's', 'em', 'strong', 'span', 'br', 'p', 'div',
+  'b', 'i', 'u', 's', 'del', 'em', 'strong', 'span', 'br', 'p', 'div',
   'ul', 'ol', 'li', 'img', 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'blockquote', 'pre', 'code', 'hr', 'sub', 'sup',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
 ]);
-const VOID_TAGS = new Set(['br', 'hr', 'img']);
+const VOID_TAGS = new Set(['br', 'hr', 'img', 'col']);
 // Only non-void elements whose inner text should be dropped until their closing tag.
 // Void elements like <embed> are excluded here (and excluded from ALLOWED_HTML_TAGS) so they are dropped safely as a single tag.
 const DROP_CONTENT_TAGS = new Set([
   'script', 'style', 'iframe', 'object', 'svg', 'math', 'noscript', 'template',
 ]);
-const ALLOWED_HTML_ATTRS = new Set(['style', 'class', 'href', 'src', 'alt', 'target', 'rel', 'data-checked']);
+const ALLOWED_HTML_ATTRS = new Set([
+  'style', 'class', 'href', 'src', 'alt', 'target', 'rel', 'data-checked',
+  'colspan', 'rowspan', 'scope', 'align', 'span', 'start',
+]);
 
 export function escapeHtml(str) {
   return String(str)
@@ -37,6 +44,24 @@ export function textToHtml(text) {
     .split(/\n{2,}/)
     .map(para => `<p>${escapeHtml(para).replace(/\n/g, '<br>')}</p>`)
     .join('');
+}
+
+export function markdownToRichHtml(markdown, fieldName = 'markdown') {
+  if (typeof markdown !== 'string') {
+    throw new ApiError(400, `invalid_${fieldName}`, `${fieldName} must be a string.`);
+  }
+  if (markdown.trim() === '') return '';
+  return sanitizeHtml(markdownToHtml(markdown));
+}
+
+export function textToRichHtml(text, fieldName = 'text') {
+  if (typeof text !== 'string') {
+    throw new ApiError(400, `invalid_${fieldName}`, `${fieldName} must be a string.`);
+  }
+  if (looksLikeMarkdown(text)) {
+    return sanitizeHtml(markdownToHtml(text));
+  }
+  return textToHtml(text);
 }
 
 function isAsciiLetter(ch) {
@@ -62,11 +87,26 @@ function sanitizeAttribute(name, rawVal) {
   if (!ALLOWED_HTML_ATTRS.has(name) || name.startsWith('on')) return null;
   const val = rawVal.trim();
   if (name === 'href') {
-    if (!/^(https?:|mailto:|#)/i.test(val)) return null;
+    if (/[\u0000-\u001f\u007f]/.test(val) || !/^(https?:|mailto:|#)/i.test(val)) return null;
   } else if (name === 'src') {
-    if (!/^(https?:|data:image\/(png|jpeg|jpg|gif|webp);base64,)/i.test(val)) return null;
+    if (/[\u0000-\u001f\u007f]/.test(val) || !/^(https?:|data:image\/(png|jpeg|jpg|gif|webp);base64,)/i.test(val)) return null;
   } else if (name === 'style') {
     if (/expression\s*\(|javascript:|vbscript:|url\s*\(|@import/i.test(val)) return null;
+  } else if (name === 'colspan' || name === 'rowspan' || name === 'span') {
+    if (!/^[1-9]\d{0,2}$/.test(val) || Number(val) > 100) return null;
+    return `${name}="${val}"`;
+  } else if (name === 'start') {
+    if (!/^-?\d{1,6}$/.test(val)) return null;
+    return `${name}="${val}"`;
+  } else if (name === 'scope') {
+    if (!/^(col|row|colgroup|rowgroup)$/i.test(val)) return null;
+    return `${name}="${val.toLowerCase()}"`;
+  } else if (name === 'align') {
+    if (!/^(left|center|right|justify)$/i.test(val)) return null;
+    return `${name}="${val.toLowerCase()}"`;
+  } else if (name === 'target') {
+    if (!/^(_blank|_self)$/i.test(val)) return null;
+    return `${name}="${val.toLowerCase()}"`;
   }
   return `${name}="${escapeHtml(rawVal)}"`;
 }
@@ -163,6 +203,9 @@ export function sanitizeHtml(rawHtml) {
     const tag = rawHtml.slice(nameStart, j).toLowerCase();
 
     const attrs = [];
+    const seenAttrNames = new Set();
+    let hasBlankTarget = false;
+    let relAttrIdx = -1;
     let aborted = false;
     let unclosedEof = false;
 
@@ -228,9 +271,17 @@ export function sanitizeHtml(rawHtml) {
         }
       }
 
-      if (!isClosing && !skipUntilCloseTag && ALLOWED_HTML_TAGS.has(tag)) {
+      if (!isClosing && !skipUntilCloseTag && ALLOWED_HTML_TAGS.has(tag) && !seenAttrNames.has(attrName)) {
         const sanitizedAttr = sanitizeAttribute(attrName, attrVal);
-        if (sanitizedAttr) attrs.push(sanitizedAttr);
+        if (sanitizedAttr) {
+          seenAttrNames.add(attrName);
+          if (attrName === 'target' && attrVal.trim().toLowerCase() === '_blank') {
+            hasBlankTarget = true;
+          } else if (attrName === 'rel') {
+            relAttrIdx = attrs.length;
+          }
+          attrs.push(sanitizedAttr);
+        }
       }
     }
 
@@ -271,6 +322,20 @@ export function sanitizeHtml(rawHtml) {
       continue;
     }
 
+    if (!isClosing && tag === 'a' && hasBlankTarget) {
+      if (relAttrIdx === -1) {
+        attrs.push('rel="noopener noreferrer"');
+      } else {
+        const existingRel = attrs[relAttrIdx].slice(5, -1);
+        const tokens = new Set(existingRel.toLowerCase().split(/\s+/).filter(Boolean));
+        if (!tokens.has('noopener') || !tokens.has('noreferrer')) {
+          tokens.add('noopener');
+          tokens.add('noreferrer');
+          attrs[relAttrIdx] = `rel="${escapeHtml(Array.from(tokens).join(' '))}"`;
+        }
+      }
+    }
+
     if (isClosing) {
       if (!VOID_TAGS.has(tag)) {
         out.push(`</${tag}>`);
@@ -297,24 +362,32 @@ export function htmlToPlainText(html) {
   // 1. Blank lines inserted by contentEditable (`<div><br></div>`, `<p><br></p>`)
   text = text.replace(/<(div|p)\b[^>]*>\s*<br\s*\/?>\s*<\/\1>/gi, '\u0000PARA\u0000');
 
-  // 2. Adjacent closing+opening div/li/h1-6/blockquote/pre = single newline (NOT paragraph gap!)
+  // 2. Table cells and rows so tables extract into readable plain text (`A | B\nC | D`)
+  text = text.replace(/<\/t[hd]>\s*<t[hd]\b[^>]*>/gi, ' | ');
+  text = text.replace(/<\/tr>\s*<\/?(?:thead|tbody|tfoot)\b[^>]*>\s*(?:<(?:thead|tbody|tfoot)\b[^>]*>\s*)?<tr\b[^>]*>/gi, '\n');
+  text = text.replace(/<\/tr>\s*<tr\b[^>]*>/gi, '\n');
+  text = text.replace(/<\/tr>/gi, '\n');
+  text = text.replace(/<\/?(?:table|caption)\b[^>]*>/gi, '\n\n');
+  text = text.replace(/<\/?(?:thead|tbody|tfoot|tr|colgroup|col)\b[^>]*>/gi, '');
+
+  // 3. Adjacent closing+opening div/li/h1-6/blockquote/pre = single newline (NOT paragraph gap!)
   text = text.replace(/<\/(div|li|h[1-6]|blockquote|pre)>\s*<(div|li|h[1-6]|blockquote|pre)\b[^>]*>/gi, '\n');
 
-  // 3. Paragraph boundaries = double newline
+  // 4. Paragraph boundaries = double newline
   text = text.replace(/<\/p>\s*<p\b[^>]*>/gi, '\n\n');
   text = text.replace(/<p\b[^>]*>/gi, '\n\n');
   text = text.replace(/<\/p>/gi, '\n\n');
 
-  // 4. Opening or closing line-level block next to inline text (`Buy milk<div>Call Sam</div>`) = single newline
+  // 5. Opening or closing line-level block next to inline text (`Buy milk<div>Call Sam</div>`) = single newline
   text = text.replace(/<(div|li|h[1-6]|blockquote|pre)\b[^>]*>/gi, '\n');
   text = text.replace(/<\/(div|li|h[1-6]|blockquote|pre)>/gi, '\n');
   text = text.replace(/<hr\s*\/?>/gi, '\n\n');
   text = text.replace(/<br\s*\/?>/gi, '\n');
 
-  // 5. Restore blank-line placeholders
+  // 6. Restore blank-line placeholders
   text = text.replace(/\u0000PARA\u0000/g, '\n\n');
 
-  // 6. Strip remaining inline tags & decode entities
+  // 7. Strip remaining inline tags & decode entities
   text = text
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/gi, ' ')

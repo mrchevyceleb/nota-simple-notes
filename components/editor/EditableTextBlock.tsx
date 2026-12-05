@@ -77,6 +77,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   const lastCommittedHtmlRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
   const pendingRemoteContentRef = useRef<string | null>(null);
+  const wasFocusedOnPointerDownRef = useRef(false);
 
   const applyRemoteContent = (el: HTMLDivElement, rawContent: string) => {
     lastCommittedHtmlRef.current = rawContent;
@@ -113,14 +114,58 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
       suppressContentEditableWarning
       onMouseDown={(e) => {
         if (isTextToolActive) {
+          wasFocusedOnPointerDownRef.current = document.activeElement === ref.current;
           e.stopPropagation();
         }
       }}
       onClick={(e) => {
-        if (isTextToolActive) {
-          e.stopPropagation();
-          onCaretActivity?.();
+        if (!isTextToolActive) return;
+        e.stopPropagation();
+
+        const targetEl = e.target as HTMLElement | null;
+
+        // Open clickable links inside contentEditable unless the user Alt-clicked to edit or drag-selected text
+        const anchor = targetEl?.closest<HTMLAnchorElement>('a[href]');
+        if (anchor && !e.altKey) {
+          const sel = window.getSelection();
+          if (!sel || sel.isCollapsed) {
+            const rawHref = anchor.getAttribute('href')?.trim() || '';
+            try {
+              const parsed = new URL(rawHref, window.location.href);
+              if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+                e.preventDefault();
+                window.open(parsed.href, '_blank', 'noopener,noreferrer');
+                if (!wasFocusedOnPointerDownRef.current) {
+                  ref.current?.blur();
+                }
+                return;
+              }
+            } catch {
+              // Ignore malformed hrefs
+            }
+          }
         }
+
+        // Toggle markdown checklist checkboxes when clicking the left checkbox gutter
+        const checklistItem = targetEl?.closest<HTMLElement>('.checklist-item');
+        if (checklistItem && ref.current?.contains(checklistItem)) {
+          const rect = checklistItem.getBoundingClientRect();
+          if (e.clientX - rect.left <= 36) {
+            e.preventDefault();
+            const isChecked = checklistItem.getAttribute('data-checked') === 'true';
+            checklistItem.setAttribute('data-checked', isChecked ? 'false' : 'true');
+            const html = ref.current.innerHTML;
+            lastCommittedHtmlRef.current = html;
+            pendingRemoteContentRef.current = null;
+            onUpdate({ ...block, content: html });
+            if (!wasFocusedOnPointerDownRef.current) {
+              ref.current.blur();
+            }
+            return;
+          }
+        }
+
+        onCaretActivity?.();
       }}
       onFocus={() => {
         onFocus();
@@ -155,7 +200,8 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
         onCaretActivity?.();
       }}
       data-placeholder="Start typing..."
-      className={`prose prose-stone ${paperColor === 'yellow' ? 'text-charcoal' : 'dark:prose-invert'} prose-img:rounded-xl prose-img:shadow-md prose-img:my-4 w-full max-w-4xl focus:outline-none font-body break-words min-h-[3em] rounded-lg transition-all ${fontSizeClass}
+      data-paper-surface={paperColor === 'yellow' ? 'yellow' : 'default'}
+      className={`nota-prose prose prose-stone ${paperColor === 'yellow' ? 'text-charcoal' : 'dark:prose-invert'} prose-img:rounded-xl prose-img:shadow-md prose-img:my-4 w-full max-w-4xl focus:outline-none font-body break-words min-h-[3em] rounded-lg transition-all ${fontSizeClass}
         ${!block.content ? (paperColor === 'yellow' ? 'before:content-[attr(data-placeholder)] before:text-charcoal/35 before:pointer-events-none p-2 border-2 border-dashed border-charcoal/10' : 'before:content-[attr(data-placeholder)] before:text-charcoal/30 dark:before:text-text-dark/40 before:pointer-events-none p-2 border-2 border-dashed border-charcoal/10 dark:border-text-dark/10') : ''}
         ${isTextToolActive ? 'cursor-text' : 'cursor-default'}`}
       style={{ userSelect: 'text' } as React.CSSProperties}

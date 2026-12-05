@@ -4,7 +4,8 @@ import {
   PAPER_STYLES,
   PAPER_COLORS,
   FONT_SIZES,
-  textToHtml,
+  textToRichHtml,
+  markdownToRichHtml,
   sanitizeHtml,
   makeCanvasTextBlock,
   validateStrokes,
@@ -567,11 +568,13 @@ export async function handleCreateNote(config, auth, body) {
   }
 
   // Validate ALL note fields BEFORE resolving/auto-creating any folder so invalid 400s have zero side effects.
-  const hasContent = body.content !== undefined;
-  const hasText = body.text !== undefined;
-  const hasHtml = body.html !== undefined;
-  if ((hasContent && (hasText || hasHtml)) || (hasText && hasHtml)) {
-    throw new ApiError(400, 'conflicting_content', 'Provide at most one of: text, html, or content.');
+  const createBodyKeys = ['content', 'text', 'markdown', 'html'].filter(k => body[k] !== undefined);
+  if (createBodyKeys.length > 1) {
+    throw new ApiError(
+      400,
+      'conflicting_content',
+      `Provide at most one of: text, markdown, html, or content (got: ${createBodyKeys.join(', ')}).`
+    );
   }
 
   const title = body.title !== undefined ? parseNoteTitle(body.title) : 'Untitled Note';
@@ -581,12 +584,14 @@ export async function handleCreateNote(config, auth, body) {
   const is_pinned = body.is_pinned !== undefined ? parseBoolean(body.is_pinned, 'is_pinned') : false;
 
   let blocks;
-  if (hasContent) {
+  if (body.content !== undefined) {
     blocks = validateRawContentBlocks(body.content);
-  } else if (hasHtml) {
+  } else if (body.html !== undefined) {
     blocks = [makeCanvasTextBlock(sanitizeHtml(body.html))];
-  } else if (hasText) {
-    blocks = [makeCanvasTextBlock(textToHtml(body.text))];
+  } else if (body.markdown !== undefined) {
+    blocks = [makeCanvasTextBlock(markdownToRichHtml(body.markdown, 'markdown'))];
+  } else if (body.text !== undefined) {
+    blocks = [makeCanvasTextBlock(textToRichHtml(body.text, 'text'))];
   } else {
     blocks = [makeCanvasTextBlock('')];
   }
@@ -650,12 +655,12 @@ export async function handleUpdateNote(config, auth, noteId, body) {
     throw new ApiError(400, 'invalid_body', 'Request body must be a JSON object.');
   }
 
-  const textMutationKeys = ['content', 'text', 'append_text', 'html', 'append_html'].filter(k => body[k] !== undefined);
+  const textMutationKeys = ['content', 'text', 'append_text', 'markdown', 'append_markdown', 'html', 'append_html'].filter(k => body[k] !== undefined);
   if (textMutationKeys.length > 1) {
     throw new ApiError(
       400,
       'conflicting_content',
-      `Provide at most one of: content, text, append_text, html, append_html (got: ${textMutationKeys.join(', ')}).`
+      `Provide at most one of: content, text, append_text, markdown, append_markdown, html, append_html (got: ${textMutationKeys.join(', ')}).`
     );
   }
   if (body.clear_drawings !== undefined && typeof body.clear_drawings !== 'boolean') {
@@ -673,8 +678,10 @@ export async function handleUpdateNote(config, auth, noteId, body) {
   if (body.is_pinned !== undefined) baseUpdates.is_pinned = parseBoolean(body.is_pinned, 'is_pinned');
 
   // Pre-validate all content payloads before reading or writing.
-  const validatedTextHtml = body.text !== undefined ? textToHtml(body.text) : null;
-  const validatedAppendTextHtml = body.append_text !== undefined ? textToHtml(body.append_text) : null;
+  const validatedTextHtml = body.text !== undefined ? textToRichHtml(body.text, 'text') : null;
+  const validatedAppendTextHtml = body.append_text !== undefined ? textToRichHtml(body.append_text, 'append_text') : null;
+  const validatedMarkdownHtml = body.markdown !== undefined ? markdownToRichHtml(body.markdown, 'markdown') : null;
+  const validatedAppendMarkdownHtml = body.append_markdown !== undefined ? markdownToRichHtml(body.append_markdown, 'append_markdown') : null;
   const validatedHtml = body.html !== undefined ? sanitizeHtml(body.html) : null;
   const validatedAppendHtml = body.append_html !== undefined ? sanitizeHtml(body.append_html) : null;
   const validatedStrokes = body.add_strokes !== undefined ? validateStrokes(body.add_strokes) : null;
@@ -693,6 +700,8 @@ export async function handleUpdateNote(config, auth, noteId, body) {
     && (
       validatedTextHtml !== null
       || validatedAppendTextHtml !== null
+      || validatedMarkdownHtml !== null
+      || validatedAppendMarkdownHtml !== null
       || validatedHtml !== null
       || validatedAppendHtml !== null
       || validatedStrokes !== null
@@ -720,7 +729,7 @@ export async function handleUpdateNote(config, auth, noteId, body) {
       throw new ApiError(
         400,
         'empty_update',
-        'Provide at least one field to update (title, text, append_text, html, append_html, content, folder_id, folder, is_pinned, paper_style, paper_color, font_size, add_strokes, clear_drawings).'
+        'Provide at least one field to update (title, text, append_text, markdown, append_markdown, html, append_html, content, folder_id, folder, is_pinned, paper_style, paper_color, font_size, add_strokes, clear_drawings).'
       );
     }
 
@@ -758,6 +767,10 @@ export async function handleUpdateNote(config, auth, noteId, body) {
       nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'replace', html: validatedTextHtml });
     } else if (validatedAppendTextHtml !== null) {
       nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'append', html: validatedAppendTextHtml });
+    } else if (validatedMarkdownHtml !== null) {
+      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'replace', html: validatedMarkdownHtml });
+    } else if (validatedAppendMarkdownHtml !== null) {
+      nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'append', html: validatedAppendMarkdownHtml });
     } else if (validatedHtml !== null) {
       nextBlocks = applyTextUpdateToBlocks(nextBlocks, { mode: 'replace', html: validatedHtml });
     } else if (validatedAppendHtml !== null) {

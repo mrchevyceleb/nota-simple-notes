@@ -44,9 +44,9 @@ Requests over the limit receive HTTP 429 with a `Retry-After` header.
 | `PATCH` | `/v1/folders/:id` | Rename (`name`) or recolor (`color_index`: `0..3` or `null`) |
 | `DELETE` | `/v1/folders/:id` | Delete folder and its notes |
 | `GET` | `/v1/notes` | List/search notes (`q`, `folder_id`, `folder`, `pinned`, `limit`, `offset`) |
-| `POST` | `/v1/notes` | Create note (`title`, `text` / `html` / `content`, `folder_id` or `folder`, paper/pin options) |
+| `POST` | `/v1/notes` | Create note (`title`, `markdown` / `text` / `html` / `content`, `folder_id` or `folder`, paper/pin options) |
 | `GET` | `/v1/notes/:id` | Read one note (includes `text`, `html`, `content`, `has_drawings`, `stroke_count`) |
-| `PATCH` | `/v1/notes/:id` | Edit title, text (`text` / `append_text` / `html` / `append_html` / `content`), pin, paper options, folder, or drawings (`add_strokes`, `clear_drawings`) |
+| `PATCH` | `/v1/notes/:id` | Edit title, body (`markdown` / `append_markdown` / `text` / `append_text` / `html` / `append_html` / `content`), pin, paper options, folder, or drawings (`add_strokes`, `clear_drawings`) |
 | `POST` | `/v1/notes/:id/move` | Move note to another folder (`folder_id` or `folder`) |
 | `DELETE` | `/v1/notes/:id` | Delete one note |
 
@@ -76,7 +76,7 @@ curl -sS -X POST "$NOTA_API_URL/v1/notes" \
   -d '{
     "folder": "Trip Ideas",
     "title": "Big Sur Weekend",
-    "text": "Stop at Bixby Bridge\n\nCoffee in Carmel-by-the-Sea",
+    "markdown": "## Route\n\n- Stop at **Bixby Bridge**\n- Coffee in [Carmel-by-the-Sea](https://www.carmelcalifornia.com)\n\n| Stop | Drive Time | Notes |\n|---|---|---|\n| Bixby Bridge | 25 min | Best light near sunset |\n| Carmel | 15 min | Park near Ocean Ave |",
     "paper_color": "yellow",
     "paper_style": "wide",
     "is_pinned": true
@@ -89,13 +89,13 @@ curl -sS -H "Authorization: Bearer $NOTA_API_KEY" \
   "$NOTA_API_URL/v1/notes?q=Big+Sur&limit=20"
 ```
 
-### 5. Append text or edit a note (preserves existing drawings!)
+### 5. Append markdown or text (preserves existing content and drawings!)
 ```bash
 curl -sS -X PATCH "$NOTA_API_URL/v1/notes/$NOTE_ID" \
   -H "Authorization: Bearer $NOTA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "append_text": "Pack a light jacket for sunset.",
+    "append_markdown": "### Packing\n\n- [ ] Light jacket for sunset\n- [ ] Camera charger",
     "is_pinned": true
   }'
 ```
@@ -119,9 +119,11 @@ curl -sS -X DELETE -H "Authorization: Bearer $NOTA_API_KEY" \
 ## Field Reference
 
 - **Note body fields (mutually exclusive):**
-  - `text` — plain text (`\n\n` becomes paragraphs, `\n` becomes line breaks). Safely HTML-escaped. Preserves drawings on `PATCH`.
-  - `append_text` (`PATCH` only) — appends plain text to the note's text block while preserving existing text and drawings.
-  - `html` / `append_html` — sanitized HTML subset (`p`, `br`, `b`, `i`, `u`, `s`, `ul`, `ol`, `li`, `h1`–`h6`, `a`, `img`, `code`, `pre`, `blockquote`).
+  - `markdown` — converts Markdown into sanitized Nota rich text (headings `#`–`######`, bold, italic, strikethrough, bullet/numbered/task lists, clickable links, inline code, fenced code blocks, blockquotes, horizontal rules, and GFM pipe tables). Preserves drawings on `PATCH`.
+  - `append_markdown` (`PATCH` only) — converts Markdown to sanitized Nota rich text and appends it to the note's text block while preserving existing content and drawings.
+  - `text` — plain text (`\n\n` becomes paragraphs, `\n` becomes line breaks). If Markdown syntax is detected (headings, lists, links, bold/italic, code, blockquotes, pipe tables), it is automatically converted to sanitized rich text so agents never leave raw Markdown behind. Plain text without Markdown stays untouched and safely HTML-escaped. Preserves drawings on `PATCH`.
+  - `append_text` (`PATCH` only) — appends plain text (or auto-converted Markdown when detected) while preserving existing content and drawings.
+  - `html` / `append_html` — sanitized HTML subset (`p`, `br`, `div`, `span`, `b`, `strong`, `i`, `em`, `u`, `s`, `del`, `sub`, `sup`, `ul`, `ol`, `li`, `h1`–`h6`, `a`, `img`, `code`, `pre`, `blockquote`, `hr`, `table`, `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`, `caption`, `colgroup`, `col`).
   - `content` — full Nota `CanvasBlock[]` array (`canvas-text`, `canvas-drawing`, `canvas-image`, `audio`).
 - **Drawings:** `add_strokes` accepts `[{ points: [{ x, y }, ...], color?: "#1E293B", strokeWidth?: 4, tool?: "pen" | "highlighter" }]`; `clear_drawings: true` clears drawing blocks without touching text.
 - **Paper & styling:** `paper_style` (`blank` | `wide` | `college` | `grid` | `dotted`), `paper_color` (`white` | `yellow`), `font_size` (`small` | `medium` | `large`), `is_pinned` (`boolean`), folder `color_index` (`0` = blue, `1` = yellow, `2` = green, `3` = pink, or `null`).
