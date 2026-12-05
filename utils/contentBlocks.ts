@@ -40,12 +40,31 @@ const sanitizeStyle = (raw: unknown): { bold: boolean; italic: boolean } => {
 const finiteNumber = (val: unknown, fallback: number): number =>
   typeof val === 'number' && Number.isFinite(val) ? val : fallback;
 
+const KNOWN_BLOCK_TYPES = new Set([
+  'canvas-text',
+  'text',
+  'canvas-drawing',
+  'drawing',
+  'canvas-image',
+  'audio',
+]);
+
+export function isKnownBlock(item: unknown): item is ContentBlock | CanvasBlock {
+  return Boolean(
+    item &&
+    typeof item === 'object' &&
+    typeof (item as { type?: unknown }).type === 'string' &&
+    KNOWN_BLOCK_TYPES.has((item as { type: string }).type)
+  );
+}
+
 /**
- * Validates and normalizes every block in a note's content array so malformed
- * rows (null entries, drawing blocks with `paths: null`, non-string text/src)
- * can never crash card previews, legacy migration, or NoteEditor rendering.
+ * Produces a validated rendering view of known blocks so malformed entries
+ * (null items, `paths: null`, missing strings) can never crash previews or
+ * NoteEditor rendering. Does NOT mutate raw stored content; callers that save
+ * edits should preserve unrecognized/opaque blocks alongside edited known blocks.
  */
-export function sanitizeNoteContent(raw: unknown): Note['content'] {
+export function sanitizeRenderableBlocks(raw: unknown): CanvasBlock[] {
   if (!Array.isArray(raw)) return [];
   const valid: Array<ContentBlock | CanvasBlock> = [];
   for (let i = 0; i < raw.length; i++) {
@@ -116,5 +135,14 @@ export function sanitizeNoteContent(raw: unknown): Note['content'] {
       });
     }
   }
-  return valid as Note['content'];
+  return valid as CanvasBlock[];
+}
+
+/**
+ * Extracts unrecognized/opaque non-null block objects from a raw content array
+ * so edits in NoteEditor carry them through saves without data loss.
+ */
+export function extractOpaqueBlocks(raw: unknown): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(item => Boolean(item && typeof item === 'object' && !isKnownBlock(item)));
 }

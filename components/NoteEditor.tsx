@@ -11,7 +11,7 @@ import { useAudioRecorder } from '../hooks/useAudioRecorder';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
-import { sanitizeNoteContent } from '../utils/contentBlocks';
+import { sanitizeRenderableBlocks, extractOpaqueBlocks, isKnownBlock } from '../utils/contentBlocks';
 
 interface NoteEditorProps {
   note: Note;
@@ -218,7 +218,12 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
 };
 
 const sanitizeEditorBlocks = (raw: unknown): CanvasBlock[] =>
-  sanitizeNoteContent(raw) as CanvasBlock[];
+  sanitizeRenderableBlocks(raw);
+
+const mergeWithOpaqueBlocks = (knownBlocks: CanvasBlock[], rawSource: unknown): CanvasBlock[] => {
+  const opaque = extractOpaqueBlocks(rawSource);
+  return opaque.length > 0 ? ([...knownBlocks, ...(opaque as CanvasBlock[])]) : knownBlocks;
+};
 
 const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote }) => {
   const [theme] = useTheme();
@@ -230,10 +235,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       }
       const validBlocks = sanitizeEditorBlocks(note.content);
       if (isLegacyContent(validBlocks as unknown as Note['content'])) {
-        console.log('Migrating legacy note to canvas format...');
-        return migrateLegacyToCanvas(validBlocks as unknown as import('../types').ContentBlock[], getDefaultCanvasWidth());
+        const migrated = migrateLegacyToCanvas(validBlocks as unknown as import('../types').ContentBlock[], getDefaultCanvasWidth());
+        return mergeWithOpaqueBlocks(migrated, note.content);
       }
-      return validBlocks;
+      return note.content as CanvasBlock[];
     } catch (error) {
       console.error('Error migrating note:', error);
       return defaultCanvasBlock();
@@ -265,7 +270,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
           paper_style: stored.paper_style,
           paper_color: stored.paper_color,
           font_size: stored.font_size,
-          content: sanitizeEditorBlocks(stored.content),
+          content: mergeWithOpaqueBlocks(sanitizeEditorBlocks(stored.content), stored.content),
         },
         recovered: true,
         baseFp: stored.baseFingerprint,
@@ -474,12 +479,14 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       return;
     }
 
-    const safeIncomingContent = Array.isArray(note.content)
-      ? sanitizeEditorBlocks(note.content)
-      : sanitizeEditorBlocks(draftRef.current.content);
-    const newContent = isLegacyContent(safeIncomingContent as unknown as Note['content'])
-      ? migrateLegacyToCanvas(safeIncomingContent as unknown as import('../types').ContentBlock[], getDefaultCanvasWidth())
-      : safeIncomingContent;
+    const rawIncoming = Array.isArray(note.content) ? note.content : draftRef.current.content;
+    const safeKnownIncoming = sanitizeEditorBlocks(rawIncoming);
+    const newContent = isLegacyContent(safeKnownIncoming as unknown as Note['content'])
+      ? mergeWithOpaqueBlocks(
+          migrateLegacyToCanvas(safeKnownIncoming as unknown as import('../types').ContentBlock[], getDefaultCanvasWidth()),
+          rawIncoming
+        )
+      : (Array.isArray(rawIncoming) ? (rawIncoming as CanvasBlock[]) : []);
     const incomingNote = { ...note, content: newContent };
     const incomingFp = noteFingerprint(incomingNote);
     const draftFp = noteFingerprint(draftRef.current);
@@ -524,7 +531,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     lastServerUpdatedAtRef.current = note.updated_at;
     baseServerFingerprintRef.current = incomingFp;
     const prevDrawings = sanitizeEditorBlocks(draftRef.current.content).filter(b => b.type === 'canvas-drawing');
-    const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
+    const nextDrawings = sanitizeEditorBlocks(newContent).filter(b => b.type === 'canvas-drawing');
     if (canonicalStringify(prevDrawings) !== canonicalStringify(nextDrawings)) {
       drawingUndoStackRef.current = [];
       setUndoDepth(0);
@@ -558,7 +565,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   };
 
   const pushDrawingUndoSnapshot = useCallback(() => {
-    const blocks = draftRef.current.content as CanvasBlock[];
+    const blocks = sanitizeEditorBlocks(draftRef.current.content);
     const snapshot: DrawingUndoEntry[] = [];
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
@@ -586,10 +593,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       pushDrawingUndoSnapshot();
     }
     updateNote(prev => {
-      const blocks = prev.content as CanvasBlock[];
-      const blockExists = blocks.some(b => b.id === block.id);
+      const blocks = Array.isArray(prev.content) ? prev.content as CanvasBlock[] : [];
+      const blockExists = blocks.some(b => isKnownBlock(b) && b.id === block.id);
       const newContent = blockExists
-        ? blocks.map(b => b.id === block.id ? block : b)
+        ? blocks.map(b => (isKnownBlock(b) && b.id === block.id ? block : b))
         : [...blocks, block];
       return { ...prev, content: newContent };
     });
@@ -599,22 +606,30 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     if (block.type === 'canvas-drawing') {
       pushDrawingUndoSnapshot();
     }
-    updateNote(prev => ({ ...prev, content: [...(prev.content as CanvasBlock[]), block] }));
+    updateNote(prev => ({
+      ...prev,
+      content: [...(Array.isArray(prev.content) ? prev.content as CanvasBlock[] : []), block],
+    }));
   }, [pushDrawingUndoSnapshot, updateNote]);
 
   const handleBlockDelete = useCallback((blockId: string) => {
-    const deletingBlock = (draftRef.current.content as CanvasBlock[]).find(b => b.id === blockId);
+    const deletingBlock = sanitizeEditorBlocks(draftRef.current.content).find(b => b.id === blockId);
     if (deletingBlock?.type === 'canvas-drawing') {
       pushDrawingUndoSnapshot();
     }
-    updateNote(prev => ({ ...prev, content: (prev.content as CanvasBlock[]).filter(b => b.id !== blockId) }));
+    updateNote(prev => ({
+      ...prev,
+      content: (Array.isArray(prev.content) ? prev.content as CanvasBlock[] : []).filter(
+        b => !(isKnownBlock(b) && b.id === blockId)
+      ),
+    }));
   }, [pushDrawingUndoSnapshot, updateNote]);
 
   // Functional path deletion prevents rapid eraser swipes from restoring previously erased strokes
   const handleDeleteDrawingPaths = useCallback((pathIds: string[]) => {
     if (pathIds.length === 0) return;
     const idSet = new Set(pathIds);
-    const currentBlocks = draftRef.current.content as CanvasBlock[];
+    const currentBlocks = sanitizeEditorBlocks(draftRef.current.content);
     const willDelete = currentBlocks.some(
       b => b.type === 'canvas-drawing' && (b as CanvasDrawingBlock).paths.some(p => idSet.has(p.id))
     );
@@ -623,11 +638,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     pushDrawingUndoSnapshot();
     updateNote(prev => ({
       ...prev,
-      content: (prev.content as CanvasBlock[]).map(b => {
-        if (b.type !== 'canvas-drawing') return b;
+      content: (Array.isArray(prev.content) ? prev.content as CanvasBlock[] : []).map(b => {
+        if (!isKnownBlock(b) || b.type !== 'canvas-drawing') return b;
         const db = b as CanvasDrawingBlock;
-        const nextPaths = db.paths.filter(p => !idSet.has(p.id));
-        return nextPaths.length === db.paths.length ? b : { ...db, paths: nextPaths };
+        const paths = Array.isArray(db.paths) ? db.paths : [];
+        const nextPaths = paths.filter(p => !idSet.has(p.id));
+        return nextPaths.length === paths.length ? b : { ...db, paths: nextPaths };
       }),
     }));
   }, [pushDrawingUndoSnapshot, updateNote]);
@@ -691,11 +707,13 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     drawingUndoStackRef.current = drawingUndoStackRef.current.slice(0, -1);
     setUndoDepth(drawingUndoStackRef.current.length);
     updateNote(prev => {
-      const restored: CanvasBlock[] = (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing');
+      const restored: CanvasBlock[] = (Array.isArray(prev.content) ? prev.content as CanvasBlock[] : []).filter(
+        b => !(isKnownBlock(b) && b.type === 'canvas-drawing')
+      );
       for (let i = snapshot.length - 1; i >= 0; i--) {
         const entry = snapshot[i];
         const followingSet = new Set(entry.followingIds);
-        const insertIdx = restored.findIndex(b => followingSet.has(b.id));
+        const insertIdx = restored.findIndex(b => isKnownBlock(b) && followingSet.has(b.id));
         if (insertIdx >= 0) {
           restored.splice(insertIdx, 0, entry.block);
         } else {
@@ -773,7 +791,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const confirmClearDrawing = () => {
     drawingUndoStackRef.current = [];
     setUndoDepth(0);
-    updateNote(prev => ({ ...prev, content: (prev.content as CanvasBlock[]).filter(b => b.type !== 'canvas-drawing') }));
+    updateNote(prev => ({
+      ...prev,
+      content: (Array.isArray(prev.content) ? prev.content as CanvasBlock[] : []).filter(
+        b => !(isKnownBlock(b) && b.type === 'canvas-drawing')
+      ),
+    }));
     setShowClearConfirm(false);
   };
 

@@ -652,15 +652,39 @@ const NotaApp: React.FC<NotaAppProps> = ({
     return true;
   }, [activeFolderId, folders, addNote, onToast]);
 
+  const restoreStreamFocus = useCallback((returnNoteId: string | null) => {
+    window.requestAnimationFrame(() => {
+      if (returnNoteId) {
+        const trigger = document.querySelector<HTMLElement>(
+          `[data-note-card-trigger="${CSS.escape(returnNoteId)}"]`
+        );
+        if (trigger && trigger.isConnected && trigger.offsetParent !== null) {
+          trigger.focus();
+          return;
+        }
+      }
+      const heading = document.querySelector<HTMLElement>('main h1[tabindex="-1"]');
+      if (heading && heading.isConnected && heading.offsetParent !== null) {
+        heading.focus();
+      }
+    });
+  }, []);
+
   // Sync browser/Android hardware Back navigation with activeNote
   useEffect(() => {
     const syncFromHash = () => {
       const hash = window.location.hash;
       const match = hash.match(/^#\/note\/(.+)$/);
       if (!match) {
+        const returnNoteId = returnFocusNoteIdRef.current;
         returnFocusNoteIdRef.current = null;
         setJustCreatedNoteId(null);
-        setActiveNote(null);
+        setActiveNote(prev => {
+          if (prev) {
+            restoreStreamFocus(returnNoteId);
+          }
+          return null;
+        });
         return;
       }
       const target = allNotes.find(n => n.id === match[1]);
@@ -678,7 +702,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
       window.removeEventListener('hashchange', syncFromHash);
       window.removeEventListener('popstate', syncFromHash);
     };
-  }, [allNotes]);
+  }, [allNotes, restoreStreamFocus]);
 
   // Fast cold-open capture via PWA home-screen shortcut (/?action=new)
   useEffect(() => {
@@ -748,22 +772,8 @@ const NotaApp: React.FC<NotaAppProps> = ({
     setJustCreatedNoteId(null);
     setActiveNote(null);
     window.location.hash = '';
-    window.requestAnimationFrame(() => {
-      if (returnNoteId) {
-        const trigger = document.querySelector<HTMLElement>(
-          `[data-note-card-trigger="${CSS.escape(returnNoteId)}"]`
-        );
-        if (trigger && trigger.isConnected && trigger.offsetParent !== null) {
-          trigger.focus();
-          return;
-        }
-      }
-      const heading = document.querySelector<HTMLElement>('main h1[tabindex="-1"]');
-      if (heading && heading.isConnected && heading.offsetParent !== null) {
-        heading.focus();
-      }
-    });
-  }, []);
+    restoreStreamFocus(returnNoteId);
+  }, [restoreStreamFocus]);
 
   if (loading) {
     return (
