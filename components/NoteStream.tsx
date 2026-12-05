@@ -7,6 +7,7 @@ import { Theme } from '../hooks/useTheme';
 import { useOnClickOutside } from '../hooks/useOnClickOutside';
 import { getSearchShortcutLabel } from '../utils/platform';
 import NoteCard from './NoteCard';
+import ErrorBoundary from './ErrorBoundary';
 import { EmptyNotebookState, EmptySearchState } from './EmptyNotebookState';
 
 const formatRelativeDate = (iso: string, nowMs: number): string => {
@@ -238,18 +239,41 @@ const NoteStream: React.FC<NoteStreamProps> = ({
         return (
             <div className={viewMode === 'grid' ? gridClasses : listClasses}>
                 {notesToRender.map((note, idx) => (
-                    <NoteCard
+                    <ErrorBoundary
                         key={note.id}
-                        note={note}
-                        index={idx}
-                        viewMode={viewMode}
-                        onSelect={onSelectNote}
-                        onTogglePin={onTogglePin}
-                        onDelete={handleRequestDelete}
-                        showNoteColorLabels={showNoteColorLabels}
-                        showFolderPill={showFolderPills}
-                        relativeDate={formatRelativeDate(note.updated_at, nowMs)}
-                    />
+                        resetKey={`${note.id}:${note.updated_at}`}
+                        fallback={({ reset }) => (
+                            <article className="nota-card-surface rounded-2xl p-4 flex flex-col justify-between gap-2 min-h-[120px]">
+                                <div>
+                                    <h3 className="font-display font-semibold text-sm text-charcoal dark:text-text-dark truncate">
+                                        {note.title || 'Untitled Note'}
+                                    </h3>
+                                    <p className="text-xs text-charcoal/65 dark:text-text-dark/65 mt-1">
+                                        Couldn&apos;t preview this note right now.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={reset}
+                                    className="self-start text-xs font-semibold text-accent dark:text-accent-dark hover:underline cursor-pointer"
+                                >
+                                    Retry
+                                </button>
+                            </article>
+                        )}
+                    >
+                        <NoteCard
+                            note={note}
+                            index={idx}
+                            viewMode={viewMode}
+                            onSelect={onSelectNote}
+                            onTogglePin={onTogglePin}
+                            onDelete={handleRequestDelete}
+                            showNoteColorLabels={showNoteColorLabels}
+                            showFolderPill={showFolderPills}
+                            relativeDate={formatRelativeDate(note.updated_at, nowMs)}
+                        />
+                    </ErrorBoundary>
                 ))}
             </div>
         );

@@ -450,9 +450,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       return;
     }
 
-    const newContent = isLegacyContent(note.content)
-      ? migrateLegacyToCanvas(note.content, getDefaultCanvasWidth())
-      : note.content as CanvasBlock[];
+    const safeIncomingContent = Array.isArray(note.content)
+      ? note.content
+      : draftRef.current.content;
+    const newContent = isLegacyContent(safeIncomingContent)
+      ? migrateLegacyToCanvas(safeIncomingContent, getDefaultCanvasWidth())
+      : (Array.isArray(safeIncomingContent) ? safeIncomingContent : []) as CanvasBlock[];
     const incomingNote = { ...note, content: newContent };
     const incomingFp = noteFingerprint(incomingNote);
     const draftFp = noteFingerprint(draftRef.current);
@@ -460,17 +463,43 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     if (incomingFp === draftFp) {
       lastServerUpdatedAtRef.current = note.updated_at;
       pendingLocalFingerprintsRef.current = pendingLocalFingerprintsRef.current.filter(fp => fp !== incomingFp);
+      if (
+        draftRef.current.folder_id !== incomingNote.folder_id ||
+        draftRef.current.is_pinned !== incomingNote.is_pinned ||
+        draftRef.current.updated_at !== incomingNote.updated_at
+      ) {
+        const syncedMeta: Note = {
+          ...draftRef.current,
+          folder_id: incomingNote.folder_id,
+          is_pinned: incomingNote.is_pinned,
+          updated_at: incomingNote.updated_at,
+        };
+        draftRef.current = syncedMeta;
+        setCurrentNote(syncedMeta);
+      }
       return;
     }
     if (pendingLocalFingerprintsRef.current.includes(incomingFp)) {
       lastServerUpdatedAtRef.current = note.updated_at;
       pendingLocalFingerprintsRef.current = pendingLocalFingerprintsRef.current.filter(fp => fp !== incomingFp);
+      if (
+        draftRef.current.folder_id !== incomingNote.folder_id ||
+        draftRef.current.is_pinned !== incomingNote.is_pinned
+      ) {
+        const syncedMeta: Note = {
+          ...draftRef.current,
+          folder_id: incomingNote.folder_id,
+          is_pinned: incomingNote.is_pinned,
+        };
+        draftRef.current = syncedMeta;
+        setCurrentNote(syncedMeta);
+      }
       return;
     }
 
     lastServerUpdatedAtRef.current = note.updated_at;
     baseServerFingerprintRef.current = incomingFp;
-    const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
+    const prevDrawings = (Array.isArray(draftRef.current.content) ? draftRef.current.content as CanvasBlock[] : []).filter(b => b.type === 'canvas-drawing');
     const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
     if (canonicalStringify(prevDrawings) !== canonicalStringify(nextDrawings)) {
       drawingUndoStackRef.current = [];
@@ -480,7 +509,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     setCurrentNote(incomingNote);
   }, [note, isInteracting, saveStatus]);
 
-  const canvasBlocks = currentNote.content as CanvasBlock[];
+  const canvasBlocks = (Array.isArray(currentNote.content) ? currentNote.content : []) as CanvasBlock[];
 
   const updateNote = useCallback((updater: (prev: Note) => Note) => {
     dirtyVersionRef.current += 1;
