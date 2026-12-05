@@ -39,7 +39,7 @@ interface NoteStreamProps {
     onAddNote: () => void;
     onDeleteNote: (noteId: string, folderId: string) => void;
     onTogglePin: (noteId: string, folderId: string) => void;
-    onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void | Promise<void>;
+    onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => Promise<boolean> | boolean | void;
     onMenuClick: () => void;
     viewMode: ViewMode;
     onToggleViewMode: () => void;
@@ -216,24 +216,26 @@ const NoteStream: React.FC<NoteStreamProps> = ({
     orderedNotesRef.current = [...pinnedNotes, ...otherNotes];
 
     const handleMoveNoteFromCard = useCallback(
-        (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => {
+        async (noteId: string, sourceFolderId: string | null, destinationFolderId: string): Promise<boolean> => {
             const leavesCurrentView = activeFolderId !== 'all' && destinationFolderId !== activeFolderId;
             const orderedNotes = orderedNotesRef.current;
             const idx = orderedNotes.findIndex(n => n.id === noteId);
             const nextNote = idx >= 0 ? (orderedNotes[idx + 1] ?? orderedNotes[idx - 1] ?? null) : null;
 
-            const result = onMoveNote(noteId, sourceFolderId, destinationFolderId);
+            const moved = Boolean(await onMoveNote(noteId, sourceFolderId, destinationFolderId));
 
             window.requestAnimationFrame(() => {
                 const isVisibleTrigger = (el: HTMLElement | null): el is HTMLElement =>
                     Boolean(el && el.isConnected && el.offsetParent !== null);
 
-                if (!leavesCurrentView) {
+                // If the move failed (rolled back) or stayed in All Notes, return focus to the originating card.
+                if (!moved || !leavesCurrentView) {
                     const sameCard = document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(noteId)}"]`);
                     if (isVisibleTrigger(sameCard)) {
                         sameCard.focus();
+                        return;
                     }
-                    return;
+                    if (!moved) return;
                 }
 
                 const preferredTrigger = nextNote
@@ -253,7 +255,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                 }
             });
 
-            return result;
+            return moved;
         },
         [activeFolderId, onMoveNote]
     );

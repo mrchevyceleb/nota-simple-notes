@@ -19,7 +19,7 @@ interface NoteEditorProps {
   autoFocusOnMount?: boolean;
   onBack: () => void;
   onUpdateNote: (note: Note) => Promise<boolean>;
-  onMoveNote?: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void | Promise<void>;
+  onMoveNote?: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => Promise<boolean> | boolean | void;
 }
 
 const DRAFT_STORAGE_PREFIX = 'nota_unsaved_draft_';

@@ -5,9 +5,11 @@ import { Session, User, RealtimePostgresChangesPayload } from '@supabase/supabas
 import {
   EMPTY_NOTE_STORE,
   FolderRecord,
+  HydratedStoreResult,
   NormalizedNoteStore,
   compareNoteRevision,
   hydrateStore,
+  mergeSnapshotIntoStore,
   normalizeFolderRow,
   normalizeNoteRow,
   patchFolderInStore,
@@ -22,6 +24,7 @@ import {
 
 const FOLDER_ORDER_KEY = 'nota-folder-order';
 const UNIQUE_VIOLATION = '23505';
+const MAX_HYDRATION_FOLLOWUPS = 3;
 
 type FolderValues = Pick<FolderRecord, 'name' | 'color_index'>;
 type FolderWrites = {
@@ -46,6 +49,7 @@ type NotePatch = Partial<Pick<Note, EditableNoteField>>;
 
 type NoteWriteResult = {
   ok: boolean;
+  superseded?: boolean;
   error?: string;
   committed?: Note;
 };
@@ -55,18 +59,45 @@ type BufferedRemoteNote = {
   contentOmitted: boolean;
 };
 
+type PendingNoteOp =
+  | {
+      kind: 'editor';
+      patch: NotePatch;
+      baseRow: Note | null;
+      expectedUpdatedAt: string;
+      waiters: Array<(res: NoteWriteResult) => void>;
+    }
+  | {
+      kind: 'move';
+      folderId: string;
+      waiters: Array<(res: NoteWriteResult) => void>;
+    }
+  | {
+      kind: 'pin';
+      isPinned: boolean;
+      waiters: Array<(res: NoteWriteResult) => void>;
+    };
+
 type NoteWriteState = {
   inFlight: boolean;
-  queuedPatch: NotePatch | null;
-  deleted: boolean;
+  pendingOps: PendingNoteOp[];
+  confirmedDeleted: boolean;
+  optimisticDeleted: boolean;
   serverUpdatedAt: string;
   baseRow: Note | null;
   bufferedRemote: BufferedRemoteNote | null;
   needsMetadataReconcile: boolean;
+  reconcileInFlight: boolean;
   hasFailedEditorDraft: boolean;
+  contentUnverified: boolean;
+  contentInvalid: boolean;
   reconcileSeq: number;
-  waiters: Array<(res: NoteWriteResult) => void>;
 };
+
+export interface MoveNoteResult {
+  moved: boolean;
+  error: string | null;
+}
 
 const EDITOR_NOTE_FIELDS: ReadonlyArray<EditableNoteField> = [
   'title',
@@ -76,15 +107,15 @@ const EDITOR_NOTE_FIELDS: ReadonlyArray<EditableNoteField> = [
   'font_size',
 ];
 
-const METADATA_NOTE_FIELDS: ReadonlyArray<EditableNoteField> = ['folder_id', 'is_pinned'];
+const isNoteDeleted = (w: NoteWriteState): boolean =>
+  w.confirmedDeleted || w.optimisticDeleted;
 
-const hasAnyField = (patch: NotePatch, fields: ReadonlyArray<EditableNoteField>): boolean =>
-  fields.some(field => Object.prototype.hasOwnProperty.call(patch, field));
-
-export interface MoveNoteResult {
-  moved: boolean;
-  error: string | null;
-}
+const rejectPendingOps = (w: NoteWriteState, error: string): void => {
+  const ops = w.pendingOps.splice(0);
+  for (const op of ops) {
+    op.waiters.forEach(fn => fn({ ok: false, error }));
+  }
+};
 
 const getErrorMessage = (err: unknown, fallback: string): string => {
   if (err && typeof err === 'object' && 'message' in err && typeof (err as { message: unknown }).message === 'string') {
@@ -140,7 +171,7 @@ const createQuickNotesFolder = async (userId: string) => {
   if (error && error.code !== UNIQUE_VIOLATION) throw error;
 };
 
-const fetchNormalizedStore = async (user: User): Promise<NormalizedNoteStore> => {
+const fetchNormalizedStore = async (user: User): Promise<HydratedStoreResult> => {
   const [foldersResult, notesResult] = await Promise.all([
     supabase.from('folders').select('*').eq('user_id', user.id),
     supabase.from('notes').select('*').eq('user_id', user.id).order('updated_at', { ascending: false }),
@@ -155,41 +186,63 @@ const fetchNormalizedStore = async (user: User): Promise<NormalizedNoteStore> =>
 };
 
 export const useNoteTaker = (session: Session | null) => {
-  const [store, setStore] = useState<NormalizedNoteStore>(EMPTY_NOTE_STORE);
-  const storeRef = useRef<NormalizedNoteStore>(store);
-  storeRef.current = store;
+  const user = session?.user;
+  const userId = user?.id ?? null;
+
+  // Associate store with its ownerId so an account switch immediately exposes an empty store on the very first render.
+  const [storeState, setStoreState] = useState<{ ownerId: string | null; store: NormalizedNoteStore }>({
+    ownerId: userId,
+    store: EMPTY_NOTE_STORE,
+  });
+
+  const activeStore = storeState.ownerId === userId ? storeState.store : EMPTY_NOTE_STORE;
+  const storeRef = useRef<NormalizedNoteStore>(activeStore);
+  storeRef.current = activeStore;
 
   const hasHydratedOrderRef = useRef(false);
   const sessionGenRef = useRef(0);
   const folderWrites = useRef(new Map<string, FolderWrites>());
   const noteWrites = useRef(new Map<string, NoteWriteState>());
   const hydratingNotesRef = useRef(new Set<string>());
+  const pendingHydrationMaxRevRef = useRef(new Map<string, string>());
   const hydratingFoldersRef = useRef(new Set<string>());
+  const pendingFolderRehydrateRef = useRef(new Set<string>());
   const deletedFoldersRef = useRef(new Set<string>());
   const folderEventSeqRef = useRef(new Map<string, number>());
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const folders: Folder[] = useMemo(() => selectFoldersWithNotes(store), [store]);
+  const folders: Folder[] = useMemo(() => selectFoldersWithNotes(activeStore), [activeStore]);
 
-  const user = session?.user;
-  const userId = user?.id;
+  const updateStoreForOwner = useCallback(
+    (expectedOwnerId: string | null, updater: (curr: NormalizedNoteStore) => NormalizedNoteStore) => {
+      setStoreState(prev => {
+        if (prev.ownerId !== expectedOwnerId) return prev;
+        const nextStore = updater(prev.store);
+        return nextStore === prev.store ? prev : { ownerId: prev.ownerId, store: nextStore };
+      });
+    },
+    []
+  );
 
   const getNoteWrite = useCallback((noteId: string): NoteWriteState => {
     let state = noteWrites.current.get(noteId);
     if (!state) {
       state = {
         inFlight: false,
-        queuedPatch: null,
-        deleted: false,
+        pendingOps: [],
+        confirmedDeleted: false,
+        optimisticDeleted: false,
         serverUpdatedAt: '',
         baseRow: null,
         bufferedRemote: null,
         needsMetadataReconcile: false,
+        reconcileInFlight: false,
         hasFailedEditorDraft: false,
+        contentUnverified: false,
+        contentInvalid: false,
         reconcileSeq: 0,
-        waiters: [],
       };
       noteWrites.current.set(noteId, state);
     }
@@ -198,131 +251,202 @@ export const useNoteTaker = (session: Session | null) => {
 
   // Persist folder order cleanly outside React state updaters so storage errors can never crash render.
   useEffect(() => {
-    if (!userId || !hasHydratedOrderRef.current) return;
-    writeSavedFolderOrder(store.folderOrder);
-  }, [userId, store.folderOrder]);
+    if (!userId || !hasHydratedOrderRef.current || storeState.ownerId !== userId) return;
+    writeSavedFolderOrder(activeStore.folderOrder);
+  }, [userId, storeState.ownerId, activeStore.folderOrder]);
 
   const applyServerNote = useCallback(
-    (serverNote: Note, opts?: { allowInsert?: boolean; enforceRevision?: boolean }) => {
-      setStore(curr =>
+    (expectedOwnerId: string | null, serverNote: Note, opts?: { allowInsert?: boolean; enforceRevision?: boolean }) => {
+      updateStoreForOwner(expectedOwnerId, curr =>
         upsertNoteInStore(curr, serverNote, {
           allowInsert: opts?.allowInsert ?? false,
           enforceRevision: opts?.enforceRevision ?? true,
         })
       );
     },
-    []
+    [updateStoreForOwner]
   );
 
-  const hydrateFolderFromServer = useCallback(async (folderId: string) => {
-    if (!folderId || hydratingFoldersRef.current.has(folderId) || deletedFoldersRef.current.has(folderId)) return;
-    const gen = sessionGenRef.current;
-    const startSeq = folderEventSeqRef.current.get(folderId) ?? 0;
-    hydratingFoldersRef.current.add(folderId);
-    try {
-      const { data, error: fetchError } = await supabase
-        .from('folders')
-        .select('*')
-        .eq('id', folderId)
-        .maybeSingle();
-      if (
-        sessionGenRef.current !== gen ||
-        deletedFoldersRef.current.has(folderId) ||
-        (folderEventSeqRef.current.get(folderId) ?? 0) !== startSeq ||
-        fetchError ||
-        !data
-      ) {
+  const hydrateFolderFromServer = useCallback(
+    async (folderId: string, expectedOwnerId: string | null, attempt = 0) => {
+      if (!folderId || deletedFoldersRef.current.has(folderId)) return;
+      if (hydratingFoldersRef.current.has(folderId)) {
+        pendingFolderRehydrateRef.current.add(folderId);
         return;
       }
-      const existing = storeRef.current.foldersById[folderId];
-      const normalized = normalizeFolderRow(data, existing);
-      if (!normalized || normalized.needsHydration) return;
-      setStore(curr => upsertFolderInStore(curr, normalized.folder, { prependIfNew: true }));
-    } catch (err) {
-      if (sessionGenRef.current === gen) {
-        console.error('Failed to hydrate folder from server:', err);
-      }
-    } finally {
-      if (sessionGenRef.current === gen) {
-        hydratingFoldersRef.current.delete(folderId);
-      }
-    }
-  }, []);
+      const gen = sessionGenRef.current;
+      const startSeq = folderEventSeqRef.current.get(folderId) ?? 0;
+      hydratingFoldersRef.current.add(folderId);
+      pendingFolderRehydrateRef.current.delete(folderId);
 
-  const hydrateNoteFromServer = useCallback(async (noteId: string) => {
-    if (!noteId || hydratingNotesRef.current.has(noteId)) return;
-    const gen = sessionGenRef.current;
-    hydratingNotesRef.current.add(noteId);
-    try {
-      const { data, error: fetchError } = await supabase
-        .from('notes')
-        .select('*')
-        .eq('id', noteId)
-        .maybeSingle();
-      if (sessionGenRef.current !== gen || fetchError || !data) return;
-      const w = getNoteWrite(noteId);
-      if (w.deleted) return;
-      const existing = w.baseRow ?? undefined;
-      const normalized = normalizeNoteRow(data, existing);
-      if (!normalized || normalized.contentOmitted) return;
-
-      if (w.inFlight || w.queuedPatch) {
+      let shouldFollowUp = false;
+      try {
+        const { data, error: fetchError } = await supabase
+          .from('folders')
+          .select('*')
+          .eq('id', folderId)
+          .maybeSingle();
         if (
-          !w.bufferedRemote ||
-          compareNoteRevision(normalized.note.updated_at, w.bufferedRemote.note.updated_at) >= 0
+          sessionGenRef.current !== gen ||
+          deletedFoldersRef.current.has(folderId) ||
+          (folderEventSeqRef.current.get(folderId) ?? 0) !== startSeq ||
+          fetchError ||
+          !data
         ) {
-          w.bufferedRemote = { note: normalized.note, contentOmitted: false };
+          return;
         }
-        return;
+        const existing = storeRef.current.foldersById[folderId];
+        const normalized = normalizeFolderRow(data, existing);
+        if (!normalized || normalized.needsHydration) return;
+        updateStoreForOwner(expectedOwnerId, curr =>
+          upsertFolderInStore(curr, normalized.folder, { prependIfNew: true })
+        );
+      } catch (err) {
+        if (sessionGenRef.current === gen) {
+          console.error('Failed to hydrate folder from server:', err);
+        }
+      } finally {
+        if (sessionGenRef.current === gen) {
+          hydratingFoldersRef.current.delete(folderId);
+          if (
+            pendingFolderRehydrateRef.current.has(folderId) &&
+            !deletedFoldersRef.current.has(folderId) &&
+            attempt < MAX_HYDRATION_FOLLOWUPS
+          ) {
+            pendingFolderRehydrateRef.current.delete(folderId);
+            shouldFollowUp = true;
+          }
+        }
       }
 
-      if (!w.serverUpdatedAt || compareNoteRevision(normalized.note.updated_at, w.serverUpdatedAt) >= 0) {
-        w.serverUpdatedAt = normalized.note.updated_at;
-        w.baseRow = normalized.note;
-        if (w.hasFailedEditorDraft) {
-          setStore(curr =>
-            patchNoteInStore(curr, noteId, {
-              folder_id: normalized.note.folder_id,
-              is_pinned: normalized.note.is_pinned,
-            })
-          );
-        } else {
-          applyServerNote(normalized.note, { allowInsert: true, enforceRevision: false });
+      if (shouldFollowUp) {
+        void hydrateFolderFromServer(folderId, expectedOwnerId, attempt + 1);
+      }
+    },
+    [updateStoreForOwner]
+  );
+
+  const hydrateNoteFromServer = useCallback(
+    async (noteId: string, expectedOwnerId: string | null, minRequiredRev?: string, attempt = 0) => {
+      if (!noteId) return;
+      if (minRequiredRev) {
+        const prevMax = pendingHydrationMaxRevRef.current.get(noteId);
+        if (!prevMax || compareNoteRevision(minRequiredRev, prevMax) > 0) {
+          pendingHydrationMaxRevRef.current.set(noteId, minRequiredRev);
         }
       }
-      if (!storeRef.current.foldersById[normalized.note.folder_id]) {
-        void hydrateFolderFromServer(normalized.note.folder_id);
+      if (hydratingNotesRef.current.has(noteId)) return;
+
+      const gen = sessionGenRef.current;
+      hydratingNotesRef.current.add(noteId);
+      let fetchedRev: string | null = null;
+      let shouldFollowUp = false;
+
+      try {
+        const { data, error: fetchError } = await supabase
+          .from('notes')
+          .select('*')
+          .eq('id', noteId)
+          .maybeSingle();
+        if (sessionGenRef.current !== gen || fetchError || !data) return;
+
+        const w = getNoteWrite(noteId);
+        if (isNoteDeleted(w)) return;
+
+        const normalized = normalizeNoteRow(data, w.baseRow ?? undefined);
+        if (!normalized) return;
+        if (normalized.contentStatus !== 'valid') {
+          if (normalized.contentStatus === 'invalid') {
+            w.contentInvalid = true;
+          }
+          return;
+        }
+
+        const fullNote = normalized.note;
+        fetchedRev = fullNote.updated_at;
+        w.contentUnverified = false;
+        w.contentInvalid = false;
+
+        if (w.inFlight || w.pendingOps.length > 0) {
+          if (
+            !w.bufferedRemote ||
+            compareNoteRevision(fullNote.updated_at, w.bufferedRemote.note.updated_at) >= 0
+          ) {
+            w.bufferedRemote = { note: fullNote, contentOmitted: false };
+          }
+          return;
+        }
+
+        if (!w.serverUpdatedAt || compareNoteRevision(fullNote.updated_at, w.serverUpdatedAt) >= 0) {
+          w.serverUpdatedAt = fullNote.updated_at;
+          w.baseRow = fullNote;
+          if (w.hasFailedEditorDraft) {
+            updateStoreForOwner(expectedOwnerId, curr =>
+              patchNoteInStore(curr, noteId, {
+                folder_id: fullNote.folder_id,
+                is_pinned: fullNote.is_pinned,
+              })
+            );
+          } else {
+            applyServerNote(expectedOwnerId, fullNote, { allowInsert: true, enforceRevision: false });
+          }
+        }
+        if (!storeRef.current.foldersById[fullNote.folder_id] && !deletedFoldersRef.current.has(fullNote.folder_id)) {
+          void hydrateFolderFromServer(fullNote.folder_id, expectedOwnerId);
+        }
+      } catch (err) {
+        if (sessionGenRef.current === gen) {
+          console.error('Failed to hydrate note from server:', err);
+        }
+      } finally {
+        if (sessionGenRef.current === gen) {
+          hydratingNotesRef.current.delete(noteId);
+          const requiredRev = pendingHydrationMaxRevRef.current.get(noteId);
+          if (
+            requiredRev &&
+            fetchedRev &&
+            compareNoteRevision(fetchedRev, requiredRev) < 0 &&
+            attempt < MAX_HYDRATION_FOLLOWUPS
+          ) {
+            shouldFollowUp = true;
+          } else {
+            pendingHydrationMaxRevRef.current.delete(noteId);
+          }
+        }
       }
-    } catch (err) {
-      if (sessionGenRef.current === gen) {
-        console.error('Failed to hydrate note from server:', err);
+
+      if (shouldFollowUp) {
+        void hydrateNoteFromServer(noteId, expectedOwnerId, undefined, attempt + 1);
       }
-    } finally {
-      if (sessionGenRef.current === gen) {
-        hydratingNotesRef.current.delete(noteId);
-      }
-    }
-  }, [applyServerNote, getNoteWrite, hydrateFolderFromServer]);
+    },
+    [applyServerNote, getNoteWrite, hydrateFolderFromServer, updateStoreForOwner]
+  );
 
   const reconcileNoteMetadataFromServer = useCallback(
-    async (noteId: string, gen: number, reconcileSeq: number) => {
+    async (noteId: string, expectedOwnerId: string | null, gen: number, reconcileSeq: number) => {
       const w = getNoteWrite(noteId);
       const canApply = () =>
         sessionGenRef.current === gen &&
-        !w.deleted &&
+        !w.confirmedDeleted &&
         !w.inFlight &&
-        !w.queuedPatch &&
+        w.pendingOps.length === 0 &&
         w.reconcileSeq === reconcileSeq;
 
       const fallbackRestoreFromBase = () => {
         if (!canApply() || !w.baseRow) return;
-        setStore(curr =>
-          patchNoteInStore(curr, noteId, {
-            folder_id: w.baseRow!.folder_id,
-            is_pinned: w.baseRow!.is_pinned,
-            ...(w.hasFailedEditorDraft ? {} : { updated_at: w.baseRow!.updated_at }),
-          })
-        );
+        w.needsMetadataReconcile = false;
+        w.optimisticDeleted = false;
+        updateStoreForOwner(expectedOwnerId, curr => {
+          if (curr.notesById[noteId]) {
+            return patchNoteInStore(curr, noteId, {
+              folder_id: w.baseRow!.folder_id,
+              is_pinned: w.baseRow!.is_pinned,
+              ...(w.hasFailedEditorDraft ? {} : { updated_at: w.baseRow!.updated_at }),
+            });
+          }
+          // Reinsert surviving note if a failed move's destination folder was deleted.
+          return upsertNoteInStore(curr, w.baseRow!, { allowInsert: true, enforceRevision: false });
+        });
       };
 
       try {
@@ -340,13 +464,18 @@ export const useNoteTaker = (session: Session | null) => {
         }
 
         if (!data) {
-          w.deleted = true;
-          setStore(curr => removeNoteFromStore(curr, noteId));
+          w.confirmedDeleted = true;
+          w.optimisticDeleted = false;
+          w.needsMetadataReconcile = false;
+          updateStoreForOwner(expectedOwnerId, curr => removeNoteFromStore(curr, noteId));
           return;
         }
 
         const normalized = normalizeNoteRow(data, w.baseRow ?? undefined);
-        if (!normalized || normalized.contentOmitted) {
+        if (!normalized || normalized.contentStatus !== 'valid') {
+          if (normalized?.contentStatus === 'invalid') {
+            w.contentInvalid = true;
+          }
           fallbackRestoreFromBase();
           return;
         }
@@ -359,33 +488,51 @@ export const useNoteTaker = (session: Session | null) => {
 
         w.serverUpdatedAt = serverRow.updated_at;
         w.baseRow = serverRow;
+        w.optimisticDeleted = false;
+        w.needsMetadataReconcile = false;
+        w.contentUnverified = false;
+        w.contentInvalid = false;
 
         if (w.hasFailedEditorDraft) {
-          setStore(curr =>
-            patchNoteInStore(curr, noteId, {
-              folder_id: serverRow.folder_id,
-              is_pinned: serverRow.is_pinned,
-            })
+          updateStoreForOwner(expectedOwnerId, curr =>
+            curr.notesById[noteId]
+              ? patchNoteInStore(curr, noteId, {
+                  folder_id: serverRow.folder_id,
+                  is_pinned: serverRow.is_pinned,
+                })
+              : upsertNoteInStore(curr, serverRow, { allowInsert: true, enforceRevision: false })
           );
         } else {
-          setStore(curr => upsertNoteInStore(curr, serverRow, { allowInsert: false, enforceRevision: false }));
+          updateStoreForOwner(expectedOwnerId, curr =>
+            upsertNoteInStore(curr, serverRow, { allowInsert: true, enforceRevision: false })
+          );
         }
 
-        if (!storeRef.current.foldersById[serverRow.folder_id]) {
-          void hydrateFolderFromServer(serverRow.folder_id);
+        if (!storeRef.current.foldersById[serverRow.folder_id] && !deletedFoldersRef.current.has(serverRow.folder_id)) {
+          void hydrateFolderFromServer(serverRow.folder_id, expectedOwnerId);
         }
       } catch {
         fallbackRestoreFromBase();
+      } finally {
+        if (sessionGenRef.current === gen) {
+          w.reconcileInFlight = false;
+          // If invalidated before completing and no write is running, retry reconciliation when still needed.
+          if (w.needsMetadataReconcile && !w.confirmedDeleted && !w.inFlight && w.pendingOps.length === 0) {
+            const nextSeq = ++w.reconcileSeq;
+            w.reconcileInFlight = true;
+            void reconcileNoteMetadataFromServer(noteId, expectedOwnerId, gen, nextSeq);
+          }
+        }
       }
     },
-    [getNoteWrite, hydrateFolderFromServer]
+    [getNoteWrite, hydrateFolderFromServer, updateStoreForOwner]
   );
 
-  const enqueueNotePatch = useCallback(
-    (noteId: string, patch: NotePatch): Promise<NoteWriteResult> => {
+  const enqueueNoteOp = useCallback(
+    (noteId: string, expectedOwnerId: string | null, incoming: PendingNoteOp): Promise<NoteWriteResult> => {
       const gen = sessionGenRef.current;
       const w = getNoteWrite(noteId);
-      if (w.deleted) {
+      if (isNoteDeleted(w)) {
         return Promise.resolve({ ok: false, error: 'This note was deleted.' });
       }
       // Invalidate any in-flight reconciliation from an earlier failure before starting new work.
@@ -397,8 +544,47 @@ export const useNoteTaker = (session: Session | null) => {
       }
 
       return new Promise<NoteWriteResult>(resolve => {
-        w.queuedPatch = { ...(w.queuedPatch ?? {}), ...patch };
-        w.waiters.push(resolve);
+        if (incoming.kind === 'editor') {
+          const existingEditor = w.pendingOps.find(
+            (op): op is Extract<PendingNoteOp, { kind: 'editor' }> => op.kind === 'editor'
+          );
+          if (existingEditor) {
+            existingEditor.patch = { ...existingEditor.patch, ...incoming.patch };
+            existingEditor.waiters.push(resolve);
+          } else {
+            w.pendingOps.push({
+              kind: 'editor',
+              patch: { ...incoming.patch },
+              baseRow: incoming.baseRow,
+              expectedUpdatedAt: incoming.expectedUpdatedAt,
+              waiters: [resolve],
+            });
+          }
+        } else if (incoming.kind === 'move') {
+          // Supersede any queued earlier move so only the final committed move resolves `{ ok: true }`.
+          const existingIdx = w.pendingOps.findIndex(op => op.kind === 'move');
+          if (existingIdx !== -1) {
+            const [superseded] = w.pendingOps.splice(existingIdx, 1);
+            superseded.waiters.forEach(fn => fn({ ok: false, superseded: true }));
+          }
+          w.pendingOps.push({
+            kind: 'move',
+            folderId: incoming.folderId,
+            waiters: [resolve],
+          });
+        } else {
+          const existingIdx = w.pendingOps.findIndex(op => op.kind === 'pin');
+          if (existingIdx !== -1) {
+            const [superseded] = w.pendingOps.splice(existingIdx, 1);
+            superseded.waiters.forEach(fn => fn({ ok: false, superseded: true }));
+          }
+          w.pendingOps.push({
+            kind: 'pin',
+            isPinned: incoming.isPinned,
+            waiters: [resolve],
+          });
+        }
+
         if (w.inFlight) return;
 
         const drain = async () => {
@@ -407,12 +593,17 @@ export const useNoteTaker = (session: Session | null) => {
           let lastBatchSucceeded = false;
 
           try {
-            while (w.queuedPatch && !w.deleted && sessionGenRef.current === gen) {
-              const patchToWrite = w.queuedPatch;
-              w.queuedPatch = null;
-              const batchWaiters = w.waiters.splice(0);
-              const touchedEditor = hasAnyField(patchToWrite, EDITOR_NOTE_FIELDS);
-              const touchedMetadata = hasAnyField(patchToWrite, METADATA_NOTE_FIELDS);
+            while (w.pendingOps.length > 0 && !isNoteDeleted(w) && sessionGenRef.current === gen) {
+              const op = w.pendingOps.shift()!;
+              const batchWaiters = op.waiters;
+              const patchToWrite: NotePatch =
+                op.kind === 'editor'
+                  ? op.patch
+                  : op.kind === 'move'
+                    ? { folder_id: op.folderId }
+                    : { is_pinned: op.isPinned };
+              const opBaseRow = op.kind === 'editor' ? op.baseRow : w.baseRow;
+              const opExpectedUpdatedAt = op.kind === 'editor' ? op.expectedUpdatedAt : w.serverUpdatedAt;
               lastBatchSucceeded = false;
 
               let settled = false;
@@ -428,14 +619,25 @@ export const useNoteTaker = (session: Session | null) => {
                   return query.select('*');
                 };
 
-                let { data, error: writeError } = await attemptWrite(patchToWrite, w.serverUpdatedAt);
+                // If content is unverified after a Realtime disconnect, force a server read + 3-way merge
+                // before writing editor fields so we never overwrite remote edits made during the gap.
+                const forceConflictCheck = op.kind === 'editor' && w.contentUnverified;
+                let data: unknown[] | null = null;
+                let writeError: { message: string } | null = null;
+
+                if (!forceConflictCheck) {
+                  const res = await attemptWrite(patchToWrite, opExpectedUpdatedAt);
+                  data = res.data;
+                  writeError = res.error;
+                }
+
                 if (sessionGenRef.current !== gen) {
                   settled = true;
                   batchWaiters.forEach(fn => fn({ ok: false, error: 'Session changed.' }));
                   break;
                 }
 
-                // If 0 rows matched our base revision, check whether the note was deleted or edited remotely.
+                // If 0 rows matched our expected revision (or forced post-reconnect check), reconcile against server.
                 if (!writeError && (!data || data.length === 0)) {
                   const { data: freshRow, error: fetchError } = await supabase
                     .from('notes')
@@ -451,34 +653,39 @@ export const useNoteTaker = (session: Session | null) => {
                   if (fetchError) {
                     writeError = fetchError;
                   } else if (!freshRow) {
-                    w.deleted = true;
-                    w.queuedPatch = null;
+                    w.confirmedDeleted = true;
+                    w.optimisticDeleted = false;
                     w.bufferedRemote = null;
                     w.needsMetadataReconcile = false;
                     w.hasFailedEditorDraft = false;
-                    setStore(curr => removeNoteFromStore(curr, noteId));
+                    updateStoreForOwner(expectedOwnerId, curr => removeNoteFromStore(curr, noteId));
                     settled = true;
                     batchWaiters.forEach(fn => fn({ ok: false, error: 'This note was deleted.' }));
                     continue;
                   } else {
                     const normalizedRemote = normalizeNoteRow(freshRow, w.baseRow ?? undefined);
-                    if (!normalizedRemote || normalizedRemote.contentOmitted) {
-                      if (touchedEditor) w.hasFailedEditorDraft = true;
-                      if (touchedMetadata) w.needsMetadataReconcile = true;
+                    if (!normalizedRemote || normalizedRemote.contentStatus !== 'valid') {
+                      if (normalizedRemote?.contentStatus === 'invalid') {
+                        w.contentInvalid = true;
+                      }
+                      if (op.kind === 'editor') w.hasFailedEditorDraft = true;
+                      else w.needsMetadataReconcile = true;
                       settled = true;
                       batchWaiters.forEach(fn => fn({ ok: false, error: 'Received invalid note data from server.' }));
                       continue;
                     }
                     const remoteNote = normalizedRemote.note;
-                    const mergedPatch = buildConflictMergedPatch(w.baseRow, patchToWrite, remoteNote);
+                    const mergedPatch = buildConflictMergedPatch(opBaseRow, patchToWrite, remoteNote);
                     w.baseRow = remoteNote;
                     w.serverUpdatedAt = remoteNote.updated_at;
+                    w.contentUnverified = false;
+                    w.contentInvalid = false;
 
                     if (Object.keys(mergedPatch).length === 0) {
                       lastCommittedRow = remoteNote;
                       lastBatchSucceeded = true;
-                      if (touchedEditor) w.hasFailedEditorDraft = false;
-                      if (touchedMetadata) w.needsMetadataReconcile = false;
+                      w.needsMetadataReconcile = false;
+                      if (op.kind === 'editor') w.hasFailedEditorDraft = false;
                       settled = true;
                       batchWaiters.forEach(fn => fn({ ok: true, committed: remoteNote }));
                       continue;
@@ -500,15 +707,18 @@ export const useNoteTaker = (session: Session | null) => {
                     ? getErrorMessage(writeError, 'Could not save changes.')
                     : 'Could not save changes because the note was updated elsewhere.';
                   if (writeError) console.error('Error updating note:', writeError.message);
-                  if (touchedEditor) w.hasFailedEditorDraft = true;
-                  if (touchedMetadata) w.needsMetadataReconcile = true;
+                  if (op.kind === 'editor') w.hasFailedEditorDraft = true;
+                  else w.needsMetadataReconcile = true;
                   settled = true;
                   batchWaiters.forEach(fn => fn({ ok: false, error: msg }));
                 } else {
                   const normalizedCommitted = normalizeNoteRow(data[0], w.baseRow ?? undefined);
-                  if (!normalizedCommitted || normalizedCommitted.contentOmitted) {
-                    if (touchedEditor) w.hasFailedEditorDraft = true;
-                    if (touchedMetadata) w.needsMetadataReconcile = true;
+                  if (!normalizedCommitted || normalizedCommitted.contentStatus !== 'valid') {
+                    if (normalizedCommitted?.contentStatus === 'invalid') {
+                      w.contentInvalid = true;
+                    }
+                    if (op.kind === 'editor') w.hasFailedEditorDraft = true;
+                    else w.needsMetadataReconcile = true;
                     settled = true;
                     batchWaiters.forEach(fn => fn({ ok: false, error: 'Received invalid note data from server.' }));
                   } else {
@@ -518,7 +728,9 @@ export const useNoteTaker = (session: Session | null) => {
                     w.serverUpdatedAt = committed.updated_at;
                     w.baseRow = committed;
                     w.needsMetadataReconcile = false;
-                    if (touchedEditor) w.hasFailedEditorDraft = false;
+                    w.contentUnverified = false;
+                    w.contentInvalid = false;
+                    if (op.kind === 'editor') w.hasFailedEditorDraft = false;
                     settled = true;
                     batchWaiters.forEach(fn => fn({ ok: true, committed }));
                   }
@@ -527,8 +739,8 @@ export const useNoteTaker = (session: Session | null) => {
                 if (sessionGenRef.current === gen) {
                   console.error('Unexpected error updating note:', err);
                 }
-                if (touchedEditor) w.hasFailedEditorDraft = true;
-                if (touchedMetadata) w.needsMetadataReconcile = true;
+                if (op.kind === 'editor') w.hasFailedEditorDraft = true;
+                else w.needsMetadataReconcile = true;
                 if (!settled) {
                   batchWaiters.forEach(fn => fn({ ok: false, error: getErrorMessage(err, 'Could not save changes.') }));
                 }
@@ -537,73 +749,79 @@ export const useNoteTaker = (session: Session | null) => {
           } finally {
             w.inFlight = false;
             if (sessionGenRef.current !== gen) {
-              w.queuedPatch = null;
               w.bufferedRemote = null;
               w.needsMetadataReconcile = false;
               w.hasFailedEditorDraft = false;
-              w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'Session changed.' }));
+              rejectPendingOps(w, 'Session changed.');
             } else {
-              if (!w.deleted) {
+              if (!isNoteDeleted(w)) {
                 const buffered = w.bufferedRemote;
                 w.bufferedRemote = null;
                 if (lastBatchSucceeded) {
                   const refRev = lastCommittedRow ? lastCommittedRow.updated_at : w.serverUpdatedAt;
                   if (buffered && (!refRev || compareNoteRevision(buffered.note.updated_at, refRev) > 0)) {
-                    // If the buffered Realtime UPDATE omitted unchanged TOASTed content, preserve our committed content.
                     const mergedBuffered: Note =
                       buffered.contentOmitted && lastCommittedRow
                         ? { ...buffered.note, content: lastCommittedRow.content }
                         : buffered.note;
                     w.serverUpdatedAt = mergedBuffered.updated_at;
                     w.baseRow = mergedBuffered;
-                    if (!w.queuedPatch) {
+                    if (w.pendingOps.length === 0) {
                       if (w.hasFailedEditorDraft) {
-                        setStore(curr =>
-                          patchNoteInStore(curr, noteId, {
-                            folder_id: mergedBuffered.folder_id,
-                            is_pinned: mergedBuffered.is_pinned,
-                          })
+                        updateStoreForOwner(expectedOwnerId, curr =>
+                          curr.notesById[noteId]
+                            ? patchNoteInStore(curr, noteId, {
+                                folder_id: mergedBuffered.folder_id,
+                                is_pinned: mergedBuffered.is_pinned,
+                              })
+                            : upsertNoteInStore(curr, mergedBuffered, { allowInsert: true, enforceRevision: false })
                         );
                       } else {
-                        applyServerNote(mergedBuffered, { allowInsert: true, enforceRevision: false });
+                        applyServerNote(expectedOwnerId, mergedBuffered, { allowInsert: true, enforceRevision: false });
                       }
                     }
-                    if (!storeRef.current.foldersById[mergedBuffered.folder_id]) {
-                      void hydrateFolderFromServer(mergedBuffered.folder_id);
+                    if (!storeRef.current.foldersById[mergedBuffered.folder_id] && !deletedFoldersRef.current.has(mergedBuffered.folder_id)) {
+                      void hydrateFolderFromServer(mergedBuffered.folder_id, expectedOwnerId);
                     }
-                  } else if (lastCommittedRow && !w.queuedPatch) {
+                  } else if (lastCommittedRow && w.pendingOps.length === 0) {
                     if (w.hasFailedEditorDraft) {
-                      setStore(curr =>
-                        patchNoteInStore(curr, noteId, {
-                          folder_id: lastCommittedRow!.folder_id,
-                          is_pinned: lastCommittedRow!.is_pinned,
-                        })
+                      updateStoreForOwner(expectedOwnerId, curr =>
+                        curr.notesById[noteId]
+                          ? patchNoteInStore(curr, noteId, {
+                              folder_id: lastCommittedRow!.folder_id,
+                              is_pinned: lastCommittedRow!.is_pinned,
+                            })
+                          : upsertNoteInStore(curr, lastCommittedRow!, { allowInsert: true, enforceRevision: false })
                       );
                     } else {
-                      applyServerNote(lastCommittedRow, { allowInsert: true, enforceRevision: false });
+                      applyServerNote(expectedOwnerId, lastCommittedRow, { allowInsert: true, enforceRevision: false });
                     }
                   }
                 } else if (
                   buffered &&
                   (!w.serverUpdatedAt || compareNoteRevision(buffered.note.updated_at, w.serverUpdatedAt) > 0)
                 ) {
-                  const mergedBuffered: Note =
-                    buffered.contentOmitted && w.baseRow
-                      ? { ...buffered.note, content: w.baseRow.content }
-                      : buffered.note;
-                  w.serverUpdatedAt = mergedBuffered.updated_at;
-                  w.baseRow = mergedBuffered;
+                  if (buffered.contentOmitted && w.contentUnverified) {
+                    void hydrateNoteFromServer(noteId, expectedOwnerId, buffered.note.updated_at);
+                  } else {
+                    const mergedBuffered: Note =
+                      buffered.contentOmitted && w.baseRow
+                        ? { ...buffered.note, content: w.baseRow.content }
+                        : buffered.note;
+                    w.serverUpdatedAt = mergedBuffered.updated_at;
+                    w.baseRow = mergedBuffered;
+                  }
                 }
 
-                // If any move/pin failed and no newer write is queued, reconcile authoritative metadata cleanly.
-                if (w.needsMetadataReconcile && !w.queuedPatch) {
-                  w.needsMetadataReconcile = false;
+                // Keep `needsMetadataReconcile` set until reconciliation actually applies an authoritative result.
+                if (w.needsMetadataReconcile && w.pendingOps.length === 0 && !w.reconcileInFlight) {
+                  w.reconcileInFlight = true;
                   const reconcileSeq = ++w.reconcileSeq;
-                  void reconcileNoteMetadataFromServer(noteId, gen, reconcileSeq);
+                  void reconcileNoteMetadataFromServer(noteId, expectedOwnerId, gen, reconcileSeq);
                 }
               }
-              if (w.deleted && w.waiters.length > 0) {
-                w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'This note was deleted.' }));
+              if (isNoteDeleted(w) && w.pendingOps.length > 0) {
+                rejectPendingOps(w, 'This note was deleted.');
               }
             }
           }
@@ -612,22 +830,96 @@ export const useNoteTaker = (session: Session | null) => {
         void drain();
       });
     },
-    [applyServerNote, getNoteWrite, hydrateFolderFromServer, reconcileNoteMetadataFromServer]
+    [
+      applyServerNote,
+      getNoteWrite,
+      hydrateFolderFromServer,
+      hydrateNoteFromServer,
+      reconcileNoteMetadataFromServer,
+      updateStoreForOwner,
+    ]
   );
 
-  // Initial fetch + reset on account change
+  const applyHydratedSnapshot = useCallback(
+    (
+      expectedOwnerId: string,
+      hydrated: HydratedStoreResult,
+      opts: { pruneMissing: boolean }
+    ) => {
+      const invalidSet = new Set(hydrated.invalidContentNoteIds);
+      for (const n of Object.values(hydrated.store.notesById)) {
+        const w = getNoteWrite(n.id);
+        if (isNoteDeleted(w) || deletedFoldersRef.current.has(n.folder_id)) continue;
+
+        if (invalidSet.has(n.id)) {
+          w.contentInvalid = true;
+        } else {
+          w.contentInvalid = false;
+          w.contentUnverified = false;
+        }
+
+        if (!w.serverUpdatedAt || compareNoteRevision(n.updated_at, w.serverUpdatedAt) >= 0) {
+          w.serverUpdatedAt = n.updated_at;
+          w.baseRow = n;
+        }
+      }
+
+      if (opts.pruneMissing) {
+        for (const [id, w] of noteWrites.current.entries()) {
+          if (!Object.prototype.hasOwnProperty.call(hydrated.store.notesById, id)) {
+            if (!w.inFlight && w.pendingOps.length === 0) {
+              w.confirmedDeleted = true;
+              w.optimisticDeleted = false;
+            }
+          }
+        }
+      }
+
+      updateStoreForOwner(expectedOwnerId, curr =>
+        mergeSnapshotIntoStore(curr, hydrated.store, {
+          deletedFolderIds: deletedFoldersRef.current,
+          isNoteDeleted: noteId => {
+            const w = noteWrites.current.get(noteId);
+            return Boolean(w && isNoteDeleted(w));
+          },
+          isNoteLocallyDirty: noteId => {
+            const w = noteWrites.current.get(noteId);
+            return Boolean(w && (w.inFlight || w.pendingOps.length > 0));
+          },
+          hasFailedEditorDraft: noteId => {
+            const w = noteWrites.current.get(noteId);
+            return Boolean(w && w.hasFailedEditorDraft);
+          },
+          pruneMissing: opts.pruneMissing,
+          isNoteAuthoritativelyNewer: (noteId, snapUpdatedAt) => {
+            const w = noteWrites.current.get(noteId);
+            return Boolean(w?.serverUpdatedAt && compareNoteRevision(w.serverUpdatedAt, snapUpdatedAt) > 0);
+          },
+        })
+      );
+    },
+    [getNoteWrite, updateStoreForOwner]
+  );
+
+  // Initial fetch + synchronous account reset
   useEffect(() => {
     const gen = ++sessionGenRef.current;
     hasHydratedOrderRef.current = false;
     folderWrites.current.clear();
     noteWrites.current.clear();
     hydratingNotesRef.current.clear();
+    pendingHydrationMaxRevRef.current.clear();
     hydratingFoldersRef.current.clear();
+    pendingFolderRehydrateRef.current.clear();
     deletedFoldersRef.current.clear();
     folderEventSeqRef.current.clear();
 
-    if (!user) {
-      setStore(EMPTY_NOTE_STORE);
+    // Immediately bind store state to the current owner with an empty snapshot so previous-account
+    // data can never stay visible or merge with the new account even if the fetch fails.
+    setStoreState({ ownerId: userId, store: EMPTY_NOTE_STORE });
+
+    if (!user || !userId) {
+      setError(null);
       setLoading(false);
       return;
     }
@@ -640,29 +932,17 @@ export const useNoteTaker = (session: Session | null) => {
         const loaded = await fetchNormalizedStore(user);
         if (cancelled || sessionGenRef.current !== gen) return;
 
-        const seedNoteState = (nextStore: NormalizedNoteStore) => {
-          for (const n of Object.values(nextStore.notesById)) {
-            const w = getNoteWrite(n.id);
-            if (!w.serverUpdatedAt || compareNoteRevision(n.updated_at, w.serverUpdatedAt) >= 0) {
-              w.serverUpdatedAt = n.updated_at;
-              w.baseRow = n;
-            }
-          }
-        };
-
-        if (loaded.folderOrder.length === 0) {
+        if (loaded.store.folderOrder.length === 0 && storeRef.current.folderOrder.length === 0) {
           await createQuickNotesFolder(user.id);
           if (cancelled || sessionGenRef.current !== gen) return;
           const reloaded = await fetchNormalizedStore(user);
           if (!cancelled && sessionGenRef.current === gen) {
-            seedNoteState(reloaded);
+            applyHydratedSnapshot(userId, reloaded, { pruneMissing: false });
             hasHydratedOrderRef.current = true;
-            setStore(reloaded);
           }
         } else {
-          seedNoteState(loaded);
+          applyHydratedSnapshot(userId, loaded, { pruneMissing: false });
           hasHydratedOrderRef.current = true;
-          setStore(loaded);
         }
       } catch (err) {
         if (cancelled || sessionGenRef.current !== gen) return;
@@ -685,7 +965,7 @@ export const useNoteTaker = (session: Session | null) => {
       cancelled = true;
       sessionGenRef.current += 1;
     };
-  }, [userId, getNoteWrite]);
+  }, [userId, applyHydratedSnapshot]);
 
   const accessToken = session?.access_token ?? null;
   const accessTokenRef = useRef<string | null>(accessToken);
@@ -697,10 +977,14 @@ export const useNoteTaker = (session: Session | null) => {
     }
   }, [accessToken]);
 
-  // Realtime subscription
+  // Realtime subscription with reconnect reconciliation
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !user) return;
     let active = true;
+    const gen = sessionGenRef.current;
+    let hasSubscribedOnce = false;
+    let needsReconnectRefresh = false;
+
     if (accessTokenRef.current) {
       supabase.realtime.setAuth(accessTokenRef.current);
     }
@@ -708,33 +992,35 @@ export const useNoteTaker = (session: Session | null) => {
     const applyNoteDeletion = (deletedId: string | undefined) => {
       if (!deletedId) return;
       const w = getNoteWrite(deletedId);
-      w.deleted = true;
-      w.queuedPatch = null;
+      w.confirmedDeleted = true;
+      w.optimisticDeleted = false;
       w.bufferedRemote = null;
-      w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'This note was deleted.' }));
-      setStore(curr => removeNoteFromStore(curr, deletedId));
+      w.needsMetadataReconcile = false;
+      w.hasFailedEditorDraft = false;
+      pendingHydrationMaxRevRef.current.delete(deletedId);
+      rejectPendingOps(w, 'This note was deleted.');
+      updateStoreForOwner(userId, curr => removeNoteFromStore(curr, deletedId));
     };
 
     const applyFolderDeletion = (deletedId: string | undefined) => {
       if (!deletedId) return;
       deletedFoldersRef.current.add(deletedId);
+      pendingFolderRehydrateRef.current.delete(deletedId);
       folderEventSeqRef.current.set(deletedId, (folderEventSeqRef.current.get(deletedId) ?? 0) + 1);
 
-      // Do NOT tombstone notes solely from stale UI folder_id: a note with an in-flight save or
-      // buffered move to another folder may have survived on the server. Postgres emits individual
-      // `delete_events` rows (`entity_type: 'note'`) for every cascaded note deletion, and any
-      // in-flight write resolves its own survival/deletion authoritatively against the server.
-      setStore(curr => removeFolderFromStore(curr, deletedId));
+      // Do NOT tombstone notes solely from stale UI folder_id: Postgres emits individual
+      // `delete_events` rows (`entity_type: 'note'`) for cascaded note deletions, while surviving
+      // notes moved elsewhere reconcile authoritatively on their own write/hydration lifecycle.
+      updateStoreForOwner(userId, curr => removeFolderFromStore(curr, deletedId));
     };
 
     const handleDbChange = (payload: RealtimePostgresChangesPayload<Record<string, unknown>>) => {
-      if (!active) return;
+      if (!active || sessionGenRef.current !== gen) return;
       try {
         const { eventType, table } = payload;
         const newRecord = 'new' in payload ? (payload.new as Record<string, unknown> | undefined) : undefined;
         const oldRecord = 'old' in payload ? (payload.old as Record<string, unknown> | undefined) : undefined;
 
-        // RLS-enforced delete notifications delivered through public.delete_events
         if (table === 'delete_events' && eventType === 'INSERT' && newRecord) {
           const entityType = newRecord.entity_type;
           const entityId = typeof newRecord.entity_id === 'string' ? newRecord.entity_id : undefined;
@@ -752,45 +1038,54 @@ export const useNoteTaker = (session: Session | null) => {
             if (!noteId) return;
 
             const w = getNoteWrite(noteId);
-            if (w.deleted) return;
+            if (isNoteDeleted(w)) return;
 
             // Normalize strictly against authoritative server rows ONLY (w.bufferedRemote / w.baseRow),
             // never against optimistic store state, so an unsaved failed draft can never contaminate w.baseRow.
             const authoritativeBase: Note | undefined =
-              (w.inFlight || w.queuedPatch
+              (w.inFlight || w.pendingOps.length > 0
                 ? (w.bufferedRemote?.note ?? w.baseRow)
                 : w.baseRow) ?? undefined;
 
             const normalized = normalizeNoteRow(newRecord, authoritativeBase);
             if (!normalized) return;
 
-            const { note: incomingNote, contentOmitted, needsHydration } = normalized;
+            const { note: incomingNote, contentStatus, contentOmitted, needsHydration } = normalized;
 
-            // Never insert an unhydrated empty-content shell for a note without an authoritative server baseline:
-            // fetch the complete row from Supabase first so editing can never overwrite server content.
-            if (!authoritativeBase && (contentOmitted || needsHydration)) {
-              void hydrateNoteFromServer(noteId);
-              if (!storeRef.current.foldersById[incomingNote.folder_id]) {
-                void hydrateFolderFromServer(incomingNote.folder_id);
+            // Never insert an unhydrated empty-content shell or advance revision over unverified post-disconnect
+            // content: fetch the complete authoritative row from Supabase first.
+            if (
+              (!authoritativeBase && (contentOmitted || needsHydration)) ||
+              contentStatus === 'invalid' ||
+              (contentOmitted && w.contentUnverified)
+            ) {
+              void hydrateNoteFromServer(noteId, userId, incomingNote.updated_at);
+              if (!storeRef.current.foldersById[incomingNote.folder_id] && !deletedFoldersRef.current.has(incomingNote.folder_id)) {
+                void hydrateFolderFromServer(incomingNote.folder_id, userId);
               }
               return;
             }
 
+            if (contentStatus === 'valid') {
+              w.contentUnverified = false;
+              w.contentInvalid = false;
+            }
+
             if (eventType === 'INSERT') {
-              if (!w.inFlight && !w.queuedPatch) {
+              if (!w.inFlight && w.pendingOps.length === 0) {
                 if (!w.serverUpdatedAt || compareNoteRevision(incomingNote.updated_at, w.serverUpdatedAt) >= 0) {
                   w.serverUpdatedAt = incomingNote.updated_at;
                   w.baseRow = incomingNote;
                 }
                 if (w.hasFailedEditorDraft) {
-                  setStore(curr =>
+                  updateStoreForOwner(userId, curr =>
                     patchNoteInStore(curr, noteId, {
                       folder_id: incomingNote.folder_id,
                       is_pinned: incomingNote.is_pinned,
                     })
                   );
                 } else {
-                  applyServerNote(incomingNote, { allowInsert: true, enforceRevision: true });
+                  applyServerNote(userId, incomingNote, { allowInsert: true, enforceRevision: true });
                 }
               } else if (
                 !w.bufferedRemote ||
@@ -802,7 +1097,7 @@ export const useNoteTaker = (session: Session | null) => {
               }
             } else {
               // UPDATE
-              if (w.inFlight || w.queuedPatch) {
+              if (w.inFlight || w.pendingOps.length > 0) {
                 if (
                   !w.bufferedRemote ||
                   compareNoteRevision(incomingNote.updated_at, w.bufferedRemote.note.updated_at) >= 0
@@ -819,19 +1114,19 @@ export const useNoteTaker = (session: Session | null) => {
               w.serverUpdatedAt = incomingNote.updated_at;
               w.baseRow = incomingNote;
               if (w.hasFailedEditorDraft) {
-                setStore(curr =>
+                updateStoreForOwner(userId, curr =>
                   patchNoteInStore(curr, noteId, {
                     folder_id: incomingNote.folder_id,
                     is_pinned: incomingNote.is_pinned,
                   })
                 );
               } else {
-                applyServerNote(incomingNote, { allowInsert: true, enforceRevision: true });
+                applyServerNote(userId, incomingNote, { allowInsert: true, enforceRevision: true });
               }
             }
 
-            if (!storeRef.current.foldersById[incomingNote.folder_id]) {
-              void hydrateFolderFromServer(incomingNote.folder_id);
+            if (!storeRef.current.foldersById[incomingNote.folder_id] && !deletedFoldersRef.current.has(incomingNote.folder_id)) {
+              void hydrateFolderFromServer(incomingNote.folder_id, userId);
             }
             return;
           }
@@ -847,7 +1142,7 @@ export const useNoteTaker = (session: Session | null) => {
         if (table === 'folders') {
           if ((eventType === 'INSERT' || eventType === 'UPDATE') && newRecord) {
             const folderId = typeof newRecord.id === 'string' ? newRecord.id : '';
-            if (!folderId) return;
+            if (!folderId || deletedFoldersRef.current.has(folderId)) return;
 
             if (eventType === 'UPDATE') {
               const writes = folderWrites.current.get(folderId);
@@ -859,11 +1154,13 @@ export const useNoteTaker = (session: Session | null) => {
             if (!normalized) return;
 
             if (normalized.needsHydration) {
-              void hydrateFolderFromServer(folderId);
+              void hydrateFolderFromServer(folderId, userId);
               return;
             }
 
-            setStore(curr => upsertFolderInStore(curr, normalized.folder, { prependIfNew: true }));
+            updateStoreForOwner(userId, curr =>
+              upsertFolderInStore(curr, normalized.folder, { prependIfNew: true })
+            );
             return;
           }
 
@@ -885,16 +1182,48 @@ export const useNoteTaker = (session: Session | null) => {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'folders', filter: userFilter }, handleDbChange)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'folders', filter: userFilter }, handleDbChange)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'delete_events', filter: userFilter }, handleDbChange)
-      .subscribe();
+      .subscribe(status => {
+        if (!active || sessionGenRef.current !== gen) return;
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          needsReconnectRefresh = true;
+          for (const w of noteWrites.current.values()) {
+            w.contentUnverified = true;
+          }
+        } else if (status === 'SUBSCRIBED') {
+          if (hasSubscribedOnce || needsReconnectRefresh) {
+            needsReconnectRefresh = false;
+            void fetchNormalizedStore(user)
+              .then(reloaded => {
+                if (!active || sessionGenRef.current !== gen) return;
+                applyHydratedSnapshot(userId, reloaded, { pruneMissing: true });
+              })
+              .catch(err => {
+                if (active && sessionGenRef.current === gen) {
+                  console.error('Failed to refresh notes after Realtime reconnect:', err);
+                }
+              });
+          }
+          hasSubscribedOnce = true;
+        }
+      });
 
     return () => {
       active = false;
       supabase.removeChannel(channel);
     };
-  }, [userId, getNoteWrite, applyServerNote, hydrateFolderFromServer, hydrateNoteFromServer]);
+  }, [
+    userId,
+    user,
+    applyHydratedSnapshot,
+    applyServerNote,
+    getNoteWrite,
+    hydrateFolderFromServer,
+    hydrateNoteFromServer,
+    updateStoreForOwner,
+  ]);
 
   const addFolder = useCallback(async (name: string): Promise<string | null> => {
-    if (!user) return 'You must be signed in to create a notebook.';
+    if (!user || !userId) return 'You must be signed in to create a notebook.';
     const trimmed = name.trim();
     if (!trimmed) return 'Notebook name cannot be empty.';
     const gen = sessionGenRef.current;
@@ -916,8 +1245,10 @@ export const useNoteTaker = (session: Session | null) => {
 
       if (data) {
         const normalized = normalizeFolderRow(data);
-        if (normalized) {
-          setStore(curr => upsertFolderInStore(curr, normalized.folder, { prependIfNew: true }));
+        if (normalized && !normalized.needsHydration) {
+          updateStoreForOwner(userId, curr =>
+            upsertFolderInStore(curr, normalized.folder, { prependIfNew: true })
+          );
         }
       }
       return null;
@@ -926,39 +1257,48 @@ export const useNoteTaker = (session: Session | null) => {
       console.error('Unexpected error adding folder:', err);
       return `Could not create notebook: ${getErrorMessage(err, 'Please try again.')}`;
     }
-  }, [user]);
+  }, [user, userId, updateStoreForOwner]);
 
   const deleteFolder = useCallback(async (folderId: string): Promise<string | null> => {
     const gen = sessionGenRef.current;
+    const owner = userId;
     const originalFolder = storeRef.current.foldersById[folderId];
     const originalNotes = Object.values(storeRef.current.notesById).filter(n => n.folder_id === folderId);
-    const affectedNoteIds = originalNotes.map(n => n.id);
-    const tombstonedIds: string[] = [];
+    const optimisticTombstonedIds: string[] = [];
 
     deletedFoldersRef.current.add(folderId);
+    pendingFolderRehydrateRef.current.delete(folderId);
     folderEventSeqRef.current.set(folderId, (folderEventSeqRef.current.get(folderId) ?? 0) + 1);
 
-    affectedNoteIds.forEach(id => {
-      const w = getNoteWrite(id);
-      // Do not tombstone notes actively moving to or buffered in another folder — let the server decide survival.
-      const movedElsewhere =
-        (w.bufferedRemote && w.bufferedRemote.note.folder_id !== folderId) ||
-        (w.queuedPatch?.folder_id && w.queuedPatch.folder_id !== folderId);
-      if (movedElsewhere) return;
-      w.deleted = true;
-      w.queuedPatch = null;
+    for (const note of originalNotes) {
+      const w = getNoteWrite(note.id);
+      // Only optimistically tombstone notes that were authoritatively in this folder on the server
+      // and have NO active/pending write or buffered move elsewhere; otherwise let the server decide survival.
+      const hasActiveOrMovedElsewhere =
+        w.inFlight ||
+        w.pendingOps.length > 0 ||
+        (w.baseRow && w.baseRow.folder_id !== folderId) ||
+        (w.bufferedRemote && w.bufferedRemote.note.folder_id !== folderId);
+      if (hasActiveOrMovedElsewhere) continue;
+      w.optimisticDeleted = true;
       w.bufferedRemote = null;
-      w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'This notebook was deleted.' }));
-      tombstonedIds.push(id);
-    });
+      optimisticTombstonedIds.push(note.id);
+    }
 
-    setStore(curr => removeFolderFromStore(curr, folderId));
+    updateStoreForOwner(owner, curr => removeFolderFromStore(curr, folderId));
 
     try {
       // public.notes.folder_id has ON DELETE CASCADE, so deleting the folder removes both atomically.
       const { error: folderError } = await supabase.from('folders').delete().eq('id', folderId);
       if (sessionGenRef.current !== gen) return null;
-      if (!folderError) return null;
+      if (!folderError) {
+        optimisticTombstonedIds.forEach(id => {
+          const w = getNoteWrite(id);
+          w.confirmedDeleted = true;
+          w.optimisticDeleted = false;
+        });
+        return null;
+      }
 
       console.error('Error deleting folder:', folderError.message);
       try {
@@ -972,17 +1312,23 @@ export const useNoteTaker = (session: Session | null) => {
             deletedFoldersRef.current.delete(folderId);
             const normalizedFolder = normalizeFolderRow(folderRes.data, originalFolder);
             const liveNotes = (Array.isArray(notesRes.data) ? notesRes.data : [])
-              .map(raw => normalizeNoteRow(raw)?.note)
-              .filter((n): n is Note => Boolean(n));
+              .map(raw => normalizeNoteRow(raw))
+              .filter((r): r is NonNullable<typeof r> => Boolean(r && r.contentStatus === 'valid'))
+              .map(r => r.note);
             const liveIds = new Set(liveNotes.map(n => n.id));
-            tombstonedIds.forEach(id => {
-              if (liveIds.has(id)) getNoteWrite(id).deleted = false;
+            optimisticTombstonedIds.forEach(id => {
+              const w = getNoteWrite(id);
+              if (liveIds.has(id) && !w.confirmedDeleted) {
+                w.optimisticDeleted = false;
+              }
             });
-            if (normalizedFolder) {
-              setStore(curr => {
+            if (normalizedFolder && !normalizedFolder.needsHydration) {
+              updateStoreForOwner(owner, curr => {
                 let next = upsertFolderInStore(curr, normalizedFolder.folder, { prependIfNew: true });
                 for (const note of liveNotes) {
-                  next = upsertNoteInStore(next, note, { allowInsert: true, enforceRevision: false });
+                  if (!getNoteWrite(note.id).confirmedDeleted) {
+                    next = upsertNoteInStore(next, note, { allowInsert: true, enforceRevision: false });
+                  }
                 }
                 return next;
               });
@@ -998,13 +1344,16 @@ export const useNoteTaker = (session: Session | null) => {
       if (sessionGenRef.current !== gen) return null;
       if (originalFolder) {
         deletedFoldersRef.current.delete(folderId);
-        tombstonedIds.forEach(id => {
-          getNoteWrite(id).deleted = false;
+        optimisticTombstonedIds.forEach(id => {
+          const w = getNoteWrite(id);
+          if (!w.confirmedDeleted) w.optimisticDeleted = false;
         });
-        setStore(curr => {
+        updateStoreForOwner(owner, curr => {
           let next = upsertFolderInStore(curr, originalFolder, { prependIfNew: true });
           for (const note of originalNotes) {
-            next = upsertNoteInStore(next, note, { allowInsert: true, enforceRevision: false });
+            if (!getNoteWrite(note.id).confirmedDeleted) {
+              next = upsertNoteInStore(next, note, { allowInsert: true, enforceRevision: false });
+            }
           }
           return next;
         });
@@ -1015,24 +1364,28 @@ export const useNoteTaker = (session: Session | null) => {
       console.error('Unexpected error deleting folder:', err);
       if (originalFolder) {
         deletedFoldersRef.current.delete(folderId);
-        tombstonedIds.forEach(id => {
-          getNoteWrite(id).deleted = false;
+        optimisticTombstonedIds.forEach(id => {
+          const w = getNoteWrite(id);
+          if (!w.confirmedDeleted) w.optimisticDeleted = false;
         });
-        setStore(curr => {
+        updateStoreForOwner(owner, curr => {
           let next = upsertFolderInStore(curr, originalFolder, { prependIfNew: true });
           for (const note of originalNotes) {
-            next = upsertNoteInStore(next, note, { allowInsert: true, enforceRevision: false });
+            if (!getNoteWrite(note.id).confirmedDeleted) {
+              next = upsertNoteInStore(next, note, { allowInsert: true, enforceRevision: false });
+            }
           }
           return next;
         });
       }
       return `Could not delete notebook: ${getErrorMessage(err, 'Please try again.')}`;
     }
-  }, [getNoteWrite]);
+  }, [userId, getNoteWrite, updateStoreForOwner]);
 
   const updateFolder = useCallback(
     async (folderId: string, updates: Partial<Pick<Folder, 'name' | 'color_index'>>): Promise<string | null> => {
       const gen = sessionGenRef.current;
+      const owner = userId;
       const sanitizedUpdates: Partial<Pick<FolderRecord, 'name' | 'color_index'>> = {};
       if (typeof updates.name === 'string') {
         const trimmed = updates.name.trim();
@@ -1062,7 +1415,7 @@ export const useNoteTaker = (session: Session | null) => {
       writes.pending += 1;
       writes.seq += 1;
 
-      setStore(curr => patchFolderInStore(curr, folderId, sanitizedUpdates));
+      updateStoreForOwner(owner, curr => patchFolderInStore(curr, folderId, sanitizedUpdates));
 
       let updateError: { code?: string; message: string } | null = null;
       try {
@@ -1106,13 +1459,13 @@ export const useNoteTaker = (session: Session | null) => {
                 ? writes.baseline
                 : null;
           if (fresh && writes.seq === seq && writes.remoteSeq === remoteSeq) {
-            setStore(curr => patchFolderInStore(curr, folderId, fresh));
+            updateStoreForOwner(owner, curr => patchFolderInStore(curr, folderId, fresh));
           }
         } catch (reconcileErr) {
           if (sessionGenRef.current !== gen) return null;
           console.error('Failed to reconcile updated folder:', reconcileErr);
           if (writes.baseline && writes.seq === seq && writes.remoteSeq === remoteSeq) {
-            setStore(curr => patchFolderInStore(curr, folderId, writes.baseline!));
+            updateStoreForOwner(owner, curr => patchFolderInStore(curr, folderId, writes.baseline!));
           }
         }
       }
@@ -1122,16 +1475,19 @@ export const useNoteTaker = (session: Session | null) => {
         ? `You already have a notebook named "${sanitizedUpdates.name}".`
         : `Could not update notebook: ${updateError.message}`;
     },
-    []
+    [userId, updateStoreForOwner]
   );
 
-  const reorderFolders = useCallback((reorderedFolders: Folder[]) => {
-    const orderedIds = reorderedFolders.map(f => f.id);
-    setStore(curr => reorderFoldersInStore(curr, orderedIds));
-  }, []);
+  const reorderFolders = useCallback(
+    (reorderedFolders: Folder[]) => {
+      const orderedIds = reorderedFolders.map(f => f.id);
+      updateStoreForOwner(userId, curr => reorderFoldersInStore(curr, orderedIds));
+    },
+    [userId, updateStoreForOwner]
+  );
 
   const addNote = useCallback(async (folderId?: string): Promise<{ note: Note; folderId: string } | null> => {
-    if (!user) return null;
+    if (!user || !userId) return null;
     const gen = sessionGenRef.current;
     const currentOrder = storeRef.current.folderOrder;
     const targetFolderId =
@@ -1181,14 +1537,18 @@ export const useNoteTaker = (session: Session | null) => {
       }
 
       const normalized = normalizeNoteRow(data);
-      if (!normalized) return null;
+      if (!normalized || normalized.contentStatus !== 'valid') return null;
       const newNote = normalized.note;
 
       const w = getNoteWrite(newNote.id);
       w.serverUpdatedAt = newNote.updated_at;
       w.baseRow = newNote;
+      w.contentUnverified = false;
+      w.contentInvalid = false;
 
-      setStore(curr => upsertNoteInStore(curr, newNote, { allowInsert: true, enforceRevision: false }));
+      updateStoreForOwner(userId, curr =>
+        upsertNoteInStore(curr, newNote, { allowInsert: true, enforceRevision: false })
+      );
       return { note: newNote, folderId: targetFolderId };
     } catch (err) {
       if (sessionGenRef.current === gen) {
@@ -1196,51 +1556,104 @@ export const useNoteTaker = (session: Session | null) => {
       }
       return null;
     }
-  }, [user, getNoteWrite]);
+  }, [user, userId, getNoteWrite, updateStoreForOwner]);
 
   const deleteNote = useCallback(async (_folderId: string, noteId: string): Promise<string | null> => {
     const gen = sessionGenRef.current;
+    const owner = userId;
     const originalNote = storeRef.current.notesById[noteId];
     const w = getNoteWrite(noteId);
-    w.deleted = true;
-    w.queuedPatch = null;
+    w.optimisticDeleted = true;
     w.bufferedRemote = null;
-    w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'This note was deleted.' }));
+    w.needsMetadataReconcile = false;
+    pendingHydrationMaxRevRef.current.delete(noteId);
+    rejectPendingOps(w, 'This note was deleted.');
 
-    setStore(curr => removeNoteFromStore(curr, noteId));
+    updateStoreForOwner(owner, curr => removeNoteFromStore(curr, noteId));
+
+    const reconcileFailedDelete = async (failureMessage: string): Promise<string | null> => {
+      if (sessionGenRef.current !== gen) return null;
+      // If Realtime already confirmed the server deleted this note, do NOT resurrect it.
+      if (w.confirmedDeleted) return null;
+
+      try {
+        const { data, error: fetchError } = await supabase
+          .from('notes')
+          .select('*')
+          .eq('id', noteId)
+          .maybeSingle();
+        if (sessionGenRef.current !== gen) return null;
+        if (w.confirmedDeleted) return null;
+
+        if (!fetchError) {
+          if (!data) {
+            w.confirmedDeleted = true;
+            w.optimisticDeleted = false;
+            return null;
+          }
+          const normalized = normalizeNoteRow(data, w.baseRow ?? originalNote);
+          w.optimisticDeleted = false;
+          if (normalized && normalized.contentStatus === 'valid') {
+            w.serverUpdatedAt = normalized.note.updated_at;
+            w.baseRow = normalized.note;
+            updateStoreForOwner(owner, curr =>
+              upsertNoteInStore(curr, normalized.note, { allowInsert: true, enforceRevision: false })
+            );
+          } else if (originalNote) {
+            updateStoreForOwner(owner, curr =>
+              upsertNoteInStore(curr, originalNote, { allowInsert: true, enforceRevision: false })
+            );
+          }
+          return failureMessage;
+        }
+      } catch {
+        if (sessionGenRef.current !== gen) return null;
+      }
+
+      if (!w.confirmedDeleted) {
+        w.optimisticDeleted = false;
+        if (originalNote) {
+          updateStoreForOwner(owner, curr =>
+            upsertNoteInStore(curr, originalNote, { allowInsert: true, enforceRevision: false })
+          );
+        }
+      }
+      return failureMessage;
+    };
 
     try {
       const { error: deleteError } = await supabase.from('notes').delete().eq('id', noteId);
       if (sessionGenRef.current !== gen) return null;
-      if (!deleteError) return null;
+      if (!deleteError) {
+        w.confirmedDeleted = true;
+        w.optimisticDeleted = false;
+        return null;
+      }
 
       console.error('Error deleting note:', deleteError.message);
-      w.deleted = false;
-      if (originalNote) {
-        setStore(curr => upsertNoteInStore(curr, originalNote, { allowInsert: true, enforceRevision: false }));
-      }
-      return `Could not delete note: ${deleteError.message}`;
+      return await reconcileFailedDelete(`Could not delete note: ${deleteError.message}`);
     } catch (err) {
       if (sessionGenRef.current !== gen) return null;
       console.error('Unexpected error deleting note:', err);
-      w.deleted = false;
-      if (originalNote) {
-        setStore(curr => upsertNoteInStore(curr, originalNote, { allowInsert: true, enforceRevision: false }));
-      }
-      return `Could not delete note: ${getErrorMessage(err, 'Please try again.')}`;
+      return await reconcileFailedDelete(`Could not delete note: ${getErrorMessage(err, 'Please try again.')}`);
     }
-  }, [getNoteWrite]);
+  }, [userId, getNoteWrite, updateStoreForOwner]);
 
   const updateNote = useCallback(async (_folderId: string, updatedNote: Note): Promise<boolean> => {
     const noteId = updatedNote.id;
+    const owner = userId;
     const w = getNoteWrite(noteId);
     const existingLocal = storeRef.current.notesById[noteId];
-    if (w.deleted || !existingLocal) {
+    if (isNoteDeleted(w) || !existingLocal) {
       return false;
     }
 
-    // Editor saves ONLY editor-owned fields so concurrent moves/pins can never be reverted by stale editor state.
-    const editorPatch: NotePatch = {
+    const existingEditorOp = w.pendingOps.find(
+      (op): op is Extract<PendingNoteOp, { kind: 'editor' }> => op.kind === 'editor'
+    );
+    const baseForDiff = existingEditorOp?.baseRow ?? w.baseRow ?? existingLocal;
+
+    const candidateFields: NotePatch = {
       title: updatedNote.title,
       content: Array.isArray(updatedNote.content) ? updatedNote.content : existingLocal.content,
       paper_style: updatedNote.paper_style,
@@ -1248,43 +1661,77 @@ export const useNoteTaker = (session: Session | null) => {
       font_size: updatedNote.font_size,
     };
 
-    setStore(curr =>
+    // Never allow fallback content from a malformed REST row to be persisted over server data.
+    if (w.contentInvalid) {
+      void hydrateNoteFromServer(noteId, owner);
+      return false;
+    }
+
+    // Only queue editor fields that actually changed vs the editor's baseline (or current in-flight optimistic value)
+    // so a queued title/style edit can never overwrite another device's newer body content after a concurrent move.
+    const dirtyPatch: NotePatch = {};
+    for (const field of EDITOR_NOTE_FIELDS) {
+      const differsFromBase = JSON.stringify(candidateFields[field]) !== JSON.stringify(baseForDiff[field]);
+      const differsFromLocal =
+        (w.inFlight || Boolean(existingEditorOp)) &&
+        JSON.stringify(candidateFields[field]) !== JSON.stringify(existingLocal[field]);
+      if (differsFromBase || differsFromLocal) {
+        (dirtyPatch as Record<string, unknown>)[field] = candidateFields[field];
+      }
+    }
+
+    if (Object.keys(dirtyPatch).length === 0) {
+      return true;
+    }
+
+    updateStoreForOwner(owner, curr =>
       patchNoteInStore(curr, noteId, {
-        ...editorPatch,
+        ...dirtyPatch,
         updated_at: new Date().toISOString(),
       })
     );
 
-    const result = await enqueueNotePatch(noteId, editorPatch);
+    const result = await enqueueNoteOp(noteId, owner, {
+      kind: 'editor',
+      patch: dirtyPatch,
+      baseRow: baseForDiff,
+      expectedUpdatedAt: existingEditorOp?.expectedUpdatedAt ?? w.serverUpdatedAt,
+      waiters: [],
+    });
     return result.ok;
-  }, [enqueueNotePatch, getNoteWrite]);
+  }, [userId, enqueueNoteOp, getNoteWrite, hydrateNoteFromServer, updateStoreForOwner]);
 
   const togglePinNote = useCallback(async (_folderId: string, noteId: string): Promise<string | null> => {
     const gen = sessionGenRef.current;
+    const owner = userId;
     const existing = storeRef.current.notesById[noteId];
     const w = getNoteWrite(noteId);
-    if (!existing || w.deleted) return null;
+    if (!existing || isNoteDeleted(w)) return null;
 
     const nextPinned = !Boolean(existing.is_pinned);
-    setStore(curr => patchNoteInStore(curr, noteId, { is_pinned: nextPinned }));
+    updateStoreForOwner(owner, curr => patchNoteInStore(curr, noteId, { is_pinned: nextPinned }));
 
-    const result = await enqueueNotePatch(noteId, { is_pinned: nextPinned });
-    if (sessionGenRef.current !== gen) return null;
-    if (result.ok) return null;
+    const result = await enqueueNoteOp(noteId, owner, {
+      kind: 'pin',
+      isPinned: nextPinned,
+      waiters: [],
+    });
+    if (sessionGenRef.current !== gen || result.ok || result.superseded) return null;
 
     return result.error || 'Could not update pin status.';
-  }, [enqueueNotePatch, getNoteWrite]);
+  }, [userId, enqueueNoteOp, getNoteWrite, updateStoreForOwner]);
 
   const moveNote = useCallback(
     async (noteId: string, _sourceFolderId: string | null, destinationFolderId: string): Promise<MoveNoteResult> => {
       const gen = sessionGenRef.current;
+      const owner = userId;
       const existing = storeRef.current.notesById[noteId];
       if (!existing) {
         return { moved: false, error: null };
       }
 
       const w = getNoteWrite(noteId);
-      if (w.deleted) {
+      if (isNoteDeleted(w)) {
         return { moved: false, error: 'This note was deleted.' };
       }
 
@@ -1297,15 +1744,19 @@ export const useNoteTaker = (session: Session | null) => {
       }
 
       // Instant optimistic move — touches only folder_id + updated_at, preserving full content.
-      setStore(curr =>
+      updateStoreForOwner(owner, curr =>
         patchNoteInStore(curr, noteId, {
           folder_id: destinationFolderId,
           updated_at: new Date().toISOString(),
         })
       );
 
-      const result = await enqueueNotePatch(noteId, { folder_id: destinationFolderId });
-      if (sessionGenRef.current !== gen) {
+      const result = await enqueueNoteOp(noteId, owner, {
+        kind: 'move',
+        folderId: destinationFolderId,
+        waiters: [],
+      });
+      if (sessionGenRef.current !== gen || result.superseded) {
         return { moved: false, error: null };
       }
       if (result.ok) {
@@ -1317,7 +1768,7 @@ export const useNoteTaker = (session: Session | null) => {
         error: result.error ? `Could not move note: ${result.error}` : 'Could not move note. Please try again.',
       };
     },
-    [enqueueNotePatch, getNoteWrite]
+    [userId, enqueueNoteOp, getNoteWrite, updateStoreForOwner]
   );
 
   return {

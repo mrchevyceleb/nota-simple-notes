@@ -22,7 +22,7 @@ interface SidebarProps {
     onToggleTheme: () => void;
     showNoteColorLabels: boolean;
     onToggleNoteColorLabels: () => void;
-    onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => Promise<void> | void;
+    onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => Promise<boolean> | boolean | void;
     onToast?: (message: string, type?: 'error' | 'success' | 'info') => void;
     mfaEnabled?: boolean;
     onOpenSecurity?: () => void;

@@ -685,14 +685,17 @@ const NotaApp: React.FC<NotaAppProps> = ({
     if (message) onToast(message, 'error');
   }, [togglePinNote, onToast]);
 
-  const handleMoveNote = useCallback(async (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => {
+  const handleMoveNote = useCallback(async (noteId: string, sourceFolderId: string | null, destinationFolderId: string): Promise<boolean> => {
     const targetFolder = foldersRef.current.find(f => f.id === destinationFolderId);
     const result = await moveNote(noteId, sourceFolderId, destinationFolderId);
     if (result.error) {
       onToast(result.error, 'error');
-    } else if (result.moved && targetFolder) {
+      return false;
+    }
+    if (result.moved && targetFolder) {
       onToast(`Moved to "${targetFolder.name}"`, 'success');
     }
+    return result.moved;
   }, [moveNote, onToast]);
 
   const handleAddFolder = useCallback(async (name: string): Promise<boolean> => {
@@ -750,6 +753,9 @@ const NotaApp: React.FC<NotaAppProps> = ({
   }
 
   const activeFolderName = activeFolderId === 'all' ? 'All Notes' : folders.find(f => f.id === activeFolderId)?.name || 'Notes';
+  const streamDataKey = filteredNotes
+    .map(n => `${n.id}:${n.updated_at}:${n.folderId}:${n.is_pinned ? 1 : 0}`)
+    .join('|');
 
   const currentFolder = folders.find(f => f.id === activeNote?.folderId);
   const noteEditorFolderName = currentFolder ? currentFolder.name : (folders.length > 0 ? folders[0].name : 'Notes');
@@ -855,10 +861,10 @@ const NotaApp: React.FC<NotaAppProps> = ({
                 <ErrorBoundary
                   variant="panel"
                   title="Couldn't load this note list"
-                  description="Something went wrong rendering this folder view. Try again or switch to All Notes."
-                  resetKeys={[activeFolderId, filteredNotes.length]}
-                  secondaryActionLabel={activeFolderId !== 'all' ? 'View All Notes' : undefined}
-                  onSecondaryAction={activeFolderId !== 'all' ? () => setActiveFolderId('all') : undefined}
+                  description="Something went wrong rendering this folder view. Try again or switch notebooks."
+                  resetKeys={[activeFolderId, streamDataKey]}
+                  secondaryActionLabel={activeFolderId !== 'all' ? 'View All Notes' : 'Open Notebooks'}
+                  onSecondaryAction={activeFolderId !== 'all' ? () => setActiveFolderId('all') : () => setIsSidebarOpen(true)}
                 >
                   <NoteStream
                       title={activeFolderName}

@@ -112,8 +112,11 @@ export const normalizeFolderRow = (
   };
 };
 
+export type ContentFieldStatus = 'valid' | 'omitted' | 'invalid';
+
 export interface NormalizedNoteResult {
   note: Note;
+  contentStatus: ContentFieldStatus;
   contentOmitted: boolean;
   needsHydration: boolean;
 }
@@ -121,11 +124,13 @@ export interface NormalizedNoteResult {
 /**
  * Validates and normalizes a raw note row from Supabase REST or Realtime.
  *
- * PostgreSQL logical replication omits unchanged TOASTed columns (such as `content`
- * on notes >~2KB with drawings, images, audio, or long text) on `UPDATE` events.
- * When `content` is omitted in an incoming payload, we preserve `existing.content`
- * and record `contentOmitted: true`; if no existing note is loaded yet, we default
- * to `[]` and signal `needsHydration: true` so the caller fetches the full row.
+ * Distinguishes:
+ * - `valid`: `content` is a proper block array.
+ * - `omitted`: `content` was absent / `undefined` (normal Postgres logical replication
+ *   behavior for unchanged TOASTed columns on `UPDATE`). Preserves `existing.content`
+ *   when an authoritative baseline exists, or signals `needsHydration` when unknown.
+ * - `invalid`: `content` was present but not an array (malformed DB/wire payload).
+ *   Never allowed to silently overwrite server content on subsequent edits.
  */
 export const normalizeNoteRow = (
   raw: unknown,
@@ -141,11 +146,20 @@ export const normalizeNoteRow = (
       : existing?.folder_id;
   if (!folderId) return null;
 
-  const hasContent = 'content' in raw && Array.isArray(raw.content);
-  const contentOmitted = !hasContent;
-  const content = hasContent
-    ? normalizeContentBlocks(raw.content)
-    : (existing ? normalizeContentBlocks(existing.content) : []);
+  let contentStatus: ContentFieldStatus;
+  if (!('content' in raw) || raw.content === undefined) {
+    contentStatus = 'omitted';
+  } else if (Array.isArray(raw.content)) {
+    contentStatus = 'valid';
+  } else {
+    contentStatus = 'invalid';
+  }
+
+  const contentOmitted = contentStatus !== 'valid';
+  const content =
+    contentStatus === 'valid'
+      ? normalizeContentBlocks(raw.content)
+      : (existing ? normalizeContentBlocks(existing.content) : []);
 
   const hasTitle = 'title' in raw && typeof raw.title === 'string';
   const title = hasTitle ? (raw.title as string) : (existing?.title ?? 'Untitled Note');
@@ -202,22 +216,28 @@ export const normalizeNoteRow = (
 
   return {
     note,
+    contentStatus,
     contentOmitted,
-    needsHydration: !existing && (contentOmitted || !hasTitle),
+    needsHydration: (!existing && (contentStatus !== 'valid' || !hasTitle)) || contentStatus === 'invalid',
   };
 };
+
+export interface HydratedStoreResult {
+  store: NormalizedNoteStore;
+  invalidContentNoteIds: string[];
+}
 
 export const hydrateStore = (
   rawFolders: unknown[],
   rawNotes: unknown[],
   savedOrder: string[] | null
-): NormalizedNoteStore => {
+): HydratedStoreResult => {
   const foldersById: Record<string, FolderRecord> = {};
   const folderList: FolderRecord[] = [];
 
   for (const raw of rawFolders) {
     const normalized = normalizeFolderRow(raw);
-    if (!normalized) continue;
+    if (!normalized || normalized.needsHydration) continue;
     foldersById[normalized.folder.id] = normalized.folder;
     folderList.push(normalized.folder);
   }
@@ -245,17 +265,119 @@ export const hydrateStore = (
   }
 
   const notesById: Record<string, Note> = {};
+  const invalidContentNoteIds: string[] = [];
   for (const raw of rawNotes) {
     const normalized = normalizeNoteRow(raw);
     if (!normalized) continue;
+    if (normalized.contentStatus !== 'valid') {
+      invalidContentNoteIds.push(normalized.note.id);
+    }
     notesById[normalized.note.id] = normalized.note;
   }
 
   return {
-    foldersById,
-    folderOrder: sortedFolders.map(f => f.id),
-    notesById,
+    store: {
+      foldersById,
+      folderOrder: sortedFolders.map(f => f.id),
+      notesById,
+    },
+    invalidContentNoteIds,
   };
+};
+
+export interface SnapshotMergeOptions {
+  deletedFolderIds: ReadonlySet<string>;
+  isNoteDeleted: (noteId: string) => boolean;
+  isNoteLocallyDirty: (noteId: string) => boolean;
+  hasFailedEditorDraft: (noteId: string) => boolean;
+  /** When true (reconnect), remove server-deleted folders/notes not present in snapshot unless locally dirty/newer. */
+  pruneMissing?: boolean;
+  isNoteAuthoritativelyNewer?: (noteId: string, snapshotUpdatedAt: string) => boolean;
+}
+
+/**
+ * Merges a REST snapshot (initial load or Realtime reconnect refresh) with events
+ * received during the fetch so newer Realtime changes and delete tombstones are never overwritten.
+ */
+export const mergeSnapshotIntoStore = (
+  current: NormalizedNoteStore,
+  snapshot: NormalizedNoteStore,
+  opts: SnapshotMergeOptions
+): NormalizedNoteStore => {
+  const foldersById: Record<string, FolderRecord> = {};
+
+  // Start with snapshot folders (excluding tombstoned deletions).
+  for (const [id, folder] of Object.entries(snapshot.foldersById)) {
+    if (opts.deletedFolderIds.has(id)) continue;
+    foldersById[id] = folder;
+  }
+
+  // Keep any live folders already in current store (unless pruning missing on reconnect).
+  for (const [id, folder] of Object.entries(current.foldersById)) {
+    if (opts.deletedFolderIds.has(id)) continue;
+    if (!opts.pruneMissing || Object.prototype.hasOwnProperty.call(snapshot.foldersById, id)) {
+      // On initial load, prefer live folder metadata if it arrived via Realtime during the fetch.
+      foldersById[id] = opts.pruneMissing ? (snapshot.foldersById[id] ?? folder) : folder;
+    }
+  }
+
+  // Build merged folderOrder preserving live additions while honoring snapshot saved order.
+  const orderSeen = new Set<string>();
+  const folderOrder: string[] = [];
+  for (const id of current.folderOrder) {
+    if (Object.prototype.hasOwnProperty.call(foldersById, id) && !orderSeen.has(id)) {
+      orderSeen.add(id);
+      folderOrder.push(id);
+    }
+  }
+  for (const id of snapshot.folderOrder) {
+    if (Object.prototype.hasOwnProperty.call(foldersById, id) && !orderSeen.has(id)) {
+      orderSeen.add(id);
+      folderOrder.push(id);
+    }
+  }
+
+  const notesById: Record<string, Note> = {};
+
+  // Merge snapshot notes.
+  for (const [id, snapNote] of Object.entries(snapshot.notesById)) {
+    if (opts.isNoteDeleted(id) || opts.deletedFolderIds.has(snapNote.folder_id)) continue;
+
+    const liveNote = current.notesById[id];
+    if (liveNote) {
+      if (opts.isNoteLocallyDirty(id)) {
+        notesById[id] = liveNote;
+        continue;
+      }
+      if (opts.hasFailedEditorDraft(id)) {
+        notesById[id] = {
+          ...liveNote,
+          folder_id: snapNote.folder_id,
+          is_pinned: snapNote.is_pinned,
+        };
+        continue;
+      }
+      if (
+        opts.isNoteAuthoritativelyNewer?.(id, snapNote.updated_at) ||
+        compareNoteRevision(liveNote.updated_at, snapNote.updated_at) > 0
+      ) {
+        notesById[id] = liveNote;
+        continue;
+      }
+    }
+    notesById[id] = snapNote;
+  }
+
+  // Keep live notes added during initial fetch (or locally dirty notes during reconnect).
+  for (const [id, liveNote] of Object.entries(current.notesById)) {
+    if (Object.prototype.hasOwnProperty.call(notesById, id)) continue;
+    if (opts.isNoteDeleted(id) || opts.deletedFolderIds.has(liveNote.folder_id)) continue;
+    if (!opts.pruneMissing || opts.isNoteLocallyDirty(id)) {
+      notesById[id] = liveNote;
+    }
+  }
+
+  return { foldersById, folderOrder, notesById };
 };
 
 export const upsertFolderInStore = (
@@ -453,7 +575,6 @@ export const selectFoldersWithNotes = (store: NormalizedNoteStore): Folder[] => 
     });
   }
 
-  // Defensive fallback: include any folder present in foldersById even if missing from folderOrder.
   for (const [id, folder] of Object.entries(store.foldersById)) {
     if (seen.has(id)) continue;
     seen.add(id);

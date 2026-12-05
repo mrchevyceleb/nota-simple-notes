@@ -291,7 +291,7 @@ export interface NoteCardProps {
   onSelect: (note: NoteWithFolder) => void;
   onTogglePin: (noteId: string, folderId: string) => void;
   onDelete: (note: NoteWithFolder, returnFocusEl?: HTMLElement | null) => void;
-  onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void | Promise<void>;
+  onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => Promise<boolean> | boolean | void;
   showNoteColorLabels: boolean;
   showFolderPill: boolean;
   relativeDate: string;
