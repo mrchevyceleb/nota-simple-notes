@@ -262,7 +262,14 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={reset}
+                                        onClick={() => {
+                                            reset();
+                                            requestAnimationFrame(() => {
+                                                const triggers = document.querySelectorAll<HTMLButtonElement>('[data-note-card-trigger]');
+                                                const match = Array.from(triggers).find(el => el.dataset.noteCardTrigger === note.id);
+                                                match?.focus();
+                                            });
+                                        }}
                                         className="text-xs font-semibold text-charcoal/80 dark:text-text-dark/80 hover:underline cursor-pointer"
                                     >
                                         Retry

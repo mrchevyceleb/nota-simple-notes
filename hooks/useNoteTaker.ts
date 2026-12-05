@@ -80,9 +80,7 @@ const getFoldersWithNotes = async (user: User): Promise<Folder[]> => {
     if (foldersError) throw foldersError;
     if (notesError) throw notesError;
 
-    const notes = (notesData as unknown as Note[]).map(n =>
-        Array.isArray(n.content) ? n : { ...n, content: [] }
-    );
+    const notes = notesData as unknown as Note[];
     const folders: Folder[] = (foldersData as unknown as FolderRow[]).map(f => ({
         ...f,
         notes: notes.filter(n => n.folder_id === f.id),
@@ -126,6 +124,9 @@ export const useNoteTaker = (session: Session | null) => {
   const applyServerNote = useCallback((serverNote: Note, opts?: { allowInsert?: boolean }) => {
     if (!Array.isArray(serverNote.content)) return;
     setFolders(currentFolders => {
+      if (!currentFolders.some(f => f.id === serverNote.folder_id)) {
+        return currentFolders;
+      }
       const existing = currentFolders.flatMap(f => f.notes).find(n => n.id === serverNote.id);
       if (!existing && !opts?.allowInsert) return currentFolders;
       if (existing && compareNoteRevision(serverNote.updated_at, existing.updated_at) < 0) {
@@ -237,9 +238,13 @@ export const useNoteTaker = (session: Session | null) => {
 
     let disposed = false;
     const pendingFetches = new Map<string, boolean>();
+    const failedFetchIds = new Set<string>();
     const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+    const insertedFolderIds = new Set<string>();
+    const pendingFolderNotes = new Map<string, Note>();
+    const RETRY_DELAYS_MS = [1000, 3000, 10000];
 
-    const applyIncomingNote = (incomingNote: Note) => {
+    const applyIncomingNote = (incomingNote: Note, assumeFolderPresent = false) => {
       if (!Array.isArray(incomingNote.content)) return;
       const w = getNoteWrite(incomingNote.id);
       if (w.deleted) return;
@@ -252,6 +257,18 @@ export const useNoteTaker = (session: Session | null) => {
       if (w.serverUpdatedAt && compareNoteRevision(incomingNote.updated_at, w.serverUpdatedAt) < 0) {
         return;
       }
+      const folderReady =
+        assumeFolderPresent ||
+        insertedFolderIds.has(incomingNote.folder_id) ||
+        foldersRef.current.some(f => f.id === incomingNote.folder_id);
+      if (!folderReady) {
+        const existingPending = pendingFolderNotes.get(incomingNote.id);
+        if (!existingPending || compareNoteRevision(incomingNote.updated_at, existingPending.updated_at) >= 0) {
+          pendingFolderNotes.set(incomingNote.id, incomingNote);
+        }
+        return;
+      }
+      pendingFolderNotes.delete(incomingNote.id);
       w.serverUpdatedAt = incomingNote.updated_at;
       w.baseRow = incomingNote;
       applyServerNote(incomingNote, { allowInsert: true });
@@ -274,14 +291,17 @@ export const useNoteTaker = (session: Session | null) => {
           .maybeSingle();
         if (disposed) return;
         if (fetchError) {
-          shouldRetry = attempt < 1;
+          failedFetchIds.add(noteId);
+          shouldRetry = attempt < RETRY_DELAYS_MS.length;
           return;
         }
+        failedFetchIds.delete(noteId);
         if (!data) return;
         applyIncomingNote(data as unknown as Note);
       } catch (err) {
         console.error('Error fetching full note for realtime update:', err);
-        shouldRetry = attempt < 1;
+        failedFetchIds.add(noteId);
+        shouldRetry = attempt < RETRY_DELAYS_MS.length;
       } finally {
         const needsRefetch = pendingFetches.get(noteId) === true;
         pendingFetches.delete(noteId);
@@ -289,20 +309,40 @@ export const useNoteTaker = (session: Session | null) => {
           if (needsRefetch) {
             void fetchFullNote(noteId, 0);
           } else if (shouldRetry) {
+            const delay = RETRY_DELAYS_MS[attempt] ?? 10000;
             const timer = setTimeout(() => {
               retryTimers.delete(timer);
-              if (!disposed && !getNoteWrite(noteId).deleted) {
+              if (!disposed && failedFetchIds.has(noteId) && !getNoteWrite(noteId).deleted) {
                 void fetchFullNote(noteId, attempt + 1);
               }
-            }, 1000);
+            }, delay);
             retryTimers.add(timer);
           }
         }
       }
     };
 
+    const retryFailedFetches = () => {
+      if (disposed || failedFetchIds.size === 0) return;
+      for (const id of Array.from(failedFetchIds)) {
+        if (getNoteWrite(id).deleted) {
+          failedFetchIds.delete(id);
+        } else {
+          void fetchFullNote(id, 0);
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        retryFailedFetches();
+      }
+    };
+
     const applyNoteDeletion = (deletedId: string | undefined) => {
       if (!deletedId) return;
+      failedFetchIds.delete(deletedId);
+      pendingFolderNotes.delete(deletedId);
       const w = getNoteWrite(deletedId);
       w.deleted = true;
       w.queued = null;
@@ -318,6 +358,10 @@ export const useNoteTaker = (session: Session | null) => {
 
     const applyFolderDeletion = (deletedId: string | undefined) => {
       if (!deletedId) return;
+      insertedFolderIds.delete(deletedId);
+      for (const [noteId, pendingNote] of Array.from(pendingFolderNotes.entries())) {
+        if (pendingNote.folder_id === deletedId) pendingFolderNotes.delete(noteId);
+      }
       setFolders(currentFolders => {
         const updatedFolders = currentFolders.filter(f => f.id !== deletedId);
         localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
@@ -378,6 +422,20 @@ export const useNoteTaker = (session: Session | null) => {
         return;
       }
 
+      const insertedFolderId =
+        table === 'folders' && eventType === 'INSERT' && newRecord && typeof newRecord.id === 'string'
+          ? newRecord.id
+          : '';
+      if (insertedFolderId) {
+        insertedFolderIds.add(insertedFolderId);
+      }
+      if (table === 'folders' && eventType === 'DELETE' && oldRecord && typeof oldRecord.id === 'string') {
+        insertedFolderIds.delete(oldRecord.id);
+        for (const [noteId, pendingNote] of Array.from(pendingFolderNotes.entries())) {
+          if (pendingNote.folder_id === oldRecord.id) pendingFolderNotes.delete(noteId);
+        }
+      }
+
       setFolders(currentFolders => {
         // --- FOLDER CHANGES ---
         if (table === 'folders') {
@@ -401,6 +459,15 @@ export const useNoteTaker = (session: Session | null) => {
 
         return currentFolders;
       });
+
+      if (insertedFolderId && pendingFolderNotes.size > 0) {
+        for (const pendingNote of Array.from(pendingFolderNotes.values())) {
+          if (pendingNote.folder_id === insertedFolderId) {
+            pendingFolderNotes.delete(pendingNote.id);
+            applyIncomingNote(pendingNote, true);
+          }
+        }
+      }
     };
 
     const userFilter = `user_id=eq.${userId}`;
@@ -410,12 +477,23 @@ export const useNoteTaker = (session: Session | null) => {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'folders', filter: userFilter }, handleDbChange)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'folders', filter: userFilter }, handleDbChange)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'delete_events', filter: userFilter }, handleDbChange)
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          retryFailedFetches();
+        }
+      });
+
+    window.addEventListener('online', retryFailedFetches);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       disposed = true;
+      window.removeEventListener('online', retryFailedFetches);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       retryTimers.forEach(clearTimeout);
       retryTimers.clear();
+      failedFetchIds.clear();
+      pendingFolderNotes.clear();
       supabase.removeChannel(channel);
     };
   }, [userId, getNoteWrite, applyServerNote]); 
