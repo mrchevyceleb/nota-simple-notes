@@ -533,7 +533,6 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
     }
     if (pendingLocalFingerprintsRef.current.includes(incomingFp)) {
       lastServerUpdatedAtRef.current = note.updated_at;
-      editorBaseRowRef.current = incomingNote;
       pendingLocalFingerprintsRef.current = pendingLocalFingerprintsRef.current.filter(fp => fp !== incomingFp);
       return;
     }
