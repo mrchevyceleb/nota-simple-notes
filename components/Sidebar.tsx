@@ -11,9 +11,9 @@ interface SidebarProps {
     folders: Folder[];
     activeFolderId: string;
     onSelectFolder: (folderId: string) => void;
-    onAddFolder: (name: string) => void;
-    onDeleteFolder: (folderId: string) => void;
-    onUpdateFolder: (folderId: string, updates: Partial<Folder>) => void;
+    onAddFolder: (name: string) => Promise<boolean> | boolean | void;
+    onDeleteFolder: (folderId: string) => Promise<void> | void;
+    onUpdateFolder: (folderId: string, updates: Partial<Pick<Folder, 'name' | 'color_index'>>) => Promise<void> | void;
     onReorderFolders: (reorderedFolders: Folder[]) => void;
     isOpen: boolean;
     onClose: () => void;
@@ -22,7 +22,7 @@ interface SidebarProps {
     onToggleTheme: () => void;
     showNoteColorLabels: boolean;
     onToggleNoteColorLabels: () => void;
-    onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void;
+    onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => Promise<void> | void;
     onToast?: (message: string, type?: 'error' | 'success' | 'info') => void;
     mfaEnabled?: boolean;
     onOpenSecurity?: () => void;
@@ -63,13 +63,16 @@ const NavItem: React.FC<NavItemProps> = React.memo(({ folder, index, totalFolder
 
     const handleDragLeave = (e: React.DragEvent) => {
         e.preventDefault();
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
         setIsDragOver(false);
     };
 
     const handleDrop = (e: React.DragEvent) => {
         e.preventDefault();
         setIsDragOver(false);
-        const noteId = e.dataTransfer.getData('text/plain');
+        const noteId =
+            e.dataTransfer.getData('application/x-nota-note-id') ||
+            e.dataTransfer.getData('text/plain');
         if (noteId) {
             onDropNote(noteId, folder.id);
         }
@@ -149,6 +152,7 @@ const NavItem: React.FC<NavItemProps> = React.memo(({ folder, index, totalFolder
 
 const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFolder, onAddFolder, onDeleteFolder, onUpdateFolder, onReorderFolders, isOpen, onClose, userEmail, theme, onToggleTheme, showNoteColorLabels, onToggleNoteColorLabels, onMoveNote, onToast, mfaEnabled = false, onOpenSecurity }) => {
     const [newFolderName, setNewFolderName] = useState('');
+    const [isAddingFolder, setIsAddingFolder] = useState(false);
     const [colorPickerState, setColorPickerState] = useState<{ folderId: string; rect: DOMRect } | null>(null);
     const [actionMenu, setActionMenu] = useState<{ folderId: string; rect: DOMRect } | null>(null);
     const [folderToDelete, setFolderToDelete] = useState<Folder | null>(null);
@@ -203,11 +207,18 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
 
     const totalNoteCount = folders.reduce((sum, f) => sum + f.notes.length, 0);
 
-    const handleAddFolder = (e: React.FormEvent) => {
+    const handleAddFolder = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (newFolderName.trim()) {
-            onAddFolder(newFolderName.trim());
-            setNewFolderName('');
+        const trimmed = newFolderName.trim();
+        if (!trimmed || isAddingFolder) return;
+        setIsAddingFolder(true);
+        try {
+            const ok = await onAddFolder(trimmed);
+            if (ok !== false) {
+                setNewFolderName('');
+            }
+        } finally {
+            setIsAddingFolder(false);
         }
     };
 
@@ -262,7 +273,7 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
     };
 
     const handleDropNote = (noteId: string, folderId: string) => {
-        onMoveNote(noteId, null, folderId);
+        void onMoveNote(noteId, null, folderId);
     };
 
     const actionMenuFolderIndex = actionMenu ? folders.findIndex(f => f.id === actionMenu.folderId) : -1;
@@ -386,11 +397,11 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
                             <button
                                 type="submit"
                                 className={`absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg transition-all cursor-pointer ${
-                                    newFolderName.trim()
+                                    newFolderName.trim() && !isAddingFolder
                                         ? 'nota-keycap-primary !shadow-sm'
                                         : 'text-charcoal/35 dark:text-text-dark/30 cursor-not-allowed'
                                 }`}
-                                disabled={!newFolderName.trim()}
+                                disabled={!newFolderName.trim() || isAddingFolder}
                                 aria-label="Add new folder"
                             >
                                 {React.cloneElement(ICONS.plus, { className: 'h-4 w-4' })}

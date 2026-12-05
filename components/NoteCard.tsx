@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { NoteWithFolder } from '../App';
 import {
+  Folder,
   Note,
   TextBlock,
   CanvasTextBlock,
@@ -10,7 +11,7 @@ import {
   DrawingPath,
   PaperStyle,
 } from '../types';
-import { ICONS, FOLDER_COLOR_VALUES } from '../constants';
+import { ICONS, FOLDER_COLORS, FOLDER_COLOR_VALUES } from '../constants';
 import { ViewMode } from '../hooks/useViewMode';
 
 const MAX_PREVIEW_PATHS = 24;
@@ -284,11 +285,13 @@ const isVisibleFocusable = (el: HTMLElement | null): el is HTMLElement =>
 
 export interface NoteCardProps {
   note: NoteWithFolder;
+  folders: Folder[];
   index: number;
   viewMode: ViewMode;
   onSelect: (note: NoteWithFolder) => void;
   onTogglePin: (noteId: string, folderId: string) => void;
   onDelete: (note: NoteWithFolder, returnFocusEl?: HTMLElement | null) => void;
+  onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void | Promise<void>;
   showNoteColorLabels: boolean;
   showFolderPill: boolean;
   relativeDate: string;
@@ -296,11 +299,13 @@ export interface NoteCardProps {
 
 const NoteCard: React.FC<NoteCardProps> = React.memo(({
   note,
+  folders,
   index,
   viewMode,
   onSelect,
   onTogglePin,
   onDelete,
+  onMoveNote,
   showNoteColorLabels,
   showFolderPill,
   relativeDate,
@@ -330,11 +335,12 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
       : 'motion-safe:md:group-hover:rotate-[0.45deg]';
 
   const handleDragStart = (e: React.DragEvent) => {
+    e.dataTransfer.setData('application/x-nota-note-id', note.id);
     e.dataTransfer.setData('text/plain', note.id);
     e.dataTransfer.effectAllowed = 'move';
   };
 
-  const [menu, setMenu] = useState<{ x: number; y: number; mobile: boolean } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; mobile: boolean; view: 'actions' | 'move'; directMove?: boolean } | null>(null);
   const pressTimer = useRef<number | null>(null);
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const longPressed = useRef(false);
@@ -343,22 +349,27 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
   const mobileOptionsBtnRef = useRef<HTMLButtonElement>(null);
   const menuReturnFocusRef = useRef<HTMLElement | null>(null);
   const skipMenuFocusRestoreRef = useRef(false);
+  const isMenuOpen = Boolean(menu);
 
   useEffect(() => () => {
     if (pressTimer.current !== null) window.clearTimeout(pressTimer.current);
   }, []);
 
   useEffect(() => {
-    if (!menu) return;
+    if (!isMenuOpen) return;
     skipMenuFocusRestoreRef.current = false;
     const returnTarget = menuReturnFocusRef.current || (document.activeElement as HTMLElement | null);
-    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
     return () => {
       if (!skipMenuFocusRestoreRef.current && isVisibleFocusable(returnTarget)) {
         returnTarget.focus();
       }
     };
-  }, [menu]);
+  }, [isMenuOpen]);
+
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [isMenuOpen, menu?.view]);
 
   const cancelPress = () => {
     if (pressTimer.current !== null) {
@@ -380,7 +391,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
       menuReturnFocusRef.current = isVisibleFocusable(mobileOptionsBtnRef.current)
         ? mobileOptionsBtnRef.current
         : primaryCardBtnRef.current;
-      setMenu({ ...origin, mobile: window.innerWidth < 768 });
+      setMenu({ ...origin, mobile: window.innerWidth < 768, view: 'actions' });
     }, LONG_PRESS_MS);
   };
 
@@ -395,13 +406,17 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
     e.preventDefault();
     cancelPress();
     menuReturnFocusRef.current = primaryCardBtnRef.current || (document.activeElement as HTMLElement | null);
-    setMenu({ x: e.clientX, y: e.clientY, mobile: window.innerWidth < 768 });
+    setMenu({ x: e.clientX, y: e.clientY, mobile: window.innerWidth < 768, view: 'actions' });
   };
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       e.stopPropagation();
-      setMenu(null);
+      if (menu?.view === 'move' && !menu.directMove) {
+        setMenu(prev => (prev ? { ...prev, view: 'actions' } : null));
+      } else {
+        setMenu(null);
+      }
       return;
     }
     const forward = e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey);
@@ -426,7 +441,21 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
     e.stopPropagation();
     menuReturnFocusRef.current = e.currentTarget;
     const rect = e.currentTarget.getBoundingClientRect();
-    setMenu({ x: rect.left, y: rect.bottom + 4, mobile: window.innerWidth < 768 });
+    setMenu({ x: rect.left, y: rect.bottom + 4, mobile: window.innerWidth < 768, view: 'actions' });
+  };
+
+  const openMoveMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    menuReturnFocusRef.current = e.currentTarget;
+    const rect = e.currentTarget.getBoundingClientRect();
+    setMenu({ x: rect.right - 236, y: rect.bottom + 6, mobile: window.innerWidth < 768, view: 'move', directMove: true });
+  };
+
+  const handleMoveToFolder = (destinationFolderId: string) => {
+    setMenu(null);
+    if (destinationFolderId !== note.folderId) {
+      void onMoveNote(note.id, note.folderId, destinationFolderId);
+    }
   };
 
   const handleDeleteFromMenu = () => {
@@ -512,8 +541,8 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
                   </button>
                 </h3>
 
-                {/* Dedicated right column: desktop reserves width for hover Pin/Delete so titles never get covered; mobile gives full 44x44 touch target */}
-                <div className="relative flex items-start justify-end shrink-0 -mt-2.5 -mr-2.5 md:mt-0 md:mr-0 md:w-[66px] md:min-h-[28px]">
+                {/* Dedicated right column: desktop reserves width for hover Pin/Move/Delete so titles never get covered; mobile gives full 44x44 touch target */}
+                <div className="relative flex items-start justify-end shrink-0 -mt-2.5 -mr-2.5 md:mt-0 md:mr-0 md:w-[92px] md:min-h-[28px]">
                   {note.is_pinned && (
                     <span
                       className="hidden md:inline-flex items-center justify-center w-6 h-6 rounded-lg bg-accent/12 dark:bg-accent-dark/20 text-accent dark:text-accent-dark md:group-hover:opacity-0 md:group-focus-within:opacity-0 transition-opacity"
@@ -667,7 +696,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
 
       {/* Desktop hover/focus action buttons (sits inside reserved header slot on grid, metadata slot on list) */}
       <div
-        className={`hidden md:flex absolute items-center gap-1.5 z-[2] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 motion-reduce:transition-none pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${
+        className={`hidden md:flex absolute items-center gap-1 z-[2] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 motion-reduce:transition-none pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto ${
           viewMode === 'grid'
             ? 'top-4 right-3.5 flex-row'
             : 'top-1/2 -translate-y-1/2 right-3.5 flex-row'
@@ -681,9 +710,20 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
           title={note.is_pinned ? 'Unpin note' : 'Pin note'}
         >
           {note.is_pinned
-            ? React.cloneElement(ICONS.pinFilled, { className: 'h-4 w-4 text-accent dark:text-accent-dark' })
-            : React.cloneElement(ICONS.pin, { className: 'h-4 w-4' })}
+            ? React.cloneElement(ICONS.pinFilled, { className: 'h-3.5 w-3.5 text-accent dark:text-accent-dark' })
+            : React.cloneElement(ICONS.pin, { className: 'h-3.5 w-3.5' })}
         </button>
+        {folders.length > 0 && (
+          <button
+            type="button"
+            onClick={openMoveMenu}
+            className={`${actionBtnClass} hover:bg-accent/12 hover:text-accent dark:hover:text-accent-dark hover:border-accent/35 note-action-btn cursor-pointer`}
+            aria-label={`Move ${note.title || 'Untitled Note'} to notebook`}
+            title="Move to notebook"
+          >
+            {React.cloneElement(ICONS.folder, { className: 'h-3.5 w-3.5' })}
+          </button>
+        )}
         <button
           type="button"
           onClick={(e) => { e.stopPropagation(); onDelete(note, e.currentTarget); }}
@@ -691,7 +731,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
           aria-label="Delete note"
           title="Delete note"
         >
-          {React.cloneElement(ICONS.trash, { className: 'h-4 w-4' })}
+          {React.cloneElement(ICONS.trash, { className: 'h-3.5 w-3.5' })}
         </button>
       </div>
 
@@ -716,27 +756,106 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
               onContextMenu={(e) => e.stopPropagation()}
             >
               <div className="w-10 h-1 rounded-full bg-charcoal/20 dark:bg-text-dark/25 mx-auto mb-1.5" aria-hidden="true" />
-              <p className="font-display text-sm font-semibold text-charcoal/65 dark:text-text-dark/65 px-3 pb-1 truncate">
-                {note.title || 'Untitled Note'}
-              </p>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => { setMenu(null); onTogglePin(note.id, note.folderId); }}
-                className="flex items-center gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-semibold text-charcoal dark:text-text-dark hover:bg-accent/10 transition-colors motion-safe:transition-all motion-safe:active:scale-[0.99]"
-              >
-                {React.cloneElement(note.is_pinned ? ICONS.pinFilled : ICONS.pin, { className: 'h-5 w-5 text-accent dark:text-accent-dark' })}
-                {note.is_pinned ? 'Unpin note' : 'Pin note'}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={handleDeleteFromMenu}
-                className="flex items-center gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-semibold text-coral hover:bg-coral/10 transition-colors motion-safe:transition-all motion-safe:active:scale-[0.99]"
-              >
-                {React.cloneElement(ICONS.trash, { className: 'h-5 w-5' })}
-                Delete note
-              </button>
+              {menu.view === 'actions' ? (
+                <>
+                  <p className="font-display text-sm font-semibold text-charcoal/65 dark:text-text-dark/65 px-3 pb-1 truncate">
+                    {note.title || 'Untitled Note'}
+                  </p>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setMenu(null); onTogglePin(note.id, note.folderId); }}
+                    className="flex items-center gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-semibold text-charcoal dark:text-text-dark hover:bg-accent/10 transition-colors motion-safe:transition-all motion-safe:active:scale-[0.99]"
+                  >
+                    {React.cloneElement(note.is_pinned ? ICONS.pinFilled : ICONS.pin, { className: 'h-5 w-5 text-accent dark:text-accent-dark' })}
+                    {note.is_pinned ? 'Unpin note' : 'Pin note'}
+                  </button>
+                  {folders.length > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => setMenu(prev => (prev ? { ...prev, view: 'move' } : null))}
+                      className="flex items-center justify-between gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-semibold text-charcoal dark:text-text-dark hover:bg-accent/10 transition-colors motion-safe:transition-all motion-safe:active:scale-[0.99]"
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        {React.cloneElement(ICONS.folder, { className: 'h-5 w-5 text-charcoal/65 dark:text-text-dark/65 shrink-0' })}
+                        <span className="truncate">Move to notebook</span>
+                      </span>
+                      <span className="flex items-center gap-1 text-xs font-medium text-charcoal/55 dark:text-text-dark/55 shrink-0 max-w-[120px]">
+                        <span className="truncate">{note.folderName}</span>
+                        <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                        </svg>
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleDeleteFromMenu}
+                    className="flex items-center gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-semibold text-coral hover:bg-coral/10 transition-colors motion-safe:transition-all motion-safe:active:scale-[0.99]"
+                  >
+                    {React.cloneElement(ICONS.trash, { className: 'h-5 w-5' })}
+                    Delete note
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 px-1 pb-1">
+                    <button
+                      type="button"
+                      onClick={() => setMenu(prev => (prev ? { ...prev, view: 'actions' } : null))}
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-charcoal/70 dark:text-text-dark/70 hover:bg-charcoal/8 dark:hover:bg-white/10 transition-colors"
+                      aria-label="Back to note actions"
+                    >
+                      {React.cloneElement(ICONS.back, { className: 'h-4 w-4' })}
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-display text-sm font-bold text-charcoal dark:text-text-dark truncate">
+                        Move to notebook
+                      </p>
+                      <p className="text-[11px] text-charcoal/55 dark:text-text-dark/55 truncate">
+                        {note.title || 'Untitled Note'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="max-h-[48dvh] overflow-y-auto overscroll-contain flex flex-col gap-1 pr-0.5">
+                    {folders.map((folder, folderIdx) => {
+                      const rawIdx = folder.color_index ?? folderIdx;
+                      const safeIdx = ((rawIdx % FOLDER_COLORS.length) + FOLDER_COLORS.length) % FOLDER_COLORS.length;
+                      const folderColor = FOLDER_COLORS[safeIdx];
+                      const isCurrent = folder.id === note.folderId;
+                      return (
+                        <button
+                          key={folder.id}
+                          type="button"
+                          role="menuitem"
+                          aria-current={isCurrent ? 'true' : undefined}
+                          onClick={() => handleMoveToFolder(folder.id)}
+                          className={`flex items-center justify-between gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-semibold transition-colors motion-safe:transition-all motion-safe:active:scale-[0.99] ${
+                            isCurrent
+                              ? 'bg-accent/12 dark:bg-accent-dark/18 text-accent dark:text-accent-dark'
+                              : 'text-charcoal dark:text-text-dark hover:bg-charcoal/[0.05] dark:hover:bg-white/[0.07]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-3 min-w-0">
+                            <span
+                              className="h-3 w-3 rounded-full shrink-0 ring-2 ring-white/50 dark:ring-black/25"
+                              style={{ backgroundColor: folderColor.hex }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{folder.name}</span>
+                          </span>
+                          <span className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono text-xs opacity-65 tabular-nums">{folder.notes.length}</span>
+                            {isCurrent && React.cloneElement(ICONS.checkmark, { className: 'h-4 w-4' })}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => setMenu(null)}
@@ -745,40 +864,120 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
                 Cancel
               </button>
             </div>
-          ) : (
-            <div
-              ref={menuRef}
-              role="menu"
-              onKeyDown={handleMenuKeyDown}
-              className="fixed z-[61] min-w-44 p-1.5 flex flex-col gap-1 rounded-2xl nota-sheet-surface animate-slide-in-down"
-              style={{
-                left: Math.max(8, Math.min(menu.x, window.innerWidth - 188)),
-                top: Math.max(8, Math.min(menu.y, window.innerHeight - 116)),
-              }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-              onContextMenu={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => { setMenu(null); onTogglePin(note.id, note.folderId); }}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-semibold text-charcoal dark:text-text-dark hover:bg-accent/10 transition-colors cursor-pointer"
+          ) : (() => {
+            const popWidth = menu.view === 'move' ? 236 : 204;
+            const popHeight = menu.view === 'move'
+              ? Math.min(320, 56 + folders.length * 40)
+              : 148;
+            return (
+              <div
+                ref={menuRef}
+                role="menu"
+                onKeyDown={handleMenuKeyDown}
+                className="fixed z-[61] p-1.5 flex flex-col gap-1 rounded-2xl nota-sheet-surface animate-slide-in-down"
+                style={{
+                  width: `${popWidth}px`,
+                  left: Math.max(8, Math.min(menu.x, window.innerWidth - popWidth - 12)),
+                  top: Math.max(8, Math.min(menu.y, window.innerHeight - popHeight - 12)),
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.stopPropagation()}
               >
-                {React.cloneElement(note.is_pinned ? ICONS.pinFilled : ICONS.pin, { className: 'h-4 w-4 text-accent dark:text-accent-dark' })}
-                {note.is_pinned ? 'Unpin note' : 'Pin note'}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={handleDeleteFromMenu}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-semibold text-coral hover:bg-coral/10 transition-colors cursor-pointer"
-              >
-                {React.cloneElement(ICONS.trash, { className: 'h-4 w-4' })}
-                Delete note
-              </button>
-            </div>
-          )}
+                {menu.view === 'actions' ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setMenu(null); onTogglePin(note.id, note.folderId); }}
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-semibold text-charcoal dark:text-text-dark hover:bg-accent/10 transition-colors cursor-pointer"
+                    >
+                      {React.cloneElement(note.is_pinned ? ICONS.pinFilled : ICONS.pin, { className: 'h-4 w-4 text-accent dark:text-accent-dark' })}
+                      {note.is_pinned ? 'Unpin note' : 'Pin note'}
+                    </button>
+                    {folders.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => setMenu(prev => (prev ? { ...prev, view: 'move' } : null))}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-sm font-semibold text-charcoal dark:text-text-dark hover:bg-accent/10 transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          {React.cloneElement(ICONS.folder, { className: 'h-4 w-4 text-charcoal/65 dark:text-text-dark/65 shrink-0' })}
+                          <span className="truncate">Move to…</span>
+                        </span>
+                        <svg className="h-3.5 w-3.5 opacity-60 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                        </svg>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleDeleteFromMenu}
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-semibold text-coral hover:bg-coral/10 transition-colors cursor-pointer"
+                    >
+                      {React.cloneElement(ICONS.trash, { className: 'h-4 w-4' })}
+                      Delete note
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1.5 px-1.5 py-1 border-b border-charcoal/[0.08] dark:border-white/[0.08]">
+                      {!menu.directMove && (
+                        <button
+                          type="button"
+                          onClick={() => setMenu(prev => (prev ? { ...prev, view: 'actions' } : null))}
+                          className="p-1 rounded-lg text-charcoal/60 dark:text-text-dark/60 hover:bg-charcoal/8 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          aria-label="Back to note actions"
+                        >
+                          {React.cloneElement(ICONS.back, { className: 'h-3.5 w-3.5' })}
+                        </button>
+                      )}
+                      <span className="text-xs font-bold uppercase tracking-[0.08em] text-charcoal/60 dark:text-text-dark/60 truncate px-1">
+                        Move to notebook
+                      </span>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto overscroll-contain flex flex-col gap-0.5 py-0.5">
+                      {folders.map((folder, folderIdx) => {
+                        const rawIdx = folder.color_index ?? folderIdx;
+                        const safeIdx = ((rawIdx % FOLDER_COLORS.length) + FOLDER_COLORS.length) % FOLDER_COLORS.length;
+                        const folderColor = FOLDER_COLORS[safeIdx];
+                        const isCurrent = folder.id === note.folderId;
+                        return (
+                          <button
+                            key={folder.id}
+                            type="button"
+                            role="menuitem"
+                            aria-current={isCurrent ? 'true' : undefined}
+                            onClick={() => handleMoveToFolder(folder.id)}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[13px] font-semibold text-left transition-colors cursor-pointer ${
+                              isCurrent
+                                ? 'bg-accent/12 dark:bg-accent-dark/18 text-accent dark:text-accent-dark'
+                                : 'text-charcoal dark:text-text-dark hover:bg-charcoal/[0.05] dark:hover:bg-white/[0.07]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="h-2.5 w-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: folderColor.hex }}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">{folder.name}</span>
+                            </span>
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono text-[11px] opacity-60 tabular-nums">{folder.notes.length}</span>
+                              {isCurrent && React.cloneElement(ICONS.checkmark, { className: 'h-3.5 w-3.5' })}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
         </>,
         document.body
       )}
@@ -786,6 +985,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
   );
 }, (prevProps, nextProps) =>
   prevProps.note === nextProps.note &&
+  prevProps.folders === nextProps.folders &&
   prevProps.index === nextProps.index &&
   prevProps.viewMode === nextProps.viewMode &&
   prevProps.showNoteColorLabels === nextProps.showNoteColorLabels &&
@@ -793,7 +993,8 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
   prevProps.relativeDate === nextProps.relativeDate &&
   prevProps.onSelect === nextProps.onSelect &&
   prevProps.onDelete === nextProps.onDelete &&
-  prevProps.onTogglePin === nextProps.onTogglePin
+  prevProps.onTogglePin === nextProps.onTogglePin &&
+  prevProps.onMoveNote === nextProps.onMoveNote
 );
 
 export default NoteCard;

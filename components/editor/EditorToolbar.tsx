@@ -295,6 +295,12 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
 interface EditorToolbarProps extends Omit<EditorToolStripProps, 'isMobileDock' | 'isKeyboardOpen' | 'onDismissKeyboard'> {
   title: string;
   folderName: string;
+  folderColorHex?: string;
+  canSwitchFolder?: boolean;
+  isFolderPopoverOpen?: boolean;
+  folderTriggerRef?: React.RefObject<HTMLButtonElement | null>;
+  onToggleFolderPopover?: () => void;
+  folderPopoverContent?: React.ReactNode;
   saveStatus: 'saved' | 'saving' | 'error';
   onRetrySave?: () => void;
   onBack: () => void;
@@ -309,6 +315,12 @@ interface EditorToolbarProps extends Omit<EditorToolStripProps, 'isMobileDock' |
 const EditorToolbar: React.FC<EditorToolbarProps> = ({
   title,
   folderName,
+  folderColorHex,
+  canSwitchFolder = false,
+  isFolderPopoverOpen = false,
+  folderTriggerRef,
+  onToggleFolderPopover,
+  folderPopoverContent,
   saveStatus,
   onRetrySave,
   onBack,
@@ -348,9 +360,37 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
             className="font-display font-bold text-lg sm:text-xl text-charcoal dark:text-text-dark bg-transparent focus:outline-none focus:bg-charcoal/[0.05] dark:focus:bg-white/[0.07] rounded-lg px-2 py-0.5 w-full transition-colors truncate tracking-[-0.015em]"
             placeholder="Untitled Note"
           />
-          <p className="text-[11px] font-semibold text-charcoal/55 dark:text-text-dark/50 px-2 truncate">
-            {folderName}
-          </p>
+          {canSwitchFolder && onToggleFolderPopover ? (
+            <div className="relative self-start max-w-full">
+              <button
+                ref={folderTriggerRef}
+                type="button"
+                onClick={onToggleFolderPopover}
+                aria-expanded={isFolderPopoverOpen}
+                aria-haspopup="menu"
+                aria-label={`Notebook: ${folderName}. Move to another notebook`}
+                title="Move to another notebook"
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 -ml-0.5 rounded-lg text-[11px] font-semibold text-charcoal/65 dark:text-text-dark/65 hover:text-charcoal dark:hover:text-text-dark hover:bg-charcoal/[0.06] dark:hover:bg-white/[0.08] transition-colors cursor-pointer max-w-full"
+              >
+                {folderColorHex && (
+                  <span
+                    className="h-2 w-2 rounded-full shrink-0"
+                    style={{ backgroundColor: folderColorHex }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="truncate">{folderName}</span>
+                <svg className="h-3 w-3 opacity-60 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+              {isFolderPopoverOpen && folderPopoverContent}
+            </div>
+          ) : (
+            <p className="text-[11px] font-semibold text-charcoal/55 dark:text-text-dark/50 px-2 truncate">
+              {folderName}
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">

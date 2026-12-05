@@ -4,6 +4,7 @@ import { useNoteTaker } from './hooks/useNoteTaker';
 import Sidebar from './components/Sidebar';
 import NoteStream from './components/NoteStream';
 import NoteEditor from './components/NoteEditor';
+import ErrorBoundary from './components/ErrorBoundary';
 import { supabase, supabaseInitError } from './supabaseClient';
 import { Session } from '@supabase/supabase-js';
 import Auth from './components/Auth';
@@ -414,6 +415,8 @@ const NotaApp: React.FC<NotaAppProps> = ({
   const initialUrlChecked = useRef(false);
   const initialActionChecked = useRef(false);
   const streamEdgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
+  const foldersRef = useRef(folders);
+  foldersRef.current = folders;
   const [loadingMessageIndex, setLoadingMessageIndex] = useState(0);
 
   const LOADING_MESSAGES = [
@@ -492,6 +495,12 @@ const NotaApp: React.FC<NotaAppProps> = ({
   }, [loading, allNotes]);
 
   useEffect(() => {
+    if (!loading && activeFolderId !== 'all' && !folders.some(f => f.id === activeFolderId)) {
+      setActiveFolderId('all');
+    }
+  }, [loading, activeFolderId, folders]);
+
+  useEffect(() => {
     setActiveNote(currentActiveNote => {
       if (!currentActiveNote) return null;
       const updatedNoteInList = allNotes.find(n => n.id === currentActiveNote.id);
@@ -508,7 +517,9 @@ const NotaApp: React.FC<NotaAppProps> = ({
         updatedNoteInList.font_size !== currentActiveNote.font_size ||
         updatedNoteInList.content.length !== currentActiveNote.content.length ||
         updatedNoteInList.folderId !== currentActiveNote.folderId ||
-        updatedNoteInList.folder_id !== currentActiveNote.folder_id
+        updatedNoteInList.folder_id !== currentActiveNote.folder_id ||
+        updatedNoteInList.folderName !== currentActiveNote.folderName ||
+        updatedNoteInList.folderColorIndex !== currentActiveNote.folderColorIndex
       ) {
         return updatedNoteInList;
       }
@@ -660,17 +671,48 @@ const NotaApp: React.FC<NotaAppProps> = ({
     }
   };
 
-  const handleDeleteNote = (noteId: string, folderId: string) => {
-    deleteNote(folderId, noteId);
-  };
+  const handleDeleteNote = useCallback(async (noteId: string, folderId: string) => {
+    const message = await deleteNote(folderId, noteId);
+    if (message) onToast(message, 'error');
+  }, [deleteNote, onToast]);
 
   const handleUpdateNote = useCallback((updatedNote: Note) => {
     return updateNote(updatedNote.folder_id, updatedNote);
   }, [updateNote]);
   
-  const handleTogglePin = useCallback((noteId: string, folderId: string) => {
-    togglePinNote(folderId, noteId);
-  }, [togglePinNote]);
+  const handleTogglePin = useCallback(async (noteId: string, folderId: string) => {
+    const message = await togglePinNote(folderId, noteId);
+    if (message) onToast(message, 'error');
+  }, [togglePinNote, onToast]);
+
+  const handleMoveNote = useCallback(async (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => {
+    const targetFolder = foldersRef.current.find(f => f.id === destinationFolderId);
+    const result = await moveNote(noteId, sourceFolderId, destinationFolderId);
+    if (result.error) {
+      onToast(result.error, 'error');
+    } else if (result.moved && targetFolder) {
+      onToast(`Moved to "${targetFolder.name}"`, 'success');
+    }
+  }, [moveNote, onToast]);
+
+  const handleAddFolder = useCallback(async (name: string): Promise<boolean> => {
+    const message = await addFolder(name);
+    if (message) {
+      onToast(message, 'error');
+      return false;
+    }
+    return true;
+  }, [addFolder, onToast]);
+
+  const handleDeleteFolder = useCallback(async (folderId: string) => {
+    const message = await deleteFolder(folderId);
+    if (message) onToast(message, 'error');
+  }, [deleteFolder, onToast]);
+
+  const handleUpdateFolder = useCallback(async (folderId: string, updates: Partial<Pick<Folder, 'name' | 'color_index'>>) => {
+    const message = await updateFolder(folderId, updates);
+    if (message) onToast(message, 'error');
+  }, [updateFolder, onToast]);
 
   const handleBackFromEditor = useCallback(() => {
     setJustCreatedNoteId(null);
@@ -715,48 +757,67 @@ const NotaApp: React.FC<NotaAppProps> = ({
   return (
     <div className="h-[100dvh] w-full font-body text-charcoal dark:text-text-dark nota-desk-surface flex overflow-hidden">
       {activeNote && activeNote.id ? (
-        <NoteEditor 
-            key={activeNote.id}
-            note={activeNote}
-            folderName={noteEditorFolderName}
-            autoFocusOnMount={activeNote.id === justCreatedNoteId}
-            onBack={handleBackFromEditor}
-            onUpdateNote={handleUpdateNote}
-        />
+        <ErrorBoundary
+          variant="panel"
+          title="Couldn't display this note"
+          description="Something unexpected happened while rendering this note. Your notes are still safe."
+          resetKeys={[activeNote.id]}
+          secondaryActionLabel="Back to Notes"
+          onSecondaryAction={handleBackFromEditor}
+        >
+          <NoteEditor
+              key={activeNote.id}
+              note={activeNote}
+              folderName={noteEditorFolderName}
+              folders={folders}
+              autoFocusOnMount={activeNote.id === justCreatedNoteId}
+              onBack={handleBackFromEditor}
+              onUpdateNote={handleUpdateNote}
+              onMoveNote={handleMoveNote}
+          />
+        </ErrorBoundary>
       ) : (
         <>
-            <Sidebar 
-                folders={folders}
-                activeFolderId={activeFolderId}
-                onSelectFolder={(folderId) => {
-                    setActiveFolderId(folderId);
-                    setIsSidebarOpen(false);
-                }}
-                onAddFolder={async (name) => {
-                    const message = await addFolder(name);
-                    if (message) onToast(message);
-                }}
-                onDeleteFolder={deleteFolder}
-                onUpdateFolder={async (folderId, updates) => {
-                    const message = await updateFolder(folderId, updates);
-                    if (message) onToast(message);
-                }}
-                onReorderFolders={reorderFolders}
-                isOpen={isSidebarOpen}
-                onClose={() => setIsSidebarOpen(false)}
-                userEmail={session.user.email}
-                theme={theme}
-                onToggleTheme={toggleTheme}
-                showNoteColorLabels={showNoteColorLabels}
-                onToggleNoteColorLabels={toggleShowNoteColorLabels}
-                onMoveNote={moveNote}
-                onToast={onToast}
-                mfaEnabled={mfaEnabled}
-                onOpenSecurity={() => {
-                    setIsSidebarOpen(false);
-                    setIsSecurityOpen(true);
-                }}
-            />
+            <ErrorBoundary
+              variant="panel"
+              containerClassName={
+                isSidebarOpen
+                  ? 'fixed inset-y-0 left-0 z-40 w-72 max-w-[84vw] flex items-center justify-center p-4 nota-rail-surface md:static md:w-[264px] md:shrink-0'
+                  : 'hidden md:flex md:w-[264px] md:shrink-0 items-center justify-center h-full p-4 nota-rail-surface'
+              }
+              title="Sidebar hiccup"
+              description="The notebook list hit an error. Tap Try Again to restore it — your notes are safe."
+              resetKeys={[folders.length, activeFolderId]}
+              secondaryActionLabel={isSidebarOpen ? 'Close' : undefined}
+              onSecondaryAction={isSidebarOpen ? () => setIsSidebarOpen(false) : undefined}
+            >
+              <Sidebar
+                  folders={folders}
+                  activeFolderId={activeFolderId}
+                  onSelectFolder={(folderId) => {
+                      setActiveFolderId(folderId);
+                      setIsSidebarOpen(false);
+                  }}
+                  onAddFolder={handleAddFolder}
+                  onDeleteFolder={handleDeleteFolder}
+                  onUpdateFolder={handleUpdateFolder}
+                  onReorderFolders={reorderFolders}
+                  isOpen={isSidebarOpen}
+                  onClose={() => setIsSidebarOpen(false)}
+                  userEmail={session.user.email}
+                  theme={theme}
+                  onToggleTheme={toggleTheme}
+                  showNoteColorLabels={showNoteColorLabels}
+                  onToggleNoteColorLabels={toggleShowNoteColorLabels}
+                  onMoveNote={handleMoveNote}
+                  onToast={onToast}
+                  mfaEnabled={mfaEnabled}
+                  onOpenSecurity={() => {
+                      setIsSidebarOpen(false);
+                      setIsSecurityOpen(true);
+                  }}
+              />
+            </ErrorBoundary>
             <main
                 onTouchStart={handleStreamTouchStart}
                 onTouchEnd={handleStreamTouchEnd}
@@ -791,39 +852,61 @@ const NotaApp: React.FC<NotaAppProps> = ({
                         </div>
                     </div>
                 )}
-                <NoteStream
-                    title={activeFolderName}
-                    showFolderPills={activeFolderId === 'all'}
-                    folders={folders}
-                    activeFolderId={activeFolderId}
-                    onSelectFolder={(folderId) => {
-                        setActiveFolderId(folderId);
-                        setIsSidebarOpen(false);
-                    }}
-                    notes={filteredNotes}
-                    onSelectNote={handleSelectNote}
-                    onAddNote={handleAddNote}
-                    onDeleteNote={handleDeleteNote}
-                    onTogglePin={handleTogglePin}
-                    onMenuClick={() => setIsSidebarOpen(true)}
-                    viewMode={viewMode}
-                    onToggleViewMode={toggleViewMode}
-                    theme={theme}
-                    onToggleTheme={toggleTheme}
-                    showNoteColorLabels={showNoteColorLabels}
-                    searchQuery={searchQuery}
-                    onSearchChange={setSearchQuery}
-                />
+                <ErrorBoundary
+                  variant="panel"
+                  title="Couldn't load this note list"
+                  description="Something went wrong rendering this folder view. Try again or switch to All Notes."
+                  resetKeys={[activeFolderId, filteredNotes.length]}
+                  secondaryActionLabel={activeFolderId !== 'all' ? 'View All Notes' : undefined}
+                  onSecondaryAction={activeFolderId !== 'all' ? () => setActiveFolderId('all') : undefined}
+                >
+                  <NoteStream
+                      title={activeFolderName}
+                      showFolderPills={activeFolderId === 'all'}
+                      folders={folders}
+                      activeFolderId={activeFolderId}
+                      onSelectFolder={(folderId) => {
+                          setActiveFolderId(folderId);
+                          setIsSidebarOpen(false);
+                      }}
+                      notes={filteredNotes}
+                      onSelectNote={handleSelectNote}
+                      onAddNote={handleAddNote}
+                      onDeleteNote={handleDeleteNote}
+                      onTogglePin={handleTogglePin}
+                      onMoveNote={handleMoveNote}
+                      onMenuClick={() => setIsSidebarOpen(true)}
+                      viewMode={viewMode}
+                      onToggleViewMode={toggleViewMode}
+                      theme={theme}
+                      onToggleTheme={toggleTheme}
+                      showNoteColorLabels={showNoteColorLabels}
+                      searchQuery={searchQuery}
+                      onSearchChange={setSearchQuery}
+                  />
+                </ErrorBoundary>
             </main>
         </>
       )}
-      <SecurityModal
-        isOpen={isSecurityOpen}
-        onClose={() => setIsSecurityOpen(false)}
-        userEmail={session.user.email}
-        onMfaChanged={onMfaChanged}
-        onToast={onToast}
-      />
+      {isSecurityOpen && (
+        <ErrorBoundary
+          variant="panel"
+          containerClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          title="Security panel error"
+          description="Couldn't open Security & 2FA right now."
+          resetKeys={[isSecurityOpen]}
+          secondaryActionLabel="Close"
+          onSecondaryAction={() => setIsSecurityOpen(false)}
+        >
+          <SecurityModal
+            isOpen={isSecurityOpen}
+            onClose={() => setIsSecurityOpen(false)}
+            userEmail={session.user.email}
+            onMfaChanged={onMfaChanged}
+            onToast={onToast}
+          />
+        </ErrorBoundary>
+      )}
     </div>
   );
 };

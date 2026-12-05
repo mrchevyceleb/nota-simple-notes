@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Note, Tool, CanvasBlock, CanvasDrawingBlock, PaperStyle, FontSize, CanvasTextBlock } from '../types';
-import { ICONS, PEN_COLORS, HIGHLIGHTER_COLORS, STROKE_WIDTHS } from '../constants';
+import { Folder, Note, Tool, CanvasBlock, CanvasDrawingBlock, PaperStyle, FontSize, CanvasTextBlock } from '../types';
+import { FOLDER_COLORS, ICONS, PEN_COLORS, HIGHLIGHTER_COLORS, STROKE_WIDTHS } from '../constants';
 import NoteCanvas from './NoteCanvas';
 import EditorToolbar, { EditorToolStrip } from './editor/EditorToolbar';
 import DrawingPopover from './editor/DrawingPopover';
@@ -15,9 +15,11 @@ import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '.
 interface NoteEditorProps {
   note: Note;
   folderName: string;
+  folders?: Folder[];
   autoFocusOnMount?: boolean;
   onBack: () => void;
   onUpdateNote: (note: Note) => Promise<boolean>;
+  onMoveNote?: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void | Promise<void>;
 }
 
 const DRAFT_STORAGE_PREFIX = 'nota_unsaved_draft_';
@@ -216,7 +218,7 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
   };
 };
 
-const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote }) => {
+const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [], autoFocusOnMount = false, onBack, onUpdateNote, onMoveNote }) => {
   const [theme] = useTheme();
   const migratedContent = useMemo(() => {
     try {
@@ -301,6 +303,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
 
   const drawingPopover = usePopover({ onPositionUpdate: popoverPositioner });
   const paperPopover = usePopover();
+  const folderPopover = usePopover();
   const textColorPopover = usePopover({ onPositionUpdate: popoverPositioner });
 
   const onUpdateNoteRef = useRef(onUpdateNote);
@@ -441,6 +444,19 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     }
   }, [debouncedOnUpdateNote, onBack, persistNote]);
 
+  // Always keep folder_id and is_pinned in sync with server/parent changes even while dirty or interacting
+  // so typing after a move or pin never reverts those fields.
+  useEffect(() => {
+    if (draftRef.current.folder_id !== note.folder_id || draftRef.current.is_pinned !== note.is_pinned) {
+      draftRef.current = { ...draftRef.current, folder_id: note.folder_id, is_pinned: note.is_pinned };
+      setCurrentNote(prev =>
+        prev.folder_id === note.folder_id && prev.is_pinned === note.is_pinned
+          ? prev
+          : { ...prev, folder_id: note.folder_id, is_pinned: note.is_pinned }
+      );
+    }
+  }, [note.folder_id, note.is_pinned]);
+
   useEffect(() => {
     if (isInteracting || saveStatus !== 'saved') return;
     if (note === lastSeenNotePropRef.current) return;
@@ -450,9 +466,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       return;
     }
 
-    const newContent = isLegacyContent(note.content)
-      ? migrateLegacyToCanvas(note.content, getDefaultCanvasWidth())
-      : note.content as CanvasBlock[];
+    const safeIncomingContent = Array.isArray(note.content) ? note.content : defaultCanvasBlock();
+    const newContent = isLegacyContent(safeIncomingContent)
+      ? migrateLegacyToCanvas(safeIncomingContent, getDefaultCanvasWidth())
+      : safeIncomingContent as CanvasBlock[];
     const incomingNote = { ...note, content: newContent };
     const incomingFp = noteFingerprint(incomingNote);
     const draftFp = noteFingerprint(draftRef.current);
@@ -653,7 +670,19 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     });
   }, [updateNote]);
 
-  const anyPopoverOpen = drawingPopover.isOpen || textColorPopover.isOpen || paperPopover.isOpen || showClearConfirm;
+  const anyPopoverOpen = drawingPopover.isOpen || textColorPopover.isOpen || paperPopover.isOpen || folderPopover.isOpen || showClearConfirm;
+
+  const activeFolderIndex = folders.findIndex(f => f.id === currentNote.folder_id);
+  const activeFolder = activeFolderIndex >= 0 ? folders[activeFolderIndex] : null;
+  const activeFolderColorHex = activeFolder
+    ? FOLDER_COLORS[(((activeFolder.color_index ?? activeFolderIndex) % FOLDER_COLORS.length) + FOLDER_COLORS.length) % FOLDER_COLORS.length].hex
+    : undefined;
+
+  const handleSelectFolderInEditor = useCallback((destinationFolderId: string) => {
+    folderPopover.close();
+    if (!onMoveNote || destinationFolderId === currentNote.folder_id) return;
+    void onMoveNote(currentNote.id, currentNote.folder_id, destinationFolderId);
+  }, [currentNote.folder_id, currentNote.id, folderPopover, onMoveNote]);
 
   useEffect(() => {
     const isDrawing = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
@@ -855,6 +884,58 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       <EditorToolbar
         title={currentNote.title}
         folderName={folderName}
+        folderColorHex={activeFolderColorHex}
+        canSwitchFolder={Boolean(onMoveNote && folders.length > 0)}
+        isFolderPopoverOpen={folderPopover.isOpen}
+        folderTriggerRef={folderPopover.toggleRef as React.RefObject<HTMLButtonElement | null>}
+        onToggleFolderPopover={() => {
+          if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
+          folderPopover.toggle();
+        }}
+        folderPopoverContent={
+          !isMobileView ? (
+            <div
+              ref={folderPopover.popoverRef}
+              role="menu"
+              className="absolute left-0 top-full mt-1.5 z-50 w-56 p-1.5 rounded-2xl nota-sheet-surface animate-slide-in-down"
+            >
+              <div className="px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.1em] text-charcoal/50 dark:text-text-dark/50">
+                Move to notebook
+              </div>
+              <div className="max-h-60 overflow-y-auto overscroll-contain flex flex-col gap-0.5 mt-0.5">
+                {folders.map((folder, idx) => {
+                  const rawIdx = folder.color_index ?? idx;
+                  const safeIdx = ((rawIdx % FOLDER_COLORS.length) + FOLDER_COLORS.length) % FOLDER_COLORS.length;
+                  const fColor = FOLDER_COLORS[safeIdx];
+                  const isCurrent = folder.id === currentNote.folder_id;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      role="menuitem"
+                      aria-current={isCurrent ? 'true' : undefined}
+                      onClick={() => handleSelectFolderInEditor(folder.id)}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[13px] font-semibold text-left transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'bg-accent/12 dark:bg-accent-dark/18 text-accent dark:text-accent-dark'
+                          : 'text-charcoal dark:text-text-dark hover:bg-charcoal/[0.05] dark:hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: fColor.hex }} aria-hidden="true" />
+                        <span className="truncate">{folder.name}</span>
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-mono text-[11px] opacity-60 tabular-nums">{folder.notes.length}</span>
+                        {isCurrent && React.cloneElement(ICONS.checkmark, { className: 'h-3.5 w-3.5' })}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null
+        }
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
         onBack={handleBack}
@@ -883,6 +964,65 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         }
         {...sharedToolStripProps}
       />
+
+      {isMobileView && folderPopover.isOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[3px] animate-fade-in"
+            onClick={folderPopover.close}
+            aria-hidden="true"
+          />
+          <div
+            ref={folderPopover.popoverRef}
+            role="menu"
+            className="fixed bottom-0 inset-x-0 z-50 mx-auto w-full max-w-md rounded-t-3xl nota-sheet-surface px-4 pt-2.5 animate-slide-in-up flex flex-col gap-1.5"
+            style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}
+          >
+            <div className="w-10 h-1 rounded-full bg-charcoal/20 dark:bg-text-dark/25 mx-auto mb-1" aria-hidden="true" />
+            <p className="font-display text-sm font-bold text-charcoal dark:text-text-dark px-2 pb-1">
+              Move to notebook
+            </p>
+            <div className="max-h-[48dvh] overflow-y-auto overscroll-contain flex flex-col gap-1">
+              {folders.map((folder, idx) => {
+                const rawIdx = folder.color_index ?? idx;
+                const safeIdx = ((rawIdx % FOLDER_COLORS.length) + FOLDER_COLORS.length) % FOLDER_COLORS.length;
+                const fColor = FOLDER_COLORS[safeIdx];
+                const isCurrent = folder.id === currentNote.folder_id;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    role="menuitem"
+                    aria-current={isCurrent ? 'true' : undefined}
+                    onClick={() => handleSelectFolderInEditor(folder.id)}
+                    className={`flex items-center justify-between gap-3 px-3.5 min-h-[48px] rounded-2xl text-[15px] font-semibold transition-colors motion-safe:transition-all motion-safe:active:scale-[0.99] ${
+                      isCurrent
+                        ? 'bg-accent/12 dark:bg-accent-dark/18 text-accent dark:text-accent-dark'
+                        : 'text-charcoal dark:text-text-dark hover:bg-charcoal/[0.05] dark:hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <span className="h-3 w-3 rounded-full shrink-0" style={{ backgroundColor: fColor.hex }} aria-hidden="true" />
+                      <span className="truncate">{folder.name}</span>
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-xs opacity-65 tabular-nums">{folder.notes.length}</span>
+                      {isCurrent && React.cloneElement(ICONS.checkmark, { className: 'h-4 w-4' })}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={folderPopover.close}
+              className="mt-1 min-h-[46px] rounded-2xl nota-keycap-secondary text-sm font-semibold"
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      )}
 
       {isMobileView && paperPopover.isOpen && (
         <PaperOptionsPopover

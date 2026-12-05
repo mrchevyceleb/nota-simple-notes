@@ -39,6 +39,7 @@ interface NoteStreamProps {
     onAddNote: () => void;
     onDeleteNote: (noteId: string, folderId: string) => void;
     onTogglePin: (noteId: string, folderId: string) => void;
+    onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void | Promise<void>;
     onMenuClick: () => void;
     viewMode: ViewMode;
     onToggleViewMode: () => void;
@@ -60,6 +61,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
     onAddNote,
     onDeleteNote,
     onTogglePin,
+    onMoveNote,
     onMenuClick,
     viewMode,
     onToggleViewMode,
@@ -241,11 +243,13 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                     <NoteCard
                         key={note.id}
                         note={note}
+                        folders={folders}
                         index={idx}
                         viewMode={viewMode}
                         onSelect={onSelectNote}
                         onTogglePin={onTogglePin}
                         onDelete={handleRequestDelete}
+                        onMoveNote={onMoveNote}
                         showNoteColorLabels={showNoteColorLabels}
                         showFolderPill={showFolderPills}
                         relativeDate={formatRelativeDate(note.updated_at, nowMs)}
