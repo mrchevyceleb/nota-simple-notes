@@ -426,7 +426,7 @@ function parseInline(src, depth = 0, insideLink = false) {
     if (startIdx >= noCloserFrom[missKey]) return -1;
     const dLen = delim.length;
     const dChar = delim[0];
-    let tripleDepth = 0;
+    let nestedMarkers = 0;
     let pos = startIdx;
     while (pos < len) {
       const chAt = src[pos];
@@ -442,12 +442,27 @@ function parseInline(src, depth = 0, insideLink = false) {
         pos = closeTicks !== -1 ? closeTicks + ticks : pos + ticks;
         continue;
       }
-      if (src.startsWith(delim, pos)) {
-        let runLen = dLen;
+      if (chAt === dChar) {
+        let runLen = 1;
         while (pos + runLen < len && src[pos + runLen] === dChar) runLen += 1;
 
         const runPrevChar = pos > 0 ? src[pos - 1] : '';
         const runNextChar = pos + runLen < len ? src[pos + runLen] : '';
+        const canOpenRun = !isSpaceChar(runNextChar) && runNextChar !== '';
+        const canCloseRun = pos > startIdx && !isSpaceChar(runPrevChar);
+
+        // Track nested `***` runs (and any shorter closing runs that consume them)
+        // so `*outer ***important** details* tail*` and `*outer ***inner*** tail*` close accurately.
+        if (dLen < 3 && runLen === 3 && !canCloseRun && canOpenRun) {
+          nestedMarkers += 3;
+          pos += runLen;
+          continue;
+        }
+        if (dLen < 3 && nestedMarkers > 0 && canCloseRun && runLen <= 3) {
+          nestedMarkers = Math.max(0, nestedMarkers - runLen);
+          pos += runLen;
+          continue;
+        }
 
         // Single `*`/`_` must never close on a double `**`/`__` run (`*italic **bold** text*`)
         if (dLen === 1 && runLen === 2) {
@@ -460,21 +475,9 @@ function parseInline(src, depth = 0, insideLink = false) {
           continue;
         }
 
-        // For 3-char runs encountered inside a 1- or 2-char opener, evaluate the FULL run context:
-        // whitespace before `***` means it opens inner bold+italic (`*outer ***inner*** tail*`), never closes outer.
-        if (runLen === 3 && dLen < 3) {
-          const canOpenRun = !isSpaceChar(runNextChar) && runNextChar !== '';
-          const canCloseRun = pos > startIdx && !isSpaceChar(runPrevChar);
-          if (!canCloseRun) {
-            if (canOpenRun) tripleDepth += 1;
-            pos += runLen;
-            continue;
-          }
-          if (tripleDepth > 0) {
-            tripleDepth -= 1;
-            pos += runLen;
-            continue;
-          }
+        if (runLen === 3 && dLen < 3 && !canCloseRun) {
+          pos += runLen;
+          continue;
         }
 
         const candidate = runLen === 3 && dLen < 3 ? pos + (3 - dLen) : pos;
@@ -649,13 +652,25 @@ function parseInline(src, depth = 0, insideLink = false) {
       const wordStartOk = !isUnder || !isWordChar(prevChar);
 
       if (wordStartOk) {
-        // Triple `***` / `___`
+        // Triple `***` / `___` (and asymmetric splits like `***important** details*` or `***bold* italic**`)
         if (src[i + 1] === ch && src[i + 2] === ch && src[i + 3] !== ch && i + 3 < len && !isSpaceChar(src[i + 3])) {
           const delim = ch + ch + ch;
           const closeIdx = findDelimCloser(delim, i + 3, isUnder, isUnder ? 'tripleUnder' : 'tripleStar');
           if (closeIdx !== -1) {
             out.push(`<strong><em>${parseInline(src.slice(i + 3, closeIdx), depth + 1, insideLink)}</em></strong>`);
             i = closeIdx + 3;
+            continue;
+          }
+          const singleClose = findDelimCloser(ch, i + 3, isUnder, isUnder ? 'singleUnder' : 'singleStar');
+          const doubleClose = findDelimCloser(ch + ch, i + 3, isUnder, isUnder ? 'doubleUnder' : 'doubleStar');
+          if (singleClose !== -1 && (doubleClose === -1 || singleClose > doubleClose)) {
+            out.push(`<em>${parseInline(src.slice(i + 1, singleClose), depth + 1, insideLink)}</em>`);
+            i = singleClose + 1;
+            continue;
+          }
+          if (doubleClose !== -1) {
+            out.push(`<strong>${parseInline(src.slice(i + 2, doubleClose), depth + 1, insideLink)}</strong>`);
+            i = doubleClose + 2;
             continue;
           }
         }

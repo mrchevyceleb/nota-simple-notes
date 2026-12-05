@@ -100,11 +100,11 @@ const openSafeLink = (rawHref: string, targetAttr: string, root: HTMLElement | n
     }
     if (!fragment) return false;
     const normalized = slugifyHeading(fragment);
-    const headings = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'));
+    const noteScope = root.closest<HTMLElement>('[data-editor-scroller]') || root;
+    const headings = Array.from(noteScope.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'));
     const match = headings.find(h => slugifyHeading(h.textContent || '') === normalized);
-    if (match) {
-      match.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    if (!match) return false;
+    match.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return true;
   }
 
@@ -156,6 +156,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
+  const pillButtonRef = useRef<HTMLButtonElement | null>(null);
   const activeAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const lastCommittedHtmlRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
@@ -218,12 +219,20 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
         return;
       }
     }
+    // Flip pill below the link whenever headroom under the sticky editor toolbar is tight
+    const scroller = root.closest<HTMLElement>('[data-editor-scroller]');
+    const visibleTop = scroller ? scroller.getBoundingClientRect().top : 0;
+    const spaceAbove = rect.top - visibleTop;
+    const top = spaceAbove < 52
+      ? rect.bottom - rootRect.top + 8
+      : Math.max(0, rect.top - rootRect.top - 40);
+
     activeAnchorRef.current = anchor;
     setActiveLink({
       href: rawHref,
       label: formatLinkLabel(rawHref),
       isFragment: rawHref.startsWith('#'),
-      top: Math.max(0, rect.top - rootRect.top - 42),
+      top,
       left: Math.max(0, Math.min(rect.left - rootRect.left, Math.max(0, rootRect.width - 210))),
     });
   }, [clearActiveLink]);
@@ -234,6 +243,8 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
     const isChecked = item.getAttribute('data-checked') === 'true';
     const next = isChecked ? 'false' : 'true';
     item.setAttribute('data-checked', next);
+    item.setAttribute('role', 'checkbox');
+    item.setAttribute('aria-checked', next);
     const label = (item.textContent || '').trim().slice(0, 80);
     setLiveStatus(`${next === 'true' ? 'Checked' : 'Unchecked'}${label ? `: ${label}` : ' item'}`);
     commitDomHtml(el);
@@ -280,6 +291,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
         const nextFocus = e.relatedTarget as Node | null;
         if (nextFocus && containerRef.current?.contains(nextFocus)) return;
         clearActiveLink();
+        onBlur();
       }}
     >
       <div className="sr-only" aria-live="polite" aria-atomic="true">
@@ -366,6 +378,12 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
             clearActiveLink();
             return;
           }
+          // Move focus directly to the floating link pill on Tab even when scrollable code blocks follow in the note
+          if (e.key === 'Tab' && !e.shiftKey && activeLink && pillButtonRef.current) {
+            e.preventDefault();
+            pillButtonRef.current.focus();
+            return;
+          }
           // Keyboard toggle for checklist items (Ctrl+Enter / Cmd+Enter), only when not composing or deferring remote content
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
             if (isComposingRef.current || pendingRemoteContentRef.current !== null) return;
@@ -379,12 +397,6 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
         onFocus={() => {
           onFocus();
           onCaretActivity?.();
-        }}
-        onBlur={(e) => {
-          const nextFocus = e.relatedTarget as Node | null;
-          if (nextFocus && containerRef.current?.contains(nextFocus)) return;
-          clearActiveLink();
-          onBlur();
         }}
         onKeyUp={() => {
           if (ref.current) {
@@ -434,13 +446,16 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
           }}
         >
           <button
+            ref={pillButtonRef}
             type="button"
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
+              const isKeyboardActivation = e.detail === 0;
               const liveAnchor = activeAnchorRef.current;
               if (!liveAnchor || !ref.current?.contains(liveAnchor)) {
                 clearActiveLink();
+                if (isKeyboardActivation) ref.current?.focus();
                 return;
               }
               const liveHref = (liveAnchor.getAttribute('href') || '').trim();
@@ -449,11 +464,17 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
                 openSafeLink(liveHref, liveTarget, ref.current);
               }
               clearActiveLink();
+              if (isKeyboardActivation) {
+                ref.current?.focus();
+              }
             }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault();
                 clearActiveLink();
+                ref.current?.focus();
+              } else if (e.key === 'Tab' && e.shiftKey) {
+                e.preventDefault();
                 ref.current?.focus();
               }
             }}

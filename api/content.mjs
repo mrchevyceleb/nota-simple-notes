@@ -83,15 +83,20 @@ function isWhitespace(ch) {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
+// Exact WHATWG HTML5 named character references for punctuation/URL/common attribute entities
 const HTML_NAMED_ENTITIES = {
   amp: '&',
+  AMP: '&',
   lt: '<',
+  LT: '<',
   gt: '>',
+  GT: '>',
   quot: '"',
+  QUOT: '"',
   apos: "'",
   nbsp: '\u00a0',
-  tab: '\t',
-  newline: '\n',
+  Tab: '\t',
+  NewLine: '\n',
   excl: '!',
   num: '#',
   dollar: '$',
@@ -111,25 +116,28 @@ const HTML_NAMED_ENTITIES = {
   lsqb: '[',
   bsol: '\\',
   rsqb: ']',
-  hat: '^',
+  Hat: '^',
   lowbar: '_',
   grave: '`',
   lcub: '{',
   verbar: '|',
   rcub: '}',
-  tilde: '~',
-  dash: '-',
-  hyphen: '-',
+  tilde: '\u02dc',
+  dash: '\u2010',
+  hyphen: '\u2010',
   ndash: '\u2013',
   mdash: '\u2014',
   hellip: '\u2026',
   copy: '\u00a9',
+  COPY: '\u00a9',
   reg: '\u00ae',
+  REG: '\u00ae',
   trade: '\u2122',
+  TRADE: '\u2122',
 };
 
 function decodeHtmlEntities(str) {
-  return String(str).replace(/&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,15}));/g, (match, dec, hex, named) => {
+  return String(str).replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,15}));/g, (match, dec, hex, named) => {
     if (dec !== undefined) {
       const cp = Number(dec);
       if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff) {
@@ -144,9 +152,8 @@ function decodeHtmlEntities(str) {
       }
       return match;
     }
-    const lower = named.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, lower)
-      ? HTML_NAMED_ENTITIES[lower]
+    return Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, named)
+      ? HTML_NAMED_ENTITIES[named]
       : match;
   });
 }

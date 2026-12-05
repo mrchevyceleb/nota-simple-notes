@@ -22,7 +22,7 @@ export const sanitizeHtml = (html: string): string => {
 
   if (
     typeof document === 'undefined' ||
-    (!clean.includes('<table') && !clean.includes('<a') && !clean.includes('<img') && !clean.includes('<ol') && !clean.includes('nota-table-wrap'))
+    (!clean.includes('<table') && !clean.includes('<a') && !clean.includes('<img') && !clean.includes('<ol') && !clean.includes('nota-table-wrap') && !clean.includes('checklist-item') && !clean.includes('nota-checklist'))
   ) {
     return clean;
   }
@@ -98,6 +98,17 @@ export const sanitizeHtml = (html: string): string => {
     relTokens.add('noopener');
     relTokens.add('noreferrer');
     link.setAttribute('rel', Array.from(relTokens).join(' '));
+  });
+
+  // Expose valid ARIA checkbox semantics on markdown checklists without accepting untrusted raw `role` attrs
+  template.content.querySelectorAll('ul.nota-checklist').forEach(ul => {
+    ul.setAttribute('role', 'group');
+    ul.setAttribute('aria-label', 'Checklist');
+  });
+  template.content.querySelectorAll('.checklist-item').forEach(item => {
+    const checked = item.getAttribute('data-checked') === 'true';
+    item.setAttribute('role', 'checkbox');
+    item.setAttribute('aria-checked', checked ? 'true' : 'false');
   });
 
   return template.innerHTML;
