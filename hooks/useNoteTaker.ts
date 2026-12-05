@@ -10,6 +10,7 @@ import {
   NormalizedNoteStore,
   compareNoteRevision,
   hydrateStore,
+  mergeContentBlocks,
   mergeSnapshotIntoStore,
   normalizeFolderRow,
   normalizeNoteRow,
@@ -164,15 +165,43 @@ const writeSavedFolderOrder = (order: string[]): void => {
   }
 };
 
+type ConflictMergeResult =
+  | { ok: true; patch: NotePatch }
+  | { ok: false; error: string };
+
 const buildConflictMergedPatch = (
   base: Note | null,
   patch: NotePatch,
   remote: Note
-): NotePatch => {
-  if (!base) return patch;
+): ConflictMergeResult => {
+  if (!base) return { ok: true, patch };
   const merged: NotePatch = {};
   const keys = Object.keys(patch) as EditableNoteField[];
   for (const field of keys) {
+    if (field === 'content' && patch.content !== undefined) {
+      const localJson = JSON.stringify(patch.content);
+      const baseJson = JSON.stringify(base.content);
+      const remoteJson = JSON.stringify(remote.content);
+      if (localJson === baseJson || localJson === remoteJson) {
+        continue;
+      }
+      if (remoteJson === baseJson) {
+        merged.content = patch.content;
+        continue;
+      }
+      const blockMerge = mergeContentBlocks(base.content, patch.content, remote.content);
+      if (!blockMerge.ok) {
+        return {
+          ok: false,
+          error: 'This note was also edited on another device. Review or retry saving to avoid losing changes.',
+        };
+      }
+      if (JSON.stringify(blockMerge.merged) !== remoteJson) {
+        merged.content = blockMerge.merged;
+      }
+      continue;
+    }
+
     const isExplicitMetadataCommand = field === 'folder_id' || field === 'is_pinned';
     const shouldApply =
       isExplicitMetadataCommand ||
@@ -181,7 +210,17 @@ const buildConflictMergedPatch = (
       (merged as Record<string, unknown>)[field] = patch[field];
     }
   }
-  return merged;
+  return { ok: true, patch: merged };
+};
+
+const checkMfaReauthRequired = async (): Promise<boolean> => {
+  try {
+    const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (error || !data) return false;
+    return data.nextLevel === 'aal2' && data.currentLevel !== 'aal2';
+  } catch {
+    return false;
+  }
 };
 
 const createQuickNotesFolder = async (userId: string) => {
@@ -189,41 +228,43 @@ const createQuickNotesFolder = async (userId: string) => {
   if (error && error.code !== UNIQUE_VIOLATION) throw error;
 };
 
+/**
+ * Keyset-paginated full scan ordered by immutable primary key `id` so concurrent
+ * deletes or updates on earlier pages can never shift untouched rows behind the cursor.
+ */
 const fetchAllUserRows = async (
   table: 'folders' | 'notes',
-  userId: string,
-  orderColumn: 'created_at' | 'updated_at'
+  userId: string
 ): Promise<{ rows: unknown[]; complete: boolean }> => {
   const allRows: unknown[] = [];
-  let offset = 0;
-  let expectedTotal: number | null = null;
+  let lastId: string | null = null;
 
   while (true) {
-    const { data, count, error } = await supabase
+    let query = supabase
       .from(table)
-      .select('*', { count: 'exact' })
+      .select('*')
       .eq('user_id', userId)
-      .order(orderColumn, { ascending: false })
       .order('id', { ascending: true })
-      .range(offset, offset + REST_PAGE_SIZE - 1);
+      .limit(REST_PAGE_SIZE);
 
-    if (error) throw error;
-    if (typeof count === 'number' && Number.isFinite(count)) {
-      expectedTotal = count;
+    if (lastId !== null) {
+      query = query.gt('id', lastId);
     }
+
+    const { data, error } = await query;
+    if (error) throw error;
     const page = Array.isArray(data) ? data : [];
     if (page.length === 0) break;
     allRows.push(...page);
-    offset += page.length;
-    if (expectedTotal !== null) {
-      if (offset >= expectedTotal) break;
-    } else if (page.length < REST_PAGE_SIZE) {
+    const tail = page[page.length - 1] as { id?: unknown } | undefined;
+    const tailId = typeof tail?.id === 'string' ? tail.id : null;
+    if (page.length < REST_PAGE_SIZE || !tailId || tailId === lastId) {
       break;
     }
+    lastId = tailId;
   }
 
-  const complete = expectedTotal !== null ? offset >= expectedTotal : true;
-  return { rows: allRows, complete };
+  return { rows: allRows, complete: true };
 };
 
 type FetchedSnapshot = HydratedStoreResult & { complete: boolean };
@@ -248,8 +289,8 @@ const fetchExistingIdsByIds = async (
 
 const fetchNormalizedStore = async (userId: string): Promise<FetchedSnapshot> => {
   const [foldersRes, notesRes] = await Promise.all([
-    fetchAllUserRows('folders', userId, 'created_at'),
-    fetchAllUserRows('notes', userId, 'updated_at'),
+    fetchAllUserRows('folders', userId),
+    fetchAllUserRows('notes', userId),
   ]);
   const hydrated = hydrateStore(foldersRes.rows, notesRes.rows, readSavedFolderOrder());
   return {
@@ -273,6 +314,7 @@ export const useNoteTaker = (session: Session | null) => {
   storeRef.current = activeStore;
 
   const hasHydratedOrderRef = useRef(false);
+  const hasJoinedRealtimeRef = useRef(false);
   const sessionGenRef = useRef(0);
   const connectionGenRef = useRef(0);
   const mutationSeqRef = useRef(0);
@@ -287,10 +329,23 @@ export const useNoteTaker = (session: Session | null) => {
   const confirmedDeletedFoldersRef = useRef(new Set<string>());
   const folderEventSeqRef = useRef(new Map<string, number>());
 
+  const [pendingDeletedFolderIds, setPendingDeletedFolderIds] = useState<Set<string>>(() => new Set());
+  const [unavailableNoteIds, setUnavailableNoteIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const folders: Folder[] = useMemo(() => selectFoldersWithNotes(activeStore), [activeStore]);
+  const folders: Folder[] = useMemo(
+    () => selectFoldersWithNotes(activeStore, pendingDeletedFolderIds),
+    [activeStore, pendingDeletedFolderIds]
+  );
+
+  const markNoteUnavailable = useCallback((noteId: string) => {
+    setUnavailableNoteIds(prev => (prev.includes(noteId) ? prev : [...prev, noteId]));
+  }, []);
+
+  const clearNoteUnavailable = useCallback((noteId: string) => {
+    setUnavailableNoteIds(prev => (prev.includes(noteId) ? prev.filter(id => id !== noteId) : prev));
+  }, []);
 
   const touchFolderSeq = useCallback((folderId: string) => {
     folderTouchedSeqRef.current.set(folderId, ++mutationSeqRef.current);
@@ -454,7 +509,10 @@ export const useNoteTaker = (session: Session | null) => {
         if (!normalized) return;
         if (normalized.contentStatus !== 'valid') {
           if (normalized.contentStatus === 'invalid') {
-            w.contentInvalid = true;
+            if (!w.baseRow) {
+              w.contentInvalid = true;
+              markNoteUnavailable(noteId);
+            }
           }
           return;
         }
@@ -465,7 +523,9 @@ export const useNoteTaker = (session: Session | null) => {
         w.lastTouchedSeq = ++mutationSeqRef.current;
         recordObservedRev(w, fullNote.updated_at);
         w.contentInvalid = false;
+        clearNoteUnavailable(noteId);
         if (
+          hasJoinedRealtimeRef.current &&
           connectionGenRef.current === startConnGen &&
           (!w.maxObservedRev || compareNoteRevision(fullNote.updated_at, w.maxObservedRev) >= 0)
         ) {
@@ -538,7 +598,7 @@ export const useNoteTaker = (session: Session | null) => {
         }
       }
     },
-    [applyServerNote, getNoteWrite, hydrateFolderFromServer, updateStoreForOwner]
+    [applyServerNote, clearNoteUnavailable, getNoteWrite, hydrateFolderFromServer, markNoteUnavailable, updateStoreForOwner]
   );
 
   const reconcileNoteMetadataFromServer = useCallback(
@@ -610,7 +670,9 @@ export const useNoteTaker = (session: Session | null) => {
         w.baseRow = serverRow;
         w.needsMetadataReconcile = false;
         w.contentInvalid = false;
+        clearNoteUnavailable(noteId);
         if (
+          hasJoinedRealtimeRef.current &&
           connectionGenRef.current === startConnGen &&
           (!w.maxObservedRev || compareNoteRevision(serverRow.updated_at, w.maxObservedRev) >= 0)
         ) {
@@ -652,7 +714,7 @@ export const useNoteTaker = (session: Session | null) => {
         }
       }
     },
-    [getNoteWrite, hydrateFolderFromServer, updateStoreForOwner]
+    [clearNoteUnavailable, getNoteWrite, hydrateFolderFromServer, updateStoreForOwner]
   );
 
   const enqueueNoteOp = useCallback(
@@ -749,6 +811,7 @@ export const useNoteTaker = (session: Session | null) => {
                 let data: unknown[] | null = null;
                 let writeError: { message: string } | null = null;
                 let opConnGen = connectionGenRef.current;
+                let writtenPatch: NotePatch = patchToWrite;
 
                 if (!forceConflictCheck) {
                   const res = await attemptWrite(patchToWrite, opExpectedUpdatedAt);
@@ -791,7 +854,10 @@ export const useNoteTaker = (session: Session | null) => {
                     const normalizedRemote = normalizeNoteRow(freshRow, w.baseRow ?? undefined);
                     if (!normalizedRemote || normalizedRemote.contentStatus !== 'valid') {
                       if (normalizedRemote?.contentStatus === 'invalid') {
-                        w.contentInvalid = true;
+                        if (!w.baseRow) {
+                          w.contentInvalid = true;
+                          markNoteUnavailable(noteId);
+                        }
                       }
                       if (op.kind === 'editor') w.hasFailedEditorDraft = true;
                       else w.needsMetadataReconcile = true;
@@ -800,20 +866,31 @@ export const useNoteTaker = (session: Session | null) => {
                       continue;
                     }
                     const remoteNote = normalizedRemote.note;
-                    const mergedPatch = buildConflictMergedPatch(opBaseRow, patchToWrite, remoteNote);
+                    const mergeResult = buildConflictMergedPatch(opBaseRow, patchToWrite, remoteNote);
                     recordObservedRev(w, remoteNote.updated_at);
                     if (!w.serverUpdatedAt || compareNoteRevision(remoteNote.updated_at, w.serverUpdatedAt) >= 0) {
                       w.baseRow = remoteNote;
                       w.serverUpdatedAt = remoteNote.updated_at;
                     }
                     w.contentInvalid = false;
+                    clearNoteUnavailable(noteId);
                     if (
+                      hasJoinedRealtimeRef.current &&
                       connectionGenRef.current === fetchConnGen &&
                       (!w.maxObservedRev || compareNoteRevision(remoteNote.updated_at, w.maxObservedRev) >= 0)
                     ) {
                       w.contentUnverified = false;
                     }
 
+                    if ('error' in mergeResult) {
+                      const conflictErr = mergeResult.error;
+                      w.hasFailedEditorDraft = true;
+                      settled = true;
+                      batchWaiters.forEach(fn => fn({ ok: false, error: conflictErr }));
+                      continue;
+                    }
+
+                    const mergedPatch = mergeResult.patch;
                     if (Object.keys(mergedPatch).length === 0) {
                       if (!lastCommittedRow || compareNoteRevision(remoteNote.updated_at, lastCommittedRow.updated_at) >= 0) {
                         lastCommittedRow = remoteNote;
@@ -826,6 +903,7 @@ export const useNoteTaker = (session: Session | null) => {
                       continue;
                     }
 
+                    writtenPatch = mergedPatch;
                     opConnGen = connectionGenRef.current;
                     const retryRes = await attemptWrite(mergedPatch, remoteNote.updated_at);
                     if (sessionGenRef.current !== gen) {
@@ -853,7 +931,10 @@ export const useNoteTaker = (session: Session | null) => {
                   const normalizedCommitted = normalizeNoteRow(data[0], w.baseRow ?? undefined);
                   if (!normalizedCommitted || normalizedCommitted.contentStatus !== 'valid') {
                     if (normalizedCommitted?.contentStatus === 'invalid') {
-                      w.contentInvalid = true;
+                      if (!w.baseRow) {
+                        w.contentInvalid = true;
+                        markNoteUnavailable(noteId);
+                      }
                     }
                     if (op.kind === 'editor') w.hasFailedEditorDraft = true;
                     else w.needsMetadataReconcile = true;
@@ -870,10 +951,29 @@ export const useNoteTaker = (session: Session | null) => {
                     if (!lastCommittedRow || compareNoteRevision(committed.updated_at, lastCommittedRow.updated_at) >= 0) {
                       lastCommittedRow = committed;
                     }
+                    // Rebase any queued editor ops onto the fields this op just committed so a queued
+                    // undo (A -> B -> A) sees baseline B instead of being skipped as unchanged.
+                    const committedFields = Object.keys(writtenPatch) as EditableNoteField[];
+                    for (const queuedOp of w.pendingOps) {
+                      if (queuedOp.kind === 'editor') {
+                        if (queuedOp.baseRow) {
+                          const rebased: Record<string, unknown> = { ...queuedOp.baseRow };
+                          for (const field of committedFields) {
+                            rebased[field] = committed[field];
+                          }
+                          queuedOp.baseRow = rebased as unknown as Note;
+                        }
+                        if (queuedOp.expectedUpdatedAt && queuedOp.expectedUpdatedAt === opExpectedUpdatedAt) {
+                          queuedOp.expectedUpdatedAt = committed.updated_at;
+                        }
+                      }
+                    }
                     lastBatchSucceeded = true;
                     w.needsMetadataReconcile = false;
                     w.contentInvalid = false;
+                    clearNoteUnavailable(noteId);
                     if (
+                      hasJoinedRealtimeRef.current &&
                       connectionGenRef.current === opConnGen &&
                       (!w.maxObservedRev || compareNoteRevision(committed.updated_at, w.maxObservedRev) >= 0)
                     ) {
@@ -1000,9 +1100,11 @@ export const useNoteTaker = (session: Session | null) => {
     },
     [
       applyServerNote,
+      clearNoteUnavailable,
       getNoteWrite,
       hydrateFolderFromServer,
       hydrateNoteFromServer,
+      markNoteUnavailable,
       reconcileNoteMetadataFromServer,
       updateStoreForOwner,
     ]
@@ -1021,13 +1123,14 @@ export const useNoteTaker = (session: Session | null) => {
       }
     ) => {
       const invalidIdSet = new Set(hydrated.invalidContentNoteIds);
-      const connMatches = connectionGenRef.current === opts.snapshotConnGen;
+      const connMatches = hasJoinedRealtimeRef.current && connectionGenRef.current === opts.snapshotConnGen;
 
       for (const invalidId of hydrated.invalidContentNoteIds) {
         const w = getNoteWrite(invalidId);
         // Preserve any valid baseline already loaded in memory; only flag contentInvalid when no valid copy exists.
         if (!w.baseRow) {
           w.contentInvalid = true;
+          markNoteUnavailable(invalidId);
         }
       }
 
@@ -1037,11 +1140,15 @@ export const useNoteTaker = (session: Session | null) => {
 
         recordObservedRev(w, n.updated_at);
         w.contentInvalid = false;
+        clearNoteUnavailable(n.id);
         if (
           connMatches &&
           (!w.maxObservedRev || compareNoteRevision(n.updated_at, w.maxObservedRev) >= 0)
         ) {
           w.contentUnverified = false;
+        } else if (!hasJoinedRealtimeRef.current) {
+          // Loaded before the first Realtime join; hydrate TOAST-omitted updates until post-join refresh verifies content.
+          w.contentUnverified = true;
         }
 
         // If a local write is in flight or queued, buffer the snapshot row instead of mutating w.baseRow
@@ -1120,13 +1227,14 @@ export const useNoteTaker = (session: Session | null) => {
         })
       );
     },
-    [getNoteWrite, updateStoreForOwner]
+    [clearNoteUnavailable, getNoteWrite, markNoteUnavailable, updateStoreForOwner]
   );
 
   // Initial fetch + synchronous account reset
   useEffect(() => {
     const gen = ++sessionGenRef.current;
     hasHydratedOrderRef.current = false;
+    hasJoinedRealtimeRef.current = false;
     folderWrites.current.clear();
     folderTouchedSeqRef.current.clear();
     noteWrites.current.clear();
@@ -1138,6 +1246,8 @@ export const useNoteTaker = (session: Session | null) => {
     confirmedDeletedFoldersRef.current.clear();
     folderEventSeqRef.current.clear();
 
+    setPendingDeletedFolderIds(new Set());
+    setUnavailableNoteIds([]);
     setStoreState({ ownerId: userId, store: EMPTY_NOTE_STORE });
 
     if (!userId) {
@@ -1208,13 +1318,12 @@ export const useNoteTaker = (session: Session | null) => {
     }
   }, [accessToken]);
 
-  // Realtime subscription with connection-generation-guarded reconnect reconciliation
+  // Realtime subscription with connection-generation-guarded post-join & reconnect reconciliation
   useEffect(() => {
     if (!userId) return;
     let active = true;
     const gen = sessionGenRef.current;
-    let hasSubscribedOnce = false;
-    let needsReconnectRefresh = false;
+    hasJoinedRealtimeRef.current = false;
 
     if (accessTokenRef.current) {
       supabase.realtime.setAuth(accessTokenRef.current);
@@ -1297,6 +1406,7 @@ export const useNoteTaker = (session: Session | null) => {
 
             if (contentStatus === 'valid') {
               w.contentInvalid = false;
+              clearNoteUnavailable(noteId);
               if (!w.maxObservedRev || compareNoteRevision(incomingNote.updated_at, w.maxObservedRev) >= 0) {
                 w.contentUnverified = false;
               }
@@ -1414,102 +1524,100 @@ export const useNoteTaker = (session: Session | null) => {
       .subscribe(status => {
         if (!active || sessionGenRef.current !== gen) return;
         if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          hasJoinedRealtimeRef.current = false;
           connectionGenRef.current += 1;
-          needsReconnectRefresh = true;
           for (const w of noteWrites.current.values()) {
             w.contentUnverified = true;
           }
         } else if (status === 'SUBSCRIBED') {
-          if (hasSubscribedOnce || needsReconnectRefresh) {
-            needsReconnectRefresh = false;
-            const refreshConnGen = ++connectionGenRef.current;
-            const snapshotStartSeq = ++mutationSeqRef.current;
-            void (async () => {
-              try {
-                const reloaded = await fetchNormalizedStore(userId);
-                if (!active || sessionGenRef.current !== gen || connectionGenRef.current !== refreshConnGen) return;
+          // Run an authoritative snapshot refresh after BOTH the initial Realtime join (closing the
+          // REST-to-WebSocket subscription gap) and every subsequent reconnect.
+          hasJoinedRealtimeRef.current = true;
+          const refreshConnGen = ++connectionGenRef.current;
+          const snapshotStartSeq = ++mutationSeqRef.current;
+          void (async () => {
+            try {
+              const reloaded = await fetchNormalizedStore(userId);
+              if (!active || sessionGenRef.current !== gen || connectionGenRef.current !== refreshConnGen) return;
 
-                // Directly verify any ID absent from the paginated snapshot before pruning/tombstoning
-                // so offset pagination shifts during concurrent deletes can never falsely tombstone an untouched item.
-                const invalidSet = new Set(reloaded.invalidContentNoteIds);
-                const candidateMissingNoteIds: string[] = [];
-                const seenNoteIds = new Set<string>([
-                  ...Object.keys(storeRef.current.notesById),
-                  ...noteWrites.current.keys(),
-                ]);
-                for (const id of seenNoteIds) {
-                  if (Object.prototype.hasOwnProperty.call(reloaded.store.notesById, id)) continue;
-                  if (invalidSet.has(id)) continue;
-                  const w = noteWrites.current.get(id);
-                  if (w && (isNoteDeleted(w) || w.inFlight || w.pendingOps.length > 0 || w.lastTouchedSeq > snapshotStartSeq)) {
-                    continue;
+              // Directly verify any ID absent from the snapshot before pruning/tombstoning.
+              const invalidSet = new Set(reloaded.invalidContentNoteIds);
+              const candidateMissingNoteIds: string[] = [];
+              const seenNoteIds = new Set<string>([
+                ...Object.keys(storeRef.current.notesById),
+                ...noteWrites.current.keys(),
+              ]);
+              for (const id of seenNoteIds) {
+                if (Object.prototype.hasOwnProperty.call(reloaded.store.notesById, id)) continue;
+                if (invalidSet.has(id)) continue;
+                const w = noteWrites.current.get(id);
+                if (w && (isNoteDeleted(w) || w.inFlight || w.pendingOps.length > 0 || w.lastTouchedSeq > snapshotStartSeq)) {
+                  continue;
+                }
+                candidateMissingNoteIds.push(id);
+              }
+
+              const candidateMissingFolderIds: string[] = [];
+              for (const id of Object.keys(storeRef.current.foldersById)) {
+                if (Object.prototype.hasOwnProperty.call(reloaded.store.foldersById, id)) continue;
+                if (deletedFoldersRef.current.has(id)) continue;
+                const fw = folderWrites.current.get(id);
+                if (fw && fw.pending > 0) continue;
+                if ((folderTouchedSeqRef.current.get(id) ?? 0) > snapshotStartSeq) continue;
+                candidateMissingFolderIds.push(id);
+              }
+
+              const [existingNoteIds, existingFolderIds] = await Promise.all([
+                candidateMissingNoteIds.length > 0
+                  ? fetchExistingIdsByIds('notes', candidateMissingNoteIds)
+                  : Promise.resolve(new Set<string>()),
+                candidateMissingFolderIds.length > 0
+                  ? fetchExistingIdsByIds('folders', candidateMissingFolderIds)
+                  : Promise.resolve(new Set<string>()),
+              ]);
+              if (!active || sessionGenRef.current !== gen || connectionGenRef.current !== refreshConnGen) return;
+
+              const confirmedMissingNoteIds = new Set<string>();
+              if (existingNoteIds !== null) {
+                for (const id of candidateMissingNoteIds) {
+                  if (!existingNoteIds.has(id)) {
+                    confirmedMissingNoteIds.add(id);
+                  } else {
+                    void hydrateNoteFromServer(id, userId);
                   }
-                  candidateMissingNoteIds.push(id);
-                }
-
-                const candidateMissingFolderIds: string[] = [];
-                for (const id of Object.keys(storeRef.current.foldersById)) {
-                  if (Object.prototype.hasOwnProperty.call(reloaded.store.foldersById, id)) continue;
-                  if (deletedFoldersRef.current.has(id)) continue;
-                  const fw = folderWrites.current.get(id);
-                  if (fw && fw.pending > 0) continue;
-                  if ((folderTouchedSeqRef.current.get(id) ?? 0) > snapshotStartSeq) continue;
-                  candidateMissingFolderIds.push(id);
-                }
-
-                const [existingNoteIds, existingFolderIds] = await Promise.all([
-                  candidateMissingNoteIds.length > 0
-                    ? fetchExistingIdsByIds('notes', candidateMissingNoteIds)
-                    : Promise.resolve(new Set<string>()),
-                  candidateMissingFolderIds.length > 0
-                    ? fetchExistingIdsByIds('folders', candidateMissingFolderIds)
-                    : Promise.resolve(new Set<string>()),
-                ]);
-                if (!active || sessionGenRef.current !== gen || connectionGenRef.current !== refreshConnGen) return;
-
-                const confirmedMissingNoteIds = new Set<string>();
-                if (existingNoteIds !== null) {
-                  for (const id of candidateMissingNoteIds) {
-                    if (!existingNoteIds.has(id)) {
-                      confirmedMissingNoteIds.add(id);
-                    } else {
-                      // Survived on server despite offset shift during snapshot pagination; hydrate fresh content.
-                      void hydrateNoteFromServer(id, userId);
-                    }
-                  }
-                }
-
-                const confirmedMissingFolderIds = new Set<string>();
-                if (existingFolderIds !== null) {
-                  for (const id of candidateMissingFolderIds) {
-                    if (!existingFolderIds.has(id)) {
-                      confirmedMissingFolderIds.add(id);
-                    } else {
-                      void hydrateFolderFromServer(id, userId);
-                    }
-                  }
-                }
-
-                applyHydratedSnapshot(userId, reloaded, {
-                  snapshotStartSeq,
-                  snapshotConnGen: refreshConnGen,
-                  preferSnapshotFolders: true,
-                  confirmedMissingFolderIds,
-                  confirmedMissingNoteIds,
-                });
-              } catch (err) {
-                if (active && sessionGenRef.current === gen && connectionGenRef.current === refreshConnGen) {
-                  console.error('Failed to refresh notes after Realtime reconnect:', err);
                 }
               }
-            })();
-          }
-          hasSubscribedOnce = true;
+
+              const confirmedMissingFolderIds = new Set<string>();
+              if (existingFolderIds !== null) {
+                for (const id of candidateMissingFolderIds) {
+                  if (!existingFolderIds.has(id)) {
+                    confirmedMissingFolderIds.add(id);
+                  } else {
+                    void hydrateFolderFromServer(id, userId);
+                  }
+                }
+              }
+
+              applyHydratedSnapshot(userId, reloaded, {
+                snapshotStartSeq,
+                snapshotConnGen: refreshConnGen,
+                preferSnapshotFolders: true,
+                confirmedMissingFolderIds,
+                confirmedMissingNoteIds,
+              });
+            } catch (err) {
+              if (active && sessionGenRef.current === gen && connectionGenRef.current === refreshConnGen) {
+                console.error('Failed to refresh notes after Realtime subscribe:', err);
+              }
+            }
+          })();
         }
       });
 
     return () => {
       active = false;
+      hasJoinedRealtimeRef.current = false;
       connectionGenRef.current += 1;
       supabase.removeChannel(channel);
     };
@@ -1517,6 +1625,7 @@ export const useNoteTaker = (session: Session | null) => {
     userId,
     applyHydratedSnapshot,
     applyServerNote,
+    clearNoteUnavailable,
     getNoteWrite,
     hydrateFolderFromServer,
     hydrateNoteFromServer,
@@ -1565,7 +1674,6 @@ export const useNoteTaker = (session: Session | null) => {
   const deleteFolder = useCallback(async (folderId: string): Promise<string | null> => {
     const gen = sessionGenRef.current;
     const owner = userId;
-    const originalFolder = storeRef.current.foldersById[folderId];
     const originalNotes = Object.values(storeRef.current.notesById).filter(n => n.folder_id === folderId);
     const affectedNoteIds = originalNotes.map(n => n.id);
 
@@ -1574,200 +1682,208 @@ export const useNoteTaker = (session: Session | null) => {
     folderEventSeqRef.current.set(folderId, (folderEventSeqRef.current.get(folderId) ?? 0) + 1);
     touchFolderSeq(folderId);
 
-    // Remove optimistically from UI without prematurely tombstoning child notes: another device
-    // may move a note out right before the DB cascade runs, and we verify exact survivors below.
-    updateStoreForOwner(owner, curr => removeFolderFromStore(curr, folderId));
+    // Hide optimistically via projection while keeping child records intact in the store so
+    // a failed delete restores 100% of notes (even >1000 notes or notes with pending writes).
+    setPendingDeletedFolderIds(prev => {
+      const next = new Set(prev);
+      next.add(folderId);
+      return next;
+    });
 
-    const restoreFallbackFolder = () => {
-      if (!originalFolder || confirmedDeletedFoldersRef.current.has(folderId)) return;
-      deletedFoldersRef.current.delete(folderId);
-      touchFolderSeq(folderId);
-      updateStoreForOwner(owner, curr => {
-        let next = upsertFolderInStore(curr, originalFolder, { prependIfNew: true });
-        for (const note of originalNotes) {
-          const w = getNoteWrite(note.id);
-          if (isNoteDeleted(w) || w.inFlight || w.pendingOps.length > 0) continue;
-          if (next.notesById[note.id]) continue;
-          if (w.serverUpdatedAt && compareNoteRevision(note.updated_at, w.serverUpdatedAt) < 0) continue;
-          next = upsertNoteInStore(next, note, { allowInsert: true, enforceRevision: true });
-        }
+    const clearPendingHide = () => {
+      setPendingDeletedFolderIds(prev => {
+        if (!prev.has(folderId)) return prev;
+        const next = new Set(prev);
+        next.delete(folderId);
         return next;
       });
     };
 
-    try {
-      // public.notes.folder_id has ON DELETE CASCADE, so deleting the folder removes both atomically.
-      const { error: folderError } = await supabase.from('folders').delete().eq('id', folderId);
-      if (sessionGenRef.current !== gen) return null;
-      if (!folderError) {
-        confirmedDeletedFoldersRef.current.add(folderId);
-        // Confirm exact cascade vs surviving moved notes via complete chunked server lookup by ID.
-        if (affectedNoteIds.length > 0) {
-          try {
-            const lookupConnGen = connectionGenRef.current;
-            const existingSurvivorIds = new Set<string>();
-            const validSurvivorsById = new Map<string, Note>();
-            let lookupComplete = true;
+    const rollbackOptimisticDelete = () => {
+      clearPendingHide();
+      if (confirmedDeletedFoldersRef.current.has(folderId)) return;
+      deletedFoldersRef.current.delete(folderId);
+      touchFolderSeq(folderId);
+    };
 
-            for (let i = 0; i < affectedNoteIds.length; i += ID_LOOKUP_CHUNK_SIZE) {
-              const chunk = affectedNoteIds.slice(i, i + ID_LOOKUP_CHUNK_SIZE);
-              const { data: survivorsData, error: survivorsErr } = await supabase
-                .from('notes')
-                .select('*')
-                .in('id', chunk);
-              if (sessionGenRef.current !== gen) return null;
-              if (survivorsErr) {
-                lookupComplete = false;
-                break;
-              }
-              for (const raw of Array.isArray(survivorsData) ? survivorsData : []) {
-                if (raw && typeof (raw as { id?: unknown }).id === 'string') {
-                  existingSurvivorIds.add((raw as { id: string }).id);
-                }
-                const normalized = normalizeNoteRow(raw);
-                if (normalized && normalized.contentStatus === 'valid') {
-                  validSurvivorsById.set(normalized.note.id, normalized.note);
-                }
-              }
-            }
-
-            if (lookupComplete && sessionGenRef.current === gen) {
-              for (const noteId of affectedNoteIds) {
-                const w = getNoteWrite(noteId);
-                // Never resurrect a note that was deleted after the survivor lookup began.
-                if (isNoteDeleted(w)) continue;
-
-                if (existingSurvivorIds.has(noteId)) {
-                  const survivor = validSurvivorsById.get(noteId);
-                  if (!survivor) {
-                    // Note exists on server (moved before cascade) but content came back malformed; never tombstone.
-                    if (!w.baseRow) {
-                      w.contentInvalid = true;
-                    }
-                    void hydrateNoteFromServer(noteId, owner);
-                    continue;
-                  }
-                  if (w.serverUpdatedAt && compareNoteRevision(survivor.updated_at, w.serverUpdatedAt) < 0) {
-                    continue;
-                  }
-                  w.lastTouchedSeq = ++mutationSeqRef.current;
-                  recordObservedRev(w, survivor.updated_at);
-                  w.contentInvalid = false;
-                  if (
-                    connectionGenRef.current === lookupConnGen &&
-                    (!w.maxObservedRev || compareNoteRevision(survivor.updated_at, w.maxObservedRev) >= 0)
-                  ) {
-                    w.contentUnverified = false;
-                  }
-                  if (!w.inFlight && w.pendingOps.length === 0) {
-                    const isNewerOrEqual =
-                      !w.serverUpdatedAt || compareNoteRevision(survivor.updated_at, w.serverUpdatedAt) >= 0;
-                    if (isNewerOrEqual) {
-                      w.serverUpdatedAt = survivor.updated_at;
-                      w.baseRow = survivor;
-                    }
-                    updateStoreForOwner(owner, curr => {
-                      if (w.hasFailedEditorDraft && curr.notesById[noteId]) {
-                        return isNewerOrEqual
-                          ? patchNoteInStore(curr, noteId, {
-                              folder_id: survivor.folder_id,
-                              is_pinned: survivor.is_pinned,
-                            })
-                          : curr;
-                      }
-                      return upsertNoteInStore(curr, survivor, { allowInsert: true, enforceRevision: true });
-                    });
-                  } else if (!w.bufferedRemote || compareNoteRevision(survivor.updated_at, w.bufferedRemote.note.updated_at) >= 0) {
-                    w.bufferedRemote = { note: survivor, contentOmitted: false };
-                  }
-                  if (!storeRef.current.foldersById[survivor.folder_id] && !deletedFoldersRef.current.has(survivor.folder_id)) {
-                    void hydrateFolderFromServer(survivor.folder_id, owner);
-                  }
-                } else {
-                  w.confirmedDeleted = true;
-                  w.optimisticDeleted = false;
-                  w.bufferedRemote = null;
-                  w.needsMetadataReconcile = false;
-                  w.reconcileSeq += 1;
-                  rejectPendingOps(w, 'This notebook was deleted.');
-                  updateStoreForOwner(owner, curr => removeNoteFromStore(curr, noteId));
-                }
-              }
-            }
-          } catch (verifyErr) {
-            console.error('Failed to verify surviving notes after folder deletion:', verifyErr);
+    const finalizeConfirmedDelete = async () => {
+      confirmedDeletedFoldersRef.current.add(folderId);
+      clearPendingHide();
+      // Remove the folder record now (child note removal is handled selectively after survivor check).
+      updateStoreForOwner(owner, curr => {
+        if (!Object.prototype.hasOwnProperty.call(curr.foldersById, folderId)) return curr;
+        const nextFoldersById = { ...curr.foldersById };
+        delete nextFoldersById[folderId];
+        const nextNotesById: Record<string, Note> = {};
+        for (const [id, note] of Object.entries(curr.notesById)) {
+          if (note.folder_id !== folderId) {
+            nextNotesById[id] = note;
           }
         }
-        return null;
+        return {
+          foldersById: nextFoldersById,
+          folderOrder: curr.folderOrder.filter(id => id !== folderId),
+          notesById: nextNotesById,
+        };
+      });
+
+      // Confirm exact cascade vs surviving moved notes via complete chunked server lookup by ID.
+      if (affectedNoteIds.length === 0) return;
+      try {
+        const lookupConnGen = connectionGenRef.current;
+        const existingSurvivorIds = new Set<string>();
+        const validSurvivorsById = new Map<string, Note>();
+        let lookupComplete = true;
+
+        for (let i = 0; i < affectedNoteIds.length; i += ID_LOOKUP_CHUNK_SIZE) {
+          const chunk = affectedNoteIds.slice(i, i + ID_LOOKUP_CHUNK_SIZE);
+          const { data: survivorsData, error: survivorsErr } = await supabase
+            .from('notes')
+            .select('*')
+            .in('id', chunk);
+          if (sessionGenRef.current !== gen) return;
+          if (survivorsErr) {
+            lookupComplete = false;
+            break;
+          }
+          for (const raw of Array.isArray(survivorsData) ? survivorsData : []) {
+            if (raw && typeof (raw as { id?: unknown }).id === 'string') {
+              existingSurvivorIds.add((raw as { id: string }).id);
+            }
+            const normalized = normalizeNoteRow(raw);
+            if (normalized && normalized.contentStatus === 'valid') {
+              validSurvivorsById.set(normalized.note.id, normalized.note);
+            }
+          }
+        }
+
+        if (lookupComplete && sessionGenRef.current === gen) {
+          for (const noteId of affectedNoteIds) {
+            const w = getNoteWrite(noteId);
+            // Never resurrect a note that was deleted after the survivor lookup began.
+            if (isNoteDeleted(w)) continue;
+
+            if (existingSurvivorIds.has(noteId)) {
+              const survivor = validSurvivorsById.get(noteId);
+              if (!survivor) {
+                if (!w.baseRow) {
+                  w.contentInvalid = true;
+                  markNoteUnavailable(noteId);
+                }
+                void hydrateNoteFromServer(noteId, owner);
+                continue;
+              }
+              if (w.serverUpdatedAt && compareNoteRevision(survivor.updated_at, w.serverUpdatedAt) < 0) {
+                continue;
+              }
+              w.lastTouchedSeq = ++mutationSeqRef.current;
+              recordObservedRev(w, survivor.updated_at);
+              w.contentInvalid = false;
+              clearNoteUnavailable(noteId);
+              if (
+                hasJoinedRealtimeRef.current &&
+                connectionGenRef.current === lookupConnGen &&
+                (!w.maxObservedRev || compareNoteRevision(survivor.updated_at, w.maxObservedRev) >= 0)
+              ) {
+                w.contentUnverified = false;
+              }
+              if (!w.inFlight && w.pendingOps.length === 0) {
+                const isNewerOrEqual =
+                  !w.serverUpdatedAt || compareNoteRevision(survivor.updated_at, w.serverUpdatedAt) >= 0;
+                if (isNewerOrEqual) {
+                  w.serverUpdatedAt = survivor.updated_at;
+                  w.baseRow = survivor;
+                }
+                updateStoreForOwner(owner, curr => {
+                  if (w.hasFailedEditorDraft && curr.notesById[noteId]) {
+                    return isNewerOrEqual
+                      ? patchNoteInStore(curr, noteId, {
+                          folder_id: survivor.folder_id,
+                          is_pinned: survivor.is_pinned,
+                        })
+                      : curr;
+                  }
+                  return upsertNoteInStore(curr, survivor, { allowInsert: true, enforceRevision: true });
+                });
+              } else if (!w.bufferedRemote || compareNoteRevision(survivor.updated_at, w.bufferedRemote.note.updated_at) >= 0) {
+                w.bufferedRemote = { note: survivor, contentOmitted: false };
+              }
+              if (!storeRef.current.foldersById[survivor.folder_id] && !deletedFoldersRef.current.has(survivor.folder_id)) {
+                void hydrateFolderFromServer(survivor.folder_id, owner);
+              }
+            } else {
+              w.confirmedDeleted = true;
+              w.optimisticDeleted = false;
+              w.bufferedRemote = null;
+              w.needsMetadataReconcile = false;
+              w.reconcileSeq += 1;
+              rejectPendingOps(w, 'This notebook was deleted.');
+              updateStoreForOwner(owner, curr => removeNoteFromStore(curr, noteId));
+            }
+          }
+        }
+      } catch (verifyErr) {
+        console.error('Failed to verify surviving notes after folder deletion:', verifyErr);
+      }
+    };
+
+    try {
+      // public.notes.folder_id has ON DELETE CASCADE; .select('id') verifies a row was actually deleted under RLS.
+      const { data: deletedRows, error: folderError } = await supabase
+        .from('folders')
+        .delete()
+        .eq('id', folderId)
+        .select('id');
+      if (sessionGenRef.current !== gen) return null;
+
+      if (!folderError) {
+        if (Array.isArray(deletedRows) && deletedRows.length > 0) {
+          await finalizeConfirmedDelete();
+          return null;
+        }
+        if (confirmedDeletedFoldersRef.current.has(folderId)) {
+          await finalizeConfirmedDelete();
+          return null;
+        }
+        // Zero-row delete under RLS (e.g. MFA enabled on another device) must not silently tombstone a live folder.
+        if (await checkMfaReauthRequired()) {
+          if (sessionGenRef.current !== gen) return null;
+          rollbackOptimisticDelete();
+          return 'Please verify your two-factor authentication to delete that notebook.';
+        }
+        const { data: stillExists, error: checkErr } = await supabase
+          .from('folders')
+          .select('id')
+          .eq('id', folderId)
+          .maybeSingle();
+        if (sessionGenRef.current !== gen) return null;
+        if (!checkErr && !stillExists) {
+          await finalizeConfirmedDelete();
+          return null;
+        }
+        rollbackOptimisticDelete();
+        return "Couldn't delete that notebook right now. Please try again.";
       }
 
       console.error('Error deleting folder:', folderError.message);
-      try {
-        const reconcileConnGen = connectionGenRef.current;
-        const [folderRes, notesRes] = await Promise.all([
-          supabase.from('folders').select('*').eq('id', folderId).maybeSingle(),
-          supabase.from('notes').select('*').eq('folder_id', folderId).order('updated_at', { ascending: false }),
-        ]);
-        if (sessionGenRef.current !== gen) return null;
-        if (!folderRes.error && !notesRes.error) {
-          if (folderRes.data && !confirmedDeletedFoldersRef.current.has(folderId)) {
-            deletedFoldersRef.current.delete(folderId);
-            touchFolderSeq(folderId);
-            const normalizedFolder = normalizeFolderRow(folderRes.data, originalFolder);
-            const liveNotes = (Array.isArray(notesRes.data) ? notesRes.data : [])
-              .map(raw => normalizeNoteRow(raw))
-              .filter((r): r is NonNullable<typeof r> => Boolean(r && r.contentStatus === 'valid'))
-              .map(r => r.note);
-            if (normalizedFolder && !normalizedFolder.needsHydration) {
-              updateStoreForOwner(owner, curr => {
-                let next = upsertFolderInStore(curr, normalizedFolder.folder, { prependIfNew: true });
-                for (const note of liveNotes) {
-                  const w = getNoteWrite(note.id);
-                  if (isNoteDeleted(w) || w.inFlight || w.pendingOps.length > 0) continue;
-                  if (w.serverUpdatedAt && compareNoteRevision(note.updated_at, w.serverUpdatedAt) < 0) continue;
-                  w.lastTouchedSeq = ++mutationSeqRef.current;
-                  recordObservedRev(w, note.updated_at);
-                  w.serverUpdatedAt = note.updated_at;
-                  w.baseRow = note;
-                  w.contentInvalid = false;
-                  if (
-                    connectionGenRef.current === reconcileConnGen &&
-                    (!w.maxObservedRev || compareNoteRevision(note.updated_at, w.maxObservedRev) >= 0)
-                  ) {
-                    w.contentUnverified = false;
-                  }
-                  if (w.hasFailedEditorDraft && next.notesById[note.id]) {
-                    next = patchNoteInStore(next, note.id, {
-                      folder_id: note.folder_id,
-                      is_pinned: note.is_pinned,
-                    });
-                  } else {
-                    next = upsertNoteInStore(next, note, { allowInsert: true, enforceRevision: true });
-                  }
-                }
-                return next;
-              });
-            }
-          } else if (!folderRes.data) {
-            confirmedDeletedFoldersRef.current.add(folderId);
-          }
-          return toFriendlyActionError(folderError, 'delete that notebook');
-        }
-      } catch (reconcileErr) {
-        if (sessionGenRef.current !== gen) return null;
-        console.error('Failed to reconcile deleted folder:', reconcileErr);
-      }
-
-      if (sessionGenRef.current !== gen) return null;
-      restoreFallbackFolder();
+      rollbackOptimisticDelete();
       return toFriendlyActionError(folderError, 'delete that notebook');
     } catch (err) {
       if (sessionGenRef.current !== gen) return null;
       console.error('Unexpected error deleting folder:', err);
-      restoreFallbackFolder();
+      rollbackOptimisticDelete();
       return toFriendlyActionError(err, 'delete that notebook');
     }
-  }, [userId, getNoteWrite, hydrateFolderFromServer, hydrateNoteFromServer, touchFolderSeq, updateStoreForOwner]);
+  }, [
+    userId,
+    clearNoteUnavailable,
+    getNoteWrite,
+    hydrateFolderFromServer,
+    hydrateNoteFromServer,
+    markNoteUnavailable,
+    touchFolderSeq,
+    updateStoreForOwner,
+  ]);
 
   const updateFolder = useCallback(
     async (folderId: string, updates: Partial<Pick<Folder, 'name' | 'color_index'>>): Promise<string | null> => {
@@ -1937,7 +2053,9 @@ export const useNoteTaker = (session: Session | null) => {
       w.lastTouchedSeq = ++mutationSeqRef.current;
       recordObservedRev(w, newNote.updated_at);
       w.contentInvalid = false;
+      clearNoteUnavailable(newNote.id);
       if (
+        hasJoinedRealtimeRef.current &&
         connectionGenRef.current === startConnGen &&
         (!w.maxObservedRev || compareNoteRevision(newNote.updated_at, w.maxObservedRev) >= 0)
       ) {
@@ -1959,7 +2077,7 @@ export const useNoteTaker = (session: Session | null) => {
       }
       return null;
     }
-  }, [user, userId, getNoteWrite, updateStoreForOwner]);
+  }, [user, userId, clearNoteUnavailable, getNoteWrite, updateStoreForOwner]);
 
   const deleteNote = useCallback(async (_folderId: string, noteId: string): Promise<string | null> => {
     const gen = sessionGenRef.current;
@@ -2011,7 +2129,9 @@ export const useNoteTaker = (session: Session | null) => {
               w.lastTouchedSeq = ++mutationSeqRef.current;
               recordObservedRev(w, restored.updated_at);
               w.contentInvalid = false;
+              clearNoteUnavailable(noteId);
               if (
+                hasJoinedRealtimeRef.current &&
                 connectionGenRef.current === startConnGen &&
                 (!w.maxObservedRev || compareNoteRevision(restored.updated_at, w.maxObservedRev) >= 0)
               ) {
@@ -2051,13 +2171,32 @@ export const useNoteTaker = (session: Session | null) => {
     };
 
     try {
-      const { error: deleteError } = await supabase.from('notes').delete().eq('id', noteId);
+      // .select('id') confirms a row was actually deleted rather than hidden by RLS (e.g. MFA downgrade).
+      const { data: deletedRows, error: deleteError } = await supabase
+        .from('notes')
+        .delete()
+        .eq('id', noteId)
+        .select('id');
       if (sessionGenRef.current !== gen) return null;
       if (!deleteError) {
-        w.confirmedDeleted = true;
-        w.optimisticDeleted = false;
-        updateStoreForOwner(owner, curr => removeNoteFromStore(curr, noteId));
-        return null;
+        if ((Array.isArray(deletedRows) && deletedRows.length > 0) || w.confirmedDeleted) {
+          w.confirmedDeleted = true;
+          w.optimisticDeleted = false;
+          clearNoteUnavailable(noteId);
+          updateStoreForOwner(owner, curr => removeNoteFromStore(curr, noteId));
+          return null;
+        }
+        if (await checkMfaReauthRequired()) {
+          if (sessionGenRef.current !== gen) return null;
+          w.optimisticDeleted = false;
+          if (originalNote && !deletedFoldersRef.current.has(originalNote.folder_id)) {
+            updateStoreForOwner(owner, curr =>
+              upsertNoteInStore(curr, originalNote, { allowInsert: true, enforceRevision: true })
+            );
+          }
+          return 'Please verify your two-factor authentication to delete that note.';
+        }
+        return await reconcileFailedDelete("Couldn't delete that note right now. Please try again.");
       }
 
       console.error('Error deleting note:', deleteError.message);
@@ -2067,7 +2206,7 @@ export const useNoteTaker = (session: Session | null) => {
       console.error('Unexpected error deleting note:', err);
       return await reconcileFailedDelete(toFriendlyActionError(err, 'delete that note'));
     }
-  }, [userId, getNoteWrite, hydrateFolderFromServer, updateStoreForOwner]);
+  }, [userId, clearNoteUnavailable, getNoteWrite, hydrateFolderFromServer, updateStoreForOwner]);
 
   const updateNote = useCallback(async (_folderId: string, updatedNote: Note, meta?: NoteEditMeta): Promise<boolean> => {
     const noteId = updatedNote.id;
@@ -2121,12 +2260,9 @@ export const useNoteTaker = (session: Session | null) => {
       return true;
     }
 
-    updateStoreForOwner(owner, curr =>
-      patchNoteInStore(curr, noteId, {
-        ...dirtyPatch,
-        updated_at: new Date().toISOString(),
-      })
-    );
+    // Keep note.updated_at strictly authoritative (server-stamped) so a fast device clock
+    // can never poison NoteEditor's baseline revision check.
+    updateStoreForOwner(owner, curr => patchNoteInStore(curr, noteId, dirtyPatch));
 
     const result = await enqueueNoteOp(noteId, owner, {
       kind: 'editor',
@@ -2180,10 +2316,10 @@ export const useNoteTaker = (session: Session | null) => {
         return { moved: false, error: null };
       }
 
+      // Keep note.updated_at strictly authoritative (server-stamped); do not stamp device clock.
       updateStoreForOwner(owner, curr =>
         patchNoteInStore(curr, noteId, {
           folder_id: destinationFolderId,
-          updated_at: new Date().toISOString(),
         })
       );
 
@@ -2207,10 +2343,19 @@ export const useNoteTaker = (session: Session | null) => {
     [userId, enqueueNoteOp, getNoteWrite, updateStoreForOwner]
   );
 
+  const retryUnavailableNotes = useCallback(() => {
+    if (!userId) return;
+    for (const noteId of unavailableNoteIds) {
+      void hydrateNoteFromServer(noteId, userId);
+    }
+  }, [userId, unavailableNoteIds, hydrateNoteFromServer]);
+
   return {
     folders,
     loading,
     error,
+    unavailableNoteCount: unavailableNoteIds.length,
+    retryUnavailableNotes,
     addFolder,
     deleteFolder,
     updateFolder,

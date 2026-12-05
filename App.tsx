@@ -27,7 +27,7 @@ let toastId = 0;
 const ToastContainer: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => void }> = ({ toasts, onDismiss }) => {
   if (toasts.length === 0) return null;
   return (
-    <div className="fixed top-[calc(0.75rem+env(safe-area-inset-top))] bottom-auto md:top-auto md:bottom-5 left-4 right-4 md:left-auto md:right-5 z-[100] flex flex-col gap-2 md:max-w-sm pointer-events-none">
+    <div className="fixed top-[calc(4.5rem+env(safe-area-inset-top))] bottom-auto md:top-auto md:bottom-5 left-4 right-4 md:left-auto md:right-5 z-[100] flex flex-col gap-2 md:max-w-sm pointer-events-none">
       {toasts.map(toast => (
         <div
           key={toast.id}
@@ -51,8 +51,8 @@ export interface NoteWithFolder extends Note {
   folderColorIndex?: number;
 }
 
-const getPlainText = (html: string | undefined): string => {
-    if (!html) return '';
+const getPlainText = (html: unknown): string => {
+    if (typeof html !== 'string' || !html) return '';
     try {
         return html
             .replace(/<[^>]+>/g, ' ')
@@ -394,7 +394,19 @@ const NotaApp: React.FC<NotaAppProps> = ({
   onDismissRecoveredBanner,
   onMfaChanged,
 }) => {
-  const { folders, loading, error: noteTakerError, addFolder, deleteFolder, updateFolder, reorderFolders, addNote, deleteNote, updateNote, togglePinNote, moveNote } = useNoteTaker(session);
+  const { folders, loading, error: noteTakerError, unavailableNoteCount, addFolder, deleteFolder, updateFolder, reorderFolders, addNote, deleteNote, updateNote, togglePinNote, moveNote } = useNoteTaker(session);
+  const lastUnavailableCountRef = useRef(0);
+  useEffect(() => {
+    if (unavailableNoteCount > 0 && unavailableNoteCount > lastUnavailableCountRef.current) {
+      onToast(
+        unavailableNoteCount === 1
+          ? "One note couldn't be loaded because its data looks damaged. Your other notes are safe."
+          : `${unavailableNoteCount} notes couldn't be loaded because their data looks damaged. Your other notes are safe.`,
+        'error'
+      );
+    }
+    lastUnavailableCountRef.current = unavailableNoteCount;
+  }, [unavailableNoteCount, onToast]);
   const [theme, toggleTheme] = useTheme();
   const [viewMode, toggleViewMode] = useViewMode();
   const [showNoteColorLabels, toggleShowNoteColorLabels] = useNoteColorLabels();

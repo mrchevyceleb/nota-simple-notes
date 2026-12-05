@@ -224,6 +224,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
         originActiveFolderId: string;
         outcome: 'pending' | 'succeeded' | 'failed';
         leavesCurrentView: boolean;
+        optimisticFocusTarget: HTMLElement | null;
     } | null>(null);
     const moveFocusTimeoutRef = useRef<number | null>(null);
 
@@ -241,17 +242,40 @@ const NoteStream: React.FC<NoteStreamProps> = ({
         return cancelPendingMoveFocus;
     }, [activeFolderId, cancelPendingMoveFocus]);
 
+    const focusReplacementControl = useCallback((noteId: string, nextNoteId: string | null): HTMLElement | null => {
+        const isVisibleTrigger = (el: HTMLElement | null): el is HTMLElement =>
+            Boolean(el && el.isConnected && el.offsetParent !== null);
+        const preferredTrigger = nextNoteId
+            ? document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(nextNoteId)}"]`)
+            : null;
+        const fallbackTrigger =
+            (isVisibleTrigger(preferredTrigger) ? preferredTrigger : null) ||
+            Array.from(document.querySelectorAll<HTMLElement>('[data-note-card-trigger]')).find(
+                el => isVisibleTrigger(el) && el.dataset.noteCardTrigger !== noteId
+            ) ||
+            null;
+
+        const target = fallbackTrigger ?? notesHeadingRef.current;
+        target?.focus();
+        return target ?? null;
+    }, []);
+
     const tryRestoreMoveFocus = useCallback(() => {
         const pending = pendingMoveFocusRef.current;
         if (!pending || pending.outcome === 'pending') return;
 
-        // If user switched folders or already moved focus intentionally onto another control, do not steal focus.
+        // If user switched folders, cancel without touching focus.
         if (pending.originActiveFolderId !== activeFolderIdRef.current) {
             cancelPendingMoveFocus();
             return;
         }
         const activeEl = document.activeElement;
-        if (activeEl && activeEl !== document.body && activeEl !== document.documentElement) {
+        const focusIsAvailable =
+            !activeEl ||
+            activeEl === document.body ||
+            activeEl === document.documentElement ||
+            (pending.optimisticFocusTarget !== null && activeEl === pending.optimisticFocusTarget);
+        if (!focusIsAvailable) {
             cancelPendingMoveFocus();
             return;
         }
@@ -272,22 +296,12 @@ const NoteStream: React.FC<NoteStreamProps> = ({
         }
 
         cancelPendingMoveFocus();
-        const preferredTrigger = pending.nextNoteId
-            ? document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(pending.nextNoteId)}"]`)
-            : null;
-        const fallbackTrigger =
-            (isVisibleTrigger(preferredTrigger) ? preferredTrigger : null) ||
-            Array.from(document.querySelectorAll<HTMLElement>('[data-note-card-trigger]')).find(
-                el => isVisibleTrigger(el) && el.dataset.noteCardTrigger !== pending.noteId
-            ) ||
-            null;
-
-        if (fallbackTrigger) {
-            fallbackTrigger.focus();
-        } else {
-            notesHeadingRef.current?.focus();
+        // If optimistic focus already placed keyboard focus on a live neighbor/heading, keep it there.
+        if (pending.optimisticFocusTarget && activeEl === pending.optimisticFocusTarget && pending.optimisticFocusTarget.isConnected) {
+            return;
         }
-    }, [cancelPendingMoveFocus]);
+        focusReplacementControl(pending.noteId, pending.nextNoteId);
+    }, [cancelPendingMoveFocus, focusReplacementControl]);
 
     useEffect(() => {
         tryRestoreMoveFocus();
@@ -308,10 +322,38 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                 originActiveFolderId,
                 outcome: 'pending' as 'pending' | 'succeeded' | 'failed',
                 leavesCurrentView,
+                optimisticFocusTarget: null as HTMLElement | null,
             };
             pendingMoveFocusRef.current = requestState;
 
-            const moved = Boolean(await onMoveNote(noteId, sourceFolderId, destinationFolderId));
+            const movePromise = onMoveNote(noteId, sourceFolderId, destinationFolderId);
+
+            // Immediately place focus on a valid control after optimistic render so slow networks
+            // never strand keyboard focus on document.body while the request is in flight.
+            window.requestAnimationFrame(() => {
+                if (
+                    pendingMoveFocusRef.current !== requestState ||
+                    requestState.outcome !== 'pending' ||
+                    activeFolderIdRef.current !== requestState.originActiveFolderId
+                ) {
+                    return;
+                }
+                const activeEl = document.activeElement;
+                if (activeEl && activeEl !== document.body && activeEl !== document.documentElement) {
+                    return;
+                }
+                if (requestState.leavesCurrentView) {
+                    requestState.optimisticFocusTarget = focusReplacementControl(requestState.noteId, requestState.nextNoteId);
+                } else {
+                    const sameCard = document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(noteId)}"]`);
+                    if (sameCard && sameCard.isConnected && sameCard.offsetParent !== null) {
+                        sameCard.focus();
+                        requestState.optimisticFocusTarget = sameCard;
+                    }
+                }
+            });
+
+            const moved = Boolean(await movePromise);
 
             if (
                 pendingMoveFocusRef.current !== requestState ||
@@ -346,9 +388,13 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                         return;
                     }
                     const activeEl = document.activeElement;
-                    const focusIsFree = !activeEl || activeEl === document.body || activeEl === document.documentElement;
+                    const focusIsAvailable =
+                        !activeEl ||
+                        activeEl === document.body ||
+                        activeEl === document.documentElement ||
+                        (requestState.optimisticFocusTarget !== null && activeEl === requestState.optimisticFocusTarget);
                     pendingMoveFocusRef.current = null;
-                    if (focusIsFree && requestState.originActiveFolderId === activeFolderIdRef.current) {
+                    if (focusIsAvailable && requestState.originActiveFolderId === activeFolderIdRef.current) {
                         notesHeadingRef.current?.focus();
                     }
                 }, 1500);
@@ -356,7 +402,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
 
             return moved;
         },
-        [cancelPendingMoveFocus, onMoveNote, tryRestoreMoveFocus]
+        [cancelPendingMoveFocus, focusReplacementControl, onMoveNote, tryRestoreMoveFocus]
     );
 
     const activeFolderIndex = folders.findIndex(f => f.id === activeFolderId);

@@ -49,13 +49,157 @@ export const compareNoteRevision = (a: string | undefined, b: string | undefined
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-export const normalizeContentBlocks = (raw: unknown): Note['content'] => {
-  if (!Array.isArray(raw)) return [];
-  const valid = raw.filter(
-    (block): block is Record<string, unknown> =>
-      isPlainObject(block) && typeof block.type === 'string'
-  );
-  return (valid.length === raw.length ? raw : valid) as Note['content'];
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+const isValidDrawingPath = (path: unknown): boolean => {
+  if (!isPlainObject(path)) return false;
+  if (typeof path.color !== 'string') return false;
+  if (!isFiniteNumber(path.strokeWidth)) return false;
+  if (!Array.isArray(path.points)) return false;
+  for (const pt of path.points) {
+    if (!isPlainObject(pt) || !isFiniteNumber(pt.x) || !isFiniteNumber(pt.y)) return false;
+  }
+  return true;
+};
+
+const hasValidCanvasGeometry = (block: Record<string, unknown>): boolean =>
+  isFiniteNumber(block.x) &&
+  isFiniteNumber(block.y) &&
+  isFiniteNumber(block.width) &&
+  isFiniteNumber(block.height) &&
+  isFiniteNumber(block.zIndex);
+
+const isValidContentBlock = (block: unknown): block is Record<string, unknown> => {
+  if (!isPlainObject(block)) return false;
+  if (typeof block.type !== 'string' || typeof block.id !== 'string' || !block.id.trim()) {
+    return false;
+  }
+  switch (block.type) {
+    case 'canvas-text':
+      return hasValidCanvasGeometry(block) && typeof block.content === 'string';
+    case 'canvas-drawing':
+      return (
+        hasValidCanvasGeometry(block) &&
+        Array.isArray(block.paths) &&
+        block.paths.every(isValidDrawingPath)
+      );
+    case 'canvas-image':
+      return hasValidCanvasGeometry(block) && typeof block.src === 'string';
+    case 'canvas-audio':
+      return hasValidCanvasGeometry(block) && typeof block.src === 'string';
+    case 'text':
+      return typeof block.content === 'string';
+    case 'drawing':
+      return Array.isArray(block.paths) && block.paths.every(isValidDrawingPath);
+    case 'audio':
+    case 'image':
+      return typeof block.src === 'string';
+    default:
+      return false;
+  }
+};
+
+/**
+ * Strictly validates a note's block array without silently stripping unknown or malformed entries.
+ * Returns `null` if the payload is not an array or if any entry has an invalid block shape.
+ */
+export const validateContentBlocks = (raw: unknown): Note['content'] | null => {
+  if (!Array.isArray(raw)) return null;
+  for (const block of raw) {
+    if (!isValidContentBlock(block)) return null;
+  }
+  return raw as Note['content'];
+};
+
+export const normalizeContentBlocks = (raw: unknown): Note['content'] =>
+  validateContentBlocks(raw) ?? [];
+
+const canonicalBlockStringify = (value: unknown): string => {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalBlockStringify).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalBlockStringify(obj[k])}`).join(',')}}`;
+};
+
+/**
+ * 3-way merge of note block arrays by block ID so disjoint concurrent edits
+ * (e.g. an Agent API table block append + a browser drawing stroke) both survive.
+ * Returns `{ ok: false }` if both sides modified the same block differently so
+ * the caller can retain the local draft instead of silently overwriting remote edits.
+ */
+export const mergeContentBlocks = (
+  baseContent: Note['content'],
+  localContent: Note['content'],
+  remoteContent: Note['content']
+): { ok: true; merged: Note['content'] } | { ok: false } => {
+  if (!Array.isArray(baseContent) || !Array.isArray(localContent) || !Array.isArray(remoteContent)) {
+    return { ok: false };
+  }
+
+  const indexById = (blocks: Note['content']): Map<string, { block: unknown; fp: string }> | null => {
+    const map = new Map<string, { block: unknown; fp: string }>();
+    for (const block of blocks) {
+      if (!isPlainObject(block) || typeof block.id !== 'string' || !block.id) return null;
+      if (map.has(block.id)) return null;
+      map.set(block.id, { block, fp: canonicalBlockStringify(block) });
+    }
+    return map;
+  };
+
+  const baseMap = indexById(baseContent);
+  const localMap = indexById(localContent);
+  const remoteMap = indexById(remoteContent);
+  if (!baseMap || !localMap || !remoteMap) return { ok: false };
+
+  const allIds = new Set<string>([...baseMap.keys(), ...localMap.keys(), ...remoteMap.keys()]);
+  const resolvedById = new Map<string, unknown>();
+
+  for (const id of allIds) {
+    const b = baseMap.get(id);
+    const l = localMap.get(id);
+    const r = remoteMap.get(id);
+    const bFp = b?.fp ?? null;
+    const lFp = l?.fp ?? null;
+    const rFp = r?.fp ?? null;
+
+    if (lFp === rFp) {
+      if (l) resolvedById.set(id, l.block);
+      continue;
+    }
+    if (lFp === bFp) {
+      // Local did not change this block; take remote (including remote add/edit/delete).
+      if (r) resolvedById.set(id, r.block);
+      continue;
+    }
+    if (rFp === bFp) {
+      // Remote did not change this block; take local (including local add/edit/delete).
+      if (l) resolvedById.set(id, l.block);
+      continue;
+    }
+    // Both sides changed the same block differently -> surface conflict instead of losing either side.
+    return { ok: false };
+  }
+
+  const merged: unknown[] = [];
+  const emitted = new Set<string>();
+  for (const block of remoteContent) {
+    const id = (block as { id: string }).id;
+    if (resolvedById.has(id) && !emitted.has(id)) {
+      emitted.add(id);
+      merged.push(resolvedById.get(id));
+    }
+  }
+  for (const block of localContent) {
+    const id = (block as { id: string }).id;
+    if (resolvedById.has(id) && !emitted.has(id)) {
+      emitted.add(id);
+      merged.push(resolvedById.get(id));
+    }
+  }
+
+  return { ok: true, merged: merged as Note['content'] };
 };
 
 export interface NormalizedFolderResult {
@@ -147,19 +291,19 @@ export const normalizeNoteRow = (
   if (!folderId) return null;
 
   let contentStatus: ContentFieldStatus;
+  let validatedIncoming: Note['content'] | null = null;
   if (!('content' in raw) || raw.content === undefined) {
     contentStatus = 'omitted';
-  } else if (Array.isArray(raw.content)) {
-    contentStatus = 'valid';
   } else {
-    contentStatus = 'invalid';
+    validatedIncoming = validateContentBlocks(raw.content);
+    contentStatus = validatedIncoming !== null ? 'valid' : 'invalid';
   }
 
   const contentOmitted = contentStatus !== 'valid';
   const content =
-    contentStatus === 'valid'
-      ? normalizeContentBlocks(raw.content)
-      : (existing ? normalizeContentBlocks(existing.content) : []);
+    validatedIncoming !== null
+      ? validatedIncoming
+      : (existing ? (validateContentBlocks(existing.content) ?? []) : []);
 
   const hasTitle = 'title' in raw && typeof raw.title === 'string';
   const title = hasTitle ? (raw.title as string) : (existing?.title ?? 'Untitled Note');
@@ -563,9 +707,13 @@ export const removeNoteFromStore = (
  * Guarantees every Folder has a sorted `notes: Note[]` array and every Note
  * appears in at most one Folder.
  */
-export const selectFoldersWithNotes = (store: NormalizedNoteStore): Folder[] => {
+export const selectFoldersWithNotes = (
+  store: NormalizedNoteStore,
+  hiddenFolderIds?: ReadonlySet<string>
+): Folder[] => {
   const notesByFolder = new Map<string, Note[]>();
   for (const note of Object.values(store.notesById)) {
+    if (hiddenFolderIds?.has(note.folder_id)) continue;
     const list = notesByFolder.get(note.folder_id);
     if (list) {
       list.push(note);
@@ -582,6 +730,7 @@ export const selectFoldersWithNotes = (store: NormalizedNoteStore): Folder[] => 
   const orderedFolders: Folder[] = [];
 
   for (const id of store.folderOrder) {
+    if (hiddenFolderIds?.has(id)) continue;
     const folder = store.foldersById[id];
     if (!folder || seen.has(id)) continue;
     seen.add(id);
@@ -592,7 +741,7 @@ export const selectFoldersWithNotes = (store: NormalizedNoteStore): Folder[] => 
   }
 
   for (const [id, folder] of Object.entries(store.foldersById)) {
-    if (seen.has(id)) continue;
+    if (hiddenFolderIds?.has(id) || seen.has(id)) continue;
     seen.add(id);
     orderedFolders.push({
       ...folder,

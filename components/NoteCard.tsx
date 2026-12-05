@@ -26,8 +26,8 @@ const decodeHtmlEntities = (text: string): string =>
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&#x27;|&apos;/gi, "'");
 
-const getPlainText = (html: string | undefined) => {
-  if (!html) return '';
+const getPlainText = (html: unknown) => {
+  if (typeof html !== 'string' || !html) return '';
   const text = decodeHtmlEntities(html.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
   return text.length > 160 ? text.substring(0, 160) : text;
 };
@@ -670,7 +670,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
                 </div>
               </div>
 
-              <div className="shrink-0 hidden sm:flex items-center gap-3 min-w-0 md:group-hover:opacity-0 md:group-focus-within:opacity-0 transition-opacity">
+              <div className="shrink-0 hidden sm:flex items-center justify-end gap-3 min-w-0 md:min-w-[108px] md:group-hover:opacity-0 md:group-focus-within:opacity-0 transition-opacity">
                 {showFolderPill && (
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-charcoal/[0.05] dark:bg-white/[0.07] text-charcoal/75 dark:text-text-dark/80 max-w-[150px]">
                     <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: accentColor }} />
