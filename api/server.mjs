@@ -54,14 +54,14 @@ function loadConfig() {
     ? parsedLimit
     : 60;
 
-  const allowedOrigins = (process.env.NOTA_API_ALLOWED_ORIGINS || 'https://notes.example.com')
+  const allowedOrigins = (process.env.NOTA_API_ALLOWED_ORIGINS || '')
     .split(',')
     .map(s => s.trim())
     .filter(Boolean);
 
   return {
     host: (process.env.NOTA_API_HOST || '127.0.0.1').trim(),
-    port: Number(process.env.NOTA_API_PORT || 8802),
+    port: Number(process.env.NOTA_API_PORT || 3000),
     supabaseUrl: process.env.SUPABASE_URL.trim(),
     anonKey: process.env.SUPABASE_ANON_KEY.trim(),
     serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY.trim(),

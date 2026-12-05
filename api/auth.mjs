@@ -166,7 +166,7 @@ export async function authenticateRequest(req, url, config) {
     throw new ApiError(
       503,
       'owner_not_bound',
-      'This API key is not bound to a Nota user ID yet. Sign up at https://notes.example.com, then run deploy/self-hosted/nota-api/bind-owner.sh <user-id-or-email> on self-hosted.'
+      'This API key is not linked to a Nota account. Sign in and create a new key under Security & 2FA.'
     );
   }
 

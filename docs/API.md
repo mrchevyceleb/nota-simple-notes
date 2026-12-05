@@ -1,8 +1,19 @@
 # Nota Agent REST API
 
-Public base URL: **`https://api.example.com`**
+The API is a standalone Node.js service. Copy `api/.env.example` to `api/.env`
+and supply the database settings for your Supabase project. Set
+`NOTA_API_ALLOWED_ORIGINS` to the comma-separated web app origins that can call it.
 
-Every write goes through Nota's Postgres + Row Level Security as the key's owner, so changes appear **live** in open Nota tabs (`https://notes.example.com`) via Supabase Realtime.
+```bash
+node --env-file=api/.env api/server.mjs
+```
+
+For remote use, serve the API over HTTPS. Set `VITE_NOTA_API_URL` to the same
+origin when building the web app. The examples below use `NOTA_API_URL` set
+to your API origin and `NOTA_API_KEY` set to a key from **Security & 2FA →
+Agent API Keys**.
+
+Every write goes through Nota's Postgres + Row Level Security as the key's owner, so changes appear **live** in open Nota tabs via Supabase Realtime.
 
 ---
 
@@ -11,19 +22,13 @@ Every write goes through Nota's Postgres + Row Level Security as the key's owner
 Pass your API key in the `Authorization` header (query-string tokens are rejected):
 
 ```bash
-NOTA_API_KEY="$(< ~/.config/self-hosted-services/secret-store/values/NOTA_API_KEY)"
-curl -H "Authorization: Bearer $NOTA_API_KEY" https://api.example.com/v1/me
+curl -H "Authorization: Bearer $NOTA_API_KEY" "$NOTA_API_URL/v1/me"
 ```
 
-- **HTTPS-only:** Both `https://api.example.com` and `https://supabase.example.com` refuse plain HTTP outright (`403` at Cloudflare edge, `426` at origin) and send HSTS headers.
-- **Credential location (self-hosted secret-store):** `NOTA_API_KEY` (`~/.config/self-hosted-services/secret-store/values/NOTA_API_KEY`, mode `0600`) is for client agents only. Never print, log, or commit it. The API server itself NEVER stores plaintext agent keys — only SHA-256 hashes live in `public.api_keys`.
-- **Scoping & 2FA:** Every agent key is bound to one exact `user_id` and runs through Postgres Row Level Security (`user_id = auth.uid()`). Agents cannot access other users' notes or touch `public.api_keys`. Once 2FA is enabled on Matt's account, password-only (`aal1`) tokens are rejected by Postgres RLS, Supabase Realtime, and `/v1/auth/*`.
-- **Rate limits:** Authenticated agent keys default to `60` requests/minute (`X-RateLimit-*` headers on every response; `429 Too Many Requests` + `Retry-After` when exceeded). Failed auth attempts are also IP rate-limited.
-- **Revoking & rotating keys:**
-  - In the Nota app: open **Security & 2FA → Agent API Keys** to create or immediately revoke any key.
-  - On self-hosted: `deploy/self-hosted/nota-api/rotate-key.sh` atomically revokes the old secret-store key, hashes & activates a fresh key in `public.api_keys`, and updates secret-store (`0600`). `deploy/self-hosted/nota-api/revoke-key.sh --list | --owner | --id <uuid> | --prefix <prefix>` revokes immediately with zero restart.
-  - Re-binding owner email: `deploy/self-hosted/nota-api/bind-owner.sh <email>`.
-  - Minting an additional per-user key: `deploy/self-hosted/nota-api/mint-key.sh <email> "Key Name" /path/to/0600/file`.
+Each key is scoped to its owner under Postgres Row Level Security. The database
+stores a hash of the key. Use **Security & 2FA → Agent API Keys** to create or
+revoke keys. The default authenticated limit is 60 requests per minute.
+Requests over the limit receive HTTP 429 with a `Retry-After` header.
 
 ---
 
@@ -52,12 +57,12 @@ curl -H "Authorization: Bearer $NOTA_API_KEY" https://api.example.com/v1/me
 ### 1. List folders
 ```bash
 curl -sS -H "Authorization: Bearer $NOTA_API_KEY" \
-  https://api.example.com/v1/folders
+  "$NOTA_API_URL/v1/folders"
 ```
 
 ### 2. Create a folder
 ```bash
-curl -sS -X POST https://api.example.com/v1/folders \
+curl -sS -X POST "$NOTA_API_URL/v1/folders" \
   -H "Authorization: Bearer $NOTA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name":"Trip Ideas","color_index":0}'
@@ -65,7 +70,7 @@ curl -sS -X POST https://api.example.com/v1/folders \
 
 ### 3. Create a note (by folder name or `folder_id`; omit both for Quick Notes)
 ```bash
-curl -sS -X POST https://api.example.com/v1/notes \
+curl -sS -X POST "$NOTA_API_URL/v1/notes" \
   -H "Authorization: Bearer $NOTA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
@@ -81,12 +86,12 @@ curl -sS -X POST https://api.example.com/v1/notes \
 ### 4. Search notes
 ```bash
 curl -sS -H "Authorization: Bearer $NOTA_API_KEY" \
-  "https://api.example.com/v1/notes?q=Big+Sur&limit=20"
+  "$NOTA_API_URL/v1/notes?q=Big+Sur&limit=20"
 ```
 
 ### 5. Append text or edit a note (preserves existing drawings!)
 ```bash
-curl -sS -X PATCH "https://api.example.com/v1/notes/$NOTE_ID" \
+curl -sS -X PATCH "$NOTA_API_URL/v1/notes/$NOTE_ID" \
   -H "Authorization: Bearer $NOTA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
@@ -97,7 +102,7 @@ curl -sS -X PATCH "https://api.example.com/v1/notes/$NOTE_ID" \
 
 ### 6. Move a note to another folder
 ```bash
-curl -sS -X POST "https://api.example.com/v1/notes/$NOTE_ID/move" \
+curl -sS -X POST "$NOTA_API_URL/v1/notes/$NOTE_ID/move" \
   -H "Authorization: Bearer $NOTA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"folder":"Quick Notes"}'
@@ -106,7 +111,7 @@ curl -sS -X POST "https://api.example.com/v1/notes/$NOTE_ID/move" \
 ### 7. Delete a note or folder
 ```bash
 curl -sS -X DELETE -H "Authorization: Bearer $NOTA_API_KEY" \
-  "https://api.example.com/v1/notes/$NOTE_ID"
+  "$NOTA_API_URL/v1/notes/$NOTE_ID"
 ```
 
 ---

@@ -1,13 +1,11 @@
 import { supabase } from '../supabaseClient';
 
-const DEFAULT_API_BASE = 'https://api.example.com';
-
 export function getNotaApiBaseUrl(): string {
   const configured = import.meta.env.VITE_NOTA_API_URL;
   if (typeof configured === 'string' && configured.trim()) {
     return configured.trim().replace(/\/+$/, '');
   }
-  return DEFAULT_API_BASE;
+  throw new Error('Nota security service is not configured. Set VITE_NOTA_API_URL and rebuild the app.');
 }
 
 export interface RecoveryCodesStatus {
@@ -59,9 +57,10 @@ async function securityFetch<T>(path: string, init: RequestInit = {}): Promise<T
     headers['Content-Type'] = 'application/json';
   }
 
+  const baseUrl = getNotaApiBaseUrl();
   let res: Response;
   try {
-    res = await fetch(`${getNotaApiBaseUrl()}${path}`, {
+    res = await fetch(`${baseUrl}${path}`, {
       ...init,
       headers: {
         ...headers,

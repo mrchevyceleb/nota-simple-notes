@@ -6,32 +6,14 @@
 
 A clean, minimal note-taking PWA with folders, infinite-canvas drawing, and real-time sync powered by self-hosted Supabase.
 
-## Architecture
+## Run locally
 
-- **Frontend:** React + TypeScript + Vite PWA deployed on the Stone Labs Vercel team (`https://notes.example.com`).
-- **Backend / Database:** Dedicated self-hosted Supabase stack (`notadb`) on self-hosted, exposed over HTTPS at `https://supabase.example.com` via the `self-hosted-apps` Cloudflare tunnel. See [`deploy/self-hosted/notadb/README.md`](deploy/self-hosted/notadb/README.md).
-- **Agent REST API:** Reboot-persistent Node service (`nota-api.service`) on self-hosted, exposed over HTTPS at `https://api.example.com` via the `self-hosted-apps` tunnel. See [`docs/API.md`](docs/API.md) for endpoints and usage.
-- **Secrets:** Stored in secret-store on self-hosted (`NOTADB_SUPABASE_*`, `NOTA_API_KEY`, `NOTA_API_OWNER_EMAIL`). Only the public `VITE_SB_URL` and `VITE_SB_ANON_KEY` are placed in Vercel environment variables.
+1. Install Node.js and run `npm ci`.
+2. Set up a Supabase project and apply `supabase/schema.sql` followed by the SQL in `supabase/migrations/` in order.
+3. Copy `.env.example` to `.env.local`. Set `VITE_SB_URL` and
+   `VITE_SB_ANON_KEY` to your project's URL and public anon key.
+4. For recovery codes and agent keys, run the [Nota API](docs/API.md) and
+   set `VITE_NOTA_API_URL` to its origin.
+5. Run `npm run dev`. Use `npm run build` to build the static frontend for deployment.
 
-## Run Locally
-
-**Prerequisites:** Node.js
-
-1. Clone the repository and install dependencies:
-   ```bash
-   npm install
-   ```
-2. Configure `.env.local` for **local or staging** development (do not point local dev at the live production backend, and if secret-store already populated `.env.local` on your machine, keep it as-is):
-   ```bash
-   # Only if .env.local does not already exist:
-   cp -n .env.example .env.local
-   ```
-   Fill `VITE_SB_URL` and `VITE_SB_ANON_KEY` with your local/dev Supabase URL and anon key.
-3. Start the development server:
-   ```bash
-   npm run dev
-   ```
-4. Build for production:
-   ```bash
-   npm run build
-   ```
+Supply the same Vite variables to your hosting provider at build time.

@@ -1,5 +1,5 @@
 -- Nota Simple Notes schema (idempotent; safe to re-run on an existing database)
--- Run this against a fresh Supabase Postgres database (or let deploy/self-hosted/notadb/install.sh apply it).
+-- Run this against a fresh Supabase Postgres database.
 
 create extension if not exists pgcrypto;
 
