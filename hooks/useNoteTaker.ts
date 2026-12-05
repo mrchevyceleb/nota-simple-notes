@@ -148,6 +148,7 @@ export const useNoteTaker = (session: Session | null) => {
   }, []);
   const foldersRef = useRef(folders);
   const pendingFolderNotesRef = useRef(new Map<string, Note>());
+  const retryFailedNoteRef = useRef<((noteId: string) => void) | null>(null);
   const parkNoteForUnseenFolder = useCallback((incomingNote: Note) => {
     const existingPending = pendingFolderNotesRef.current.get(incomingNote.id);
     if (!existingPending || compareNoteRevision(incomingNote.updated_at, existingPending.updated_at) >= 0) {
@@ -367,6 +368,12 @@ export const useNoteTaker = (session: Session | null) => {
       }
     };
 
+    retryFailedNoteRef.current = (noteId: string) => {
+      if (!disposed && failedFetchIds.has(noteId) && !getNoteWrite(noteId).deleted) {
+        void fetchFullNote(noteId, 0);
+      }
+    };
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         retryFailedFetches();
@@ -505,6 +512,7 @@ export const useNoteTaker = (session: Session | null) => {
 
     return () => {
       disposed = true;
+      retryFailedNoteRef.current = null;
       window.removeEventListener('online', retryFailedFetches);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       retryTimers.forEach(clearTimeout);
@@ -550,16 +558,12 @@ export const useNoteTaker = (session: Session | null) => {
     const originalFolders = foldersRef.current;
     const folderNoteIds = (originalFolders.find(f => f.id === folderId)?.notes ?? []).map(n => n.id);
     folderNoteIds.forEach(id => {
-      pendingFolderNotesRef.current.delete(id);
       const w = getNoteWrite(id);
       w.deleted = true;
       w.queued = null;
       w.bufferedRemote = null;
       w.waiters.splice(0).forEach(fn => fn(false));
     });
-    for (const [pendingId, pendingNote] of Array.from(pendingFolderNotesRef.current.entries())) {
-      if (pendingNote.folder_id === folderId) pendingFolderNotesRef.current.delete(pendingId);
-    }
     
     setFolders(currentFolders => {
         const updatedFolders = currentFolders.filter(f => f.id !== folderId);
@@ -569,6 +573,12 @@ export const useNoteTaker = (session: Session | null) => {
 
     // public.notes.folder_id has ON DELETE CASCADE, so deleting the folder removes both atomically.
     const { error: folderError } = await supabase.from('folders').delete().eq('id', folderId);
+    if (!folderError) {
+      folderNoteIds.forEach(id => pendingFolderNotesRef.current.delete(id));
+      for (const [pendingId, pendingNote] of Array.from(pendingFolderNotesRef.current.entries())) {
+        if (pendingNote.folder_id === folderId) pendingFolderNotesRef.current.delete(pendingId);
+      }
+    }
     if (folderError) {
         console.error('Error deleting folder:', folderError.message);
         try {
@@ -581,7 +591,10 @@ export const useNoteTaker = (session: Session | null) => {
               const liveNotes = (notesRes.data ?? []) as unknown as Note[];
               const liveIds = new Set(liveNotes.map(n => n.id));
               folderNoteIds.forEach(id => {
-                if (liveIds.has(id)) getNoteWrite(id).deleted = false;
+                if (liveIds.has(id)) {
+                  getNoteWrite(id).deleted = false;
+                  retryFailedNoteRef.current?.(id);
+                }
               });
               const restoredFolder: Folder = {
                 ...(folderRes.data as unknown as FolderRow),
@@ -601,7 +614,10 @@ export const useNoteTaker = (session: Session | null) => {
         }
         const originalFolder = originalFolders.find(f => f.id === folderId);
         if (originalFolder) {
-          folderNoteIds.forEach(id => { getNoteWrite(id).deleted = false; });
+          folderNoteIds.forEach(id => {
+            getNoteWrite(id).deleted = false;
+            retryFailedNoteRef.current?.(id);
+          });
           setFolders(curr => {
             if (curr.some(f => f.id === folderId)) return curr;
             const next = [originalFolder, ...curr];
@@ -731,7 +747,6 @@ export const useNoteTaker = (session: Session | null) => {
 
   const deleteNote = useCallback(async (folderId: string, noteId: string) => {
     const originalFolders = folders;
-    pendingFolderNotesRef.current.delete(noteId);
     const w = getNoteWrite(noteId);
     w.deleted = true;
     w.queued = null;
@@ -753,6 +768,9 @@ export const useNoteTaker = (session: Session | null) => {
       console.error(`Failed to delete note: ${error.message}.`);
       w.deleted = false;
       setFolders(originalFolders);
+      retryFailedNoteRef.current?.(noteId);
+    } else {
+      pendingFolderNotesRef.current.delete(noteId);
     }
   }, [folders, getNoteWrite]);
 
@@ -760,7 +778,7 @@ export const useNoteTaker = (session: Session | null) => {
     const noteId = updatedNote.id;
     const w = getNoteWrite(noteId);
     const existingLocal = foldersRef.current.flatMap(f => f.notes).find(n => n.id === noteId);
-    if (w.deleted || !existingLocal) {
+    if (w.deleted || !existingLocal || !Array.isArray(existingLocal.content) || !Array.isArray(updatedNote.content)) {
       return false;
     }
     if (!w.baseRow) {
@@ -776,8 +794,7 @@ export const useNoteTaker = (session: Session | null) => {
       updated_at: optimisticUpdatedAt,
     };
 
-    // Update editor-owned fields in place so autosaves never undo concurrent moves or pins,
-    // and never overwrite stored non-array JSON content with a display fallback.
+    // Update editor-owned fields in place so autosaves never undo concurrent moves or pins.
     setFolders(currentFolders =>
       currentFolders.map(f => {
         if (!f.notes.some(n => n.id === noteId)) return f;
@@ -787,7 +804,7 @@ export const useNoteTaker = (session: Session | null) => {
               ? {
                   ...n,
                   title: updatedNote.title,
-                  content: Array.isArray(n.content) ? updatedNote.content : n.content,
+                  content: updatedNote.content,
                   paper_style: updatedNote.paper_style,
                   paper_color: updatedNote.paper_color,
                   font_size: updatedNote.font_size,
@@ -800,9 +817,9 @@ export const useNoteTaker = (session: Session | null) => {
       })
     );
 
-    const buildUpdates = (n: Note, omitContent: boolean) => ({
+    const buildUpdates = (n: Note) => ({
       title: n.title,
-      ...(omitContent ? {} : { content: n.content }),
+      content: n.content,
       paper_style: n.paper_style,
       paper_color: n.paper_color,
       font_size: n.font_size,
@@ -826,10 +843,10 @@ export const useNoteTaker = (session: Session | null) => {
 
             let settled = false;
             try {
-              const attemptWrite = async (candidate: Note, expectedUpdatedAt: string, omitContent: boolean) => {
+              const attemptWrite = async (candidate: Note, expectedUpdatedAt: string) => {
                 let query = supabase
                   .from('notes')
-                  .update(buildUpdates(candidate, omitContent))
+                  .update(buildUpdates(candidate))
                   .eq('id', candidate.id);
                 if (expectedUpdatedAt) {
                   query = query.eq('updated_at', expectedUpdatedAt);
@@ -837,7 +854,7 @@ export const useNoteTaker = (session: Session | null) => {
                 return query.select('*');
               };
 
-              let { data, error } = await attemptWrite(noteToWrite, w.serverUpdatedAt, !Array.isArray(w.baseRow?.content));
+              let { data, error } = await attemptWrite(noteToWrite, w.serverUpdatedAt);
 
               // If 0 rows matched our base revision, check whether the note was deleted or edited remotely.
               if (!error && (!data || data.length === 0)) {
@@ -863,10 +880,13 @@ export const useNoteTaker = (session: Session | null) => {
                   continue;
                 } else {
                   const remoteNote = freshRow as unknown as Note;
+                  if (!foldersRef.current.some(f => f.id === remoteNote.folder_id)) {
+                    parkNoteForUnseenFolder(remoteNote);
+                  }
                   const merged = mergeNoteConflicts(w.baseRow, noteToWrite, remoteNote);
                   w.baseRow = remoteNote;
                   w.serverUpdatedAt = remoteNote.updated_at;
-                  const retryRes = await attemptWrite(merged, remoteNote.updated_at, !Array.isArray(remoteNote.content));
+                  const retryRes = await attemptWrite(merged, remoteNote.updated_at);
                   data = retryRes.data;
                   error = retryRes.error;
                 }
@@ -922,10 +942,10 @@ export const useNoteTaker = (session: Session | null) => {
                   parkNoteForUnseenFolder(lastCommittedRow);
                 }
               }
-            } else if (buffered && (!w.serverUpdatedAt || compareNoteRevision(buffered.updated_at, w.serverUpdatedAt) > 0)) {
+            } else if (buffered && (!w.serverUpdatedAt || compareNoteRevision(buffered.updated_at, w.serverUpdatedAt) >= 0)) {
               if (!foldersRef.current.some(f => f.id === buffered.folder_id)) {
                 parkNoteForUnseenFolder(buffered);
-              } else {
+              } else if (!w.serverUpdatedAt || compareNoteRevision(buffered.updated_at, w.serverUpdatedAt) > 0) {
                 // Keep the failed local optimistic draft in UI for retry, while advancing server base revision.
                 w.serverUpdatedAt = buffered.updated_at;
                 w.baseRow = buffered;

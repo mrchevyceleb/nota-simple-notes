@@ -217,6 +217,9 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
 };
 
 const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote }) => {
+  if (!Array.isArray(note.content)) {
+    throw new Error('This note uses an unsupported content format.');
+  }
   const [theme] = useTheme();
   const migratedContent = useMemo(() => {
     try {
