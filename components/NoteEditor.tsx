@@ -11,6 +11,7 @@ import { useAudioRecorder } from '../hooks/useAudioRecorder';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
+import { sanitizeNoteContent } from '../utils/contentBlocks';
 
 interface NoteEditorProps {
   note: Note;
@@ -216,13 +217,8 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
   };
 };
 
-const sanitizeEditorBlocks = (raw: unknown): CanvasBlock[] => {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (block): block is CanvasBlock =>
-      Boolean(block && typeof block === 'object' && typeof (block as { type?: unknown }).type === 'string')
-  );
-};
+const sanitizeEditorBlocks = (raw: unknown): CanvasBlock[] =>
+  sanitizeNoteContent(raw) as CanvasBlock[];
 
 const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote }) => {
   const [theme] = useTheme();
@@ -449,6 +445,25 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       isLeavingRef.current = false;
     }
   }, [debouncedOnUpdateNote, onBack, persistNote]);
+
+  // Keep remote folder_id and is_pinned synchronized even while actively editing or saving content.
+  useEffect(() => {
+    if (
+      draftRef.current.folder_id !== note.folder_id ||
+      draftRef.current.is_pinned !== note.is_pinned
+    ) {
+      draftRef.current = {
+        ...draftRef.current,
+        folder_id: note.folder_id,
+        is_pinned: note.is_pinned,
+      };
+      setCurrentNote(prev =>
+        prev.folder_id === note.folder_id && prev.is_pinned === note.is_pinned
+          ? prev
+          : { ...prev, folder_id: note.folder_id, is_pinned: note.is_pinned }
+      );
+    }
+  }, [note.folder_id, note.is_pinned]);
 
   useEffect(() => {
     if (isInteracting || saveStatus !== 'saved') return;

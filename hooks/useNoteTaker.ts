@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Folder, Note, PaperStyle, CanvasTextBlock, ContentBlock, CanvasBlock } from '../types';
+import { Folder, Note, PaperStyle, CanvasTextBlock } from '../types';
 import { supabase } from '../supabaseClient';
 import { Session, User, RealtimePostgresChangesPayload } from '@supabase/supabase-js';
+import { sanitizeNoteContent } from '../utils/contentBlocks';
 
 const FOLDER_ORDER_KEY = 'nota-folder-order';
 
@@ -20,30 +21,33 @@ type NoteWriteState = {
   queuedMeta: PendingMetaOp[];
   deleted: boolean;
   confirmedDeleted: boolean;
+  pendingDeleteReconcile: boolean;
   serverUpdatedAt: string;
   baseRow: Note | null;
   draftBaseRow: Note | null;
   bufferedPatches: NotePatch[];
-  needsFullHydration: boolean;
+  overflowMaxRev: string;
   hydrationSeq: number;
   waiters: Array<(ok: boolean) => void>;
 };
 
 const VALID_PAPER_STYLES = new Set<string>(Object.values(PaperStyle));
 const MAX_BUFFERED_PATCHES = 64;
+const MAX_REVISION_SENTINEL = '9999-12-31T23:59:59.999999Z';
 
-const sanitizeContentBlocks = (raw: unknown): Note['content'] => {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (block): block is ContentBlock | CanvasBlock =>
-      Boolean(block && typeof block === 'object' && typeof (block as { type?: unknown }).type === 'string')
-  ) as Note['content'];
-};
+// Only content/editor fields belong to updateNote; folder_id and is_pinned are owned solely by moveNote/togglePinNote.
+const EDITOR_NOTE_FIELDS = [
+  'title',
+  'content',
+  'paper_style',
+  'paper_color',
+  'font_size',
+] as const;
 
 const normalizeNote = (note: Note): Note => ({
   ...note,
   title: typeof note.title === 'string' ? note.title : '',
-  content: sanitizeContentBlocks(note.content),
+  content: sanitizeNoteContent(note.content),
 });
 
 const extractNotePatch = (raw: Record<string, unknown> | undefined): NotePatch | null => {
@@ -51,7 +55,7 @@ const extractNotePatch = (raw: Record<string, unknown> | undefined): NotePatch |
   const patch: NotePatch = { id: raw.id };
   if (typeof raw.folder_id === 'string' && raw.folder_id) patch.folder_id = raw.folder_id;
   if (typeof raw.title === 'string') patch.title = raw.title;
-  if (Array.isArray(raw.content)) patch.content = sanitizeContentBlocks(raw.content);
+  if (Array.isArray(raw.content)) patch.content = sanitizeNoteContent(raw.content);
   if (typeof raw.paper_style === 'string' && VALID_PAPER_STYLES.has(raw.paper_style)) {
     patch.paper_style = raw.paper_style as PaperStyle;
   }
@@ -92,26 +96,42 @@ const extractFolderPatch = (raw: Record<string, unknown> | undefined): Partial<F
   return patch;
 };
 
-const EDITABLE_NOTE_FIELDS = [
-  'folder_id',
-  'title',
-  'content',
-  'paper_style',
-  'paper_color',
-  'font_size',
-  'is_pinned',
-] as const;
-
-const mergeNoteConflicts = (base: Note | null, local: Note, remote: Note): Note => {
-  if (!base) return local;
+const mergeEditorConflicts = (base: Note | null, local: Note, remote: Note): Note => {
+  if (!base) {
+    return {
+      ...remote,
+      title: local.title,
+      content: local.content,
+      paper_style: local.paper_style,
+      paper_color: local.paper_color,
+      font_size: local.font_size,
+    };
+  }
   const merged: Record<string, unknown> = { ...remote };
-  for (const field of EDITABLE_NOTE_FIELDS) {
+  for (const field of EDITOR_NOTE_FIELDS) {
     const localChanged = JSON.stringify(local[field]) !== JSON.stringify(base[field]);
     if (localChanged) {
       merged[field] = local[field];
     }
   }
   return merged as unknown as Note;
+};
+
+/**
+ * Advances draftBaseRow ONLY for fields that the just-committed local save actually modified,
+ * so intentional reverts (A -> B -> A) are detected as dirty while unedited fields that received
+ * concurrent remote edits remain anchored to the pre-edit base and are never clobbered by queued keystrokes.
+ */
+const advanceDraftBaseAfterCommit = (effectiveBase: Note | null, localSent: Note, committed: Note): Note => {
+  if (!effectiveBase) return committed;
+  const next: Record<string, unknown> = { ...effectiveBase, updated_at: committed.updated_at };
+  for (const field of EDITOR_NOTE_FIELDS) {
+    const localChanged = JSON.stringify(localSent[field]) !== JSON.stringify(effectiveBase[field]);
+    if (localChanged) {
+      next[field] = committed[field];
+    }
+  }
+  return next as unknown as Note;
 };
 
 const parseTimestampMicros = (ts: string | undefined): bigint => {
@@ -144,10 +164,21 @@ const maxRevision = (a: string | undefined, b: string | undefined): string => {
 
 const bufferNotePatch = (w: NoteWriteState, incoming: NotePatch): void => {
   if (w.bufferedPatches.length >= MAX_BUFFERED_PATCHES) {
-    w.needsFullHydration = true;
+    const droppedRev = incoming.updated_at || MAX_REVISION_SENTINEL;
+    w.overflowMaxRev = maxRevision(w.overflowMaxRev, droppedRev);
     return;
   }
   w.bufferedPatches.push(incoming);
+};
+
+const maybeClearOverflow = (w: NoteWriteState, fullRowRev: string): void => {
+  if (!w.overflowMaxRev) return;
+  if (w.overflowMaxRev === MAX_REVISION_SENTINEL) {
+    return;
+  }
+  if (compareNoteRevision(fullRowRev, w.overflowMaxRev) >= 0) {
+    w.overflowMaxRev = '';
+  }
 };
 
 const applyPatchesAfterRevision = (
@@ -216,6 +247,7 @@ export const useNoteTaker = (session: Session | null) => {
   const noteWrites = useRef(new Map<string, NoteWriteState>());
   const inFlightFolderHydrations = useRef(new Set<string>());
   const deletedFolderIds = useRef(new Set<string>());
+  const deleteReconcileCleanups = useRef(new Set<() => void>());
   const foldersRef = useRef(folders);
   useEffect(() => {
     foldersRef.current = folders;
@@ -235,11 +267,12 @@ export const useNoteTaker = (session: Session | null) => {
         queuedMeta: [],
         deleted: false,
         confirmedDeleted: false,
+        pendingDeleteReconcile: false,
         serverUpdatedAt: '',
         baseRow: null,
         draftBaseRow: null,
         bufferedPatches: [],
-        needsFullHydration: false,
+        overflowMaxRev: '',
         hydrationSeq: 0,
         waiters: [],
       };
@@ -308,7 +341,6 @@ export const useNoteTaker = (session: Session | null) => {
     const relocatingIds = new Set<string>();
     const folderNotes: Note[] = [];
 
-    // Relocate any existing note (including a failed draft) whose confirmed server folder is this newly loaded notebook.
     const existingById = new Map<string, Note>();
     for (const f of currentFolders) {
       for (const n of f.notes) {
@@ -390,7 +422,7 @@ export const useNoteTaker = (session: Session | null) => {
           w.confirmedDeleted = true;
           w.draftBaseRow = null;
           w.bufferedPatches = [];
-          w.needsFullHydration = false;
+          w.overflowMaxRev = '';
           setFolders(curr => curr.map(f => ({
             ...f,
             notes: f.notes.filter(n => n.id !== noteId),
@@ -404,10 +436,15 @@ export const useNoteTaker = (session: Session | null) => {
         return;
       }
       const effectiveRev = maxRevision(w.serverUpdatedAt, w.baseRow?.updated_at);
-      if (!w.needsFullHydration && effectiveRev && compareNoteRevision(fetched.updated_at, effectiveRev) < 0) {
+      if (!w.overflowMaxRev && effectiveRev && compareNoteRevision(fetched.updated_at, effectiveRev) < 0) {
         return;
       }
-      w.needsFullHydration = false;
+      if (w.overflowMaxRev && w.overflowMaxRev !== MAX_REVISION_SENTINEL && compareNoteRevision(fetched.updated_at, w.overflowMaxRev) < 0) {
+        // Fetched row predates a dropped overflow revision; schedule one fresh read.
+        void hydrateNoteFromServer(noteId, expectedUserId);
+        return;
+      }
+      w.overflowMaxRev = '';
       w.serverUpdatedAt = fetched.updated_at;
       w.baseRow = fetched;
       if (w.draftBaseRow !== null) {
@@ -441,12 +478,16 @@ export const useNoteTaker = (session: Session | null) => {
       return;
     }
 
-    if (w.needsFullHydration) {
+    if (w.overflowMaxRev) {
       if (!isCompleteNote(patch)) {
         void hydrateNoteFromServer(patch.id, expectedUserId);
         return;
       }
-      w.needsFullHydration = false;
+      maybeClearOverflow(w, patch.updated_at);
+      if (w.overflowMaxRev) {
+        void hydrateNoteFromServer(patch.id, expectedUserId);
+        return;
+      }
     }
 
     const merged: Partial<Note> = knownBase ? { ...knownBase, ...patch } : patch;
@@ -472,14 +513,13 @@ export const useNoteTaker = (session: Session | null) => {
     const w = getNoteWrite(noteId);
     if (w.inFlight) return;
 
-    const buildUpdates = (n: Note) => ({
-      folder_id: n.folder_id,
+    // Editor saves NEVER write folder_id or is_pinned — those belong exclusively to moveNote / togglePinNote.
+    const buildEditorUpdates = (n: Note) => ({
       title: n.title,
       content: n.content,
       paper_style: n.paper_style,
       paper_color: n.paper_color,
       font_size: n.font_size,
-      is_pinned: n.is_pinned,
     });
 
     const run = async () => {
@@ -487,7 +527,6 @@ export const useNoteTaker = (session: Session | null) => {
       let hadMetaFailure = false;
       try {
         while (!w.deleted && activeUserIdRef.current === expectedUserId && (w.queuedMeta.length > 0 || w.queued)) {
-          // Process serialized move/pin ops first so any subsequent content write rebases cleanly onto confirmed metadata.
           if (w.queuedMeta.length > 0) {
             const metaOp = w.queuedMeta.shift()!;
             try {
@@ -508,7 +547,7 @@ export const useNoteTaker = (session: Session | null) => {
                 w.queued = null;
                 w.draftBaseRow = null;
                 w.bufferedPatches = [];
-                w.needsFullHydration = false;
+                w.overflowMaxRev = '';
                 setFolders(curr => curr.map(f => ({
                   ...f,
                   notes: f.notes.filter(n => n.id !== noteId),
@@ -520,7 +559,7 @@ export const useNoteTaker = (session: Session | null) => {
                   w.serverUpdatedAt = committed.updated_at;
                   w.baseRow = committed;
                 }
-                w.needsFullHydration = false;
+                maybeClearOverflow(w, committed.updated_at);
                 w.hydrationSeq += 1;
                 metaOp.resolve(null);
               }
@@ -543,13 +582,13 @@ export const useNoteTaker = (session: Session | null) => {
             const effectiveBase = w.draftBaseRow ?? w.baseRow;
             const preparedCandidate =
               w.baseRow && effectiveBase && compareNoteRevision(w.baseRow.updated_at, effectiveBase.updated_at) > 0
-                ? mergeNoteConflicts(effectiveBase, noteToWrite, w.baseRow)
+                ? mergeEditorConflicts(effectiveBase, noteToWrite, w.baseRow)
                 : noteToWrite;
 
             const attemptWrite = async (candidate: Note, expectedUpdatedAt: string) => {
               let query = supabase
                 .from('notes')
-                .update(buildUpdates(candidate))
+                .update(buildEditorUpdates(candidate))
                 .eq('id', candidate.id);
               if (expectedUpdatedAt) {
                 query = query.eq('updated_at', expectedUpdatedAt);
@@ -575,7 +614,7 @@ export const useNoteTaker = (session: Session | null) => {
                 w.queued = null;
                 w.draftBaseRow = null;
                 w.bufferedPatches = [];
-                w.needsFullHydration = false;
+                w.overflowMaxRev = '';
                 setFolders(curr => curr.map(f => ({
                   ...f,
                   notes: f.notes.filter(n => n.id !== noteToWrite.id),
@@ -585,10 +624,10 @@ export const useNoteTaker = (session: Session | null) => {
                 continue;
               } else {
                 const remoteNote = normalizeNote(freshRow as unknown as Note);
-                const merged = mergeNoteConflicts(effectiveBase, noteToWrite, remoteNote);
+                const merged = mergeEditorConflicts(effectiveBase, noteToWrite, remoteNote);
                 w.baseRow = remoteNote;
                 w.serverUpdatedAt = remoteNote.updated_at;
-                w.needsFullHydration = false;
+                maybeClearOverflow(w, remoteNote.updated_at);
                 const retryRes = await attemptWrite(merged, remoteNote.updated_at);
                 data = retryRes.data;
                 error = retryRes.error;
@@ -606,9 +645,12 @@ export const useNoteTaker = (session: Session | null) => {
               const committed = normalizeNote(data[0] as unknown as Note);
               w.serverUpdatedAt = committed.updated_at;
               w.baseRow = committed;
-              w.needsFullHydration = false;
+              maybeClearOverflow(w, committed.updated_at);
               w.hydrationSeq += 1;
-              if (!w.queued) {
+              if (w.queued) {
+                // Advance draftBaseRow ONLY for fields this save changed so intentional reverts (A -> B -> A) stay dirty.
+                w.draftBaseRow = advanceDraftBaseAfterCommit(effectiveBase, noteToWrite, committed);
+              } else {
                 w.draftBaseRow = null;
               }
               settled = true;
@@ -627,6 +669,10 @@ export const useNoteTaker = (session: Session | null) => {
       } finally {
         w.inFlight = false;
         const stillCurrentUser = activeUserIdRef.current === expectedUserId;
+        if (!w.deleted && stillCurrentUser && (w.queued || w.queuedMeta.length > 0)) {
+          drainNoteWrites(noteId, expectedUserId);
+          return;
+        }
         if (w.deleted || !stillCurrentUser) {
           if (w.waiters.length > 0) {
             w.waiters.splice(0).forEach(fn => fn(false));
@@ -638,18 +684,17 @@ export const useNoteTaker = (session: Session | null) => {
           const patches = w.bufferedPatches;
           w.bufferedPatches = [];
 
-          if (w.needsFullHydration) {
-            void hydrateNoteFromServer(noteId, expectedUserId);
-          } else {
-            const merged = applyPatchesAfterRevision(w.baseRow, patches, w.serverUpdatedAt);
-            if (merged) {
-              if (isCompleteNote(merged)) {
-                const complete = normalizeNote(merged);
-                w.serverUpdatedAt = complete.updated_at;
-                w.baseRow = complete;
-              } else {
-                void hydrateNoteFromServer(noteId, expectedUserId);
-              }
+          // Always apply usable buffered patches newer than serverUpdatedAt first, even if overflow also needs hydration.
+          const merged = applyPatchesAfterRevision(w.baseRow, patches, w.serverUpdatedAt);
+          let needsMissingBaseHydration = false;
+          if (merged) {
+            if (isCompleteNote(merged)) {
+              const complete = normalizeNote(merged);
+              w.serverUpdatedAt = complete.updated_at;
+              w.baseRow = complete;
+              maybeClearOverflow(w, complete.updated_at);
+            } else {
+              needsMissingBaseHydration = true;
             }
           }
 
@@ -664,7 +709,7 @@ export const useNoteTaker = (session: Session | null) => {
             }
           }
 
-          if (hadMetaFailure) {
+          if (w.overflowMaxRev || needsMissingBaseHydration || hadMetaFailure) {
             void hydrateNoteFromServer(noteId, expectedUserId);
           }
         }
@@ -678,6 +723,8 @@ export const useNoteTaker = (session: Session | null) => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    deleteReconcileCleanups.current.forEach(fn => fn());
+    deleteReconcileCleanups.current.clear();
     noteWrites.current.clear();
     folderWrites.current.clear();
     inFlightFolderHydrations.current.clear();
@@ -741,6 +788,8 @@ export const useNoteTaker = (session: Session | null) => {
     fetchData();
     return () => {
       cancelled = true;
+      deleteReconcileCleanups.current.forEach(fn => fn());
+      deleteReconcileCleanups.current.clear();
     };
   }, [userId]);
 
@@ -765,10 +814,11 @@ export const useNoteTaker = (session: Session | null) => {
       const w = getNoteWrite(deletedId);
       w.deleted = true;
       w.confirmedDeleted = true;
+      w.pendingDeleteReconcile = false;
       w.queued = null;
       w.draftBaseRow = null;
       w.bufferedPatches = [];
-      w.needsFullHydration = false;
+      w.overflowMaxRev = '';
       w.waiters.splice(0).forEach(fn => fn(false));
       w.queuedMeta.splice(0).forEach(op => op.resolve(null));
       setFolders(currentFolders =>
@@ -904,22 +954,67 @@ export const useNoteTaker = (session: Session | null) => {
   }, [user, insertFolderWithPendingNotes]);
 
   const deleteFolder = useCallback(async (folderId: string): Promise<string | null> => {
+    const expectedUserId = activeUserIdRef.current;
     deletedFolderIds.current.add(folderId);
     const originalFolders = foldersRef.current;
-    const folderNoteIds = (originalFolders.find(f => f.id === folderId)?.notes ?? []).map(n => n.id);
-    folderNoteIds.forEach(id => {
-      const w = getNoteWrite(id);
-      w.deleted = true;
-      w.queued = null;
-      w.draftBaseRow = null;
-      w.bufferedPatches = [];
-      w.needsFullHydration = false;
-      w.waiters.splice(0).forEach(fn => fn(false));
-      w.queuedMeta.splice(0).forEach(op => op.resolve(null));
-    });
+    const displayedNotes = originalFolders.find(f => f.id === folderId)?.notes ?? [];
+
+    const cascadedNoteIds: string[] = [];
+    const relocatedBackNotes: Array<{ note: Note; targetFolderId: string }> = [];
+    const ambiguousNoteIds: string[] = [];
+
+    for (const note of displayedNotes) {
+      const w = getNoteWrite(note.id);
+      const confirmedFolderId = w.baseRow?.folder_id ?? note.folder_id;
+
+      // Cancel any queued moves into the folder being deleted without dropping unrelated writes.
+      if (w.queuedMeta.length > 0) {
+        const remaining: PendingMetaOp[] = [];
+        for (const op of w.queuedMeta) {
+          if (op.updates.folder_id === folderId) {
+            op.resolve(null);
+          } else {
+            remaining.push(op);
+          }
+        }
+        w.queuedMeta = remaining;
+      }
+
+      if (confirmedFolderId !== folderId) {
+        // Optimistically shown in this folder, but its confirmed server folder is elsewhere — never tombstone it!
+        relocatedBackNotes.push({ note: { ...note, folder_id: confirmedFolderId }, targetFolderId: confirmedFolderId });
+        if (w.inFlight) {
+          ambiguousNoteIds.push(note.id);
+        }
+      } else {
+        cascadedNoteIds.push(note.id);
+        if (w.inFlight) {
+          ambiguousNoteIds.push(note.id);
+        }
+        w.deleted = true;
+        w.queued = null;
+        w.draftBaseRow = null;
+        w.bufferedPatches = [];
+        w.overflowMaxRev = '';
+        w.waiters.splice(0).forEach(fn => fn(false));
+        w.queuedMeta.splice(0).forEach(op => op.resolve(null));
+      }
+    }
 
     setFolders(currentFolders => {
-      const updatedFolders = currentFolders.filter(f => f.id !== folderId);
+      let updatedFolders = currentFolders.filter(f => f.id !== folderId);
+      if (relocatedBackNotes.length > 0) {
+        updatedFolders = updatedFolders.map(f => {
+          const returning = relocatedBackNotes
+            .filter(r => r.targetFolderId === f.id && !f.notes.some(n => n.id === r.note.id))
+            .map(r => r.note);
+          if (returning.length === 0) return f;
+          return {
+            ...f,
+            notes: [...returning, ...f.notes].sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at)),
+          };
+        });
+      }
       try {
         localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
       } catch {}
@@ -934,6 +1029,7 @@ export const useNoteTaker = (session: Session | null) => {
     } catch (err) {
       folderError = { message: err instanceof Error ? err.message : String(err) };
     }
+
     if (folderError) {
       console.error('Error deleting folder:', folderError.message);
       try {
@@ -946,7 +1042,7 @@ export const useNoteTaker = (session: Session | null) => {
             deletedFolderIds.current.delete(folderId);
             const liveNotes = ((notesRes.data ?? []) as unknown as Note[]).map(normalizeNote);
             const liveIds = new Set(liveNotes.map(n => n.id));
-            folderNoteIds.forEach(id => {
+            cascadedNoteIds.forEach(id => {
               if (liveIds.has(id)) {
                 const w = getNoteWrite(id);
                 if (!w.confirmedDeleted) w.deleted = false;
@@ -974,7 +1070,7 @@ export const useNoteTaker = (session: Session | null) => {
       const originalFolder = originalFolders.find(f => f.id === folderId);
       if (originalFolder) {
         deletedFolderIds.current.delete(folderId);
-        folderNoteIds.forEach(id => {
+        cascadedNoteIds.forEach(id => {
           const w = getNoteWrite(id);
           if (!w.confirmedDeleted) w.deleted = false;
         });
@@ -989,8 +1085,44 @@ export const useNoteTaker = (session: Session | null) => {
       }
       return "Couldn't delete that notebook right now. Please try again.";
     }
+
+    // Reconcile any notes that had an in-flight write/move during folder deletion so survivors are never hidden.
+    if (ambiguousNoteIds.length > 0 && activeUserIdRef.current === expectedUserId) {
+      try {
+        const { data: survivors, error: survivorErr } = await supabase
+          .from('notes')
+          .select('*')
+          .in('id', ambiguousNoteIds);
+        if (!survivorErr && activeUserIdRef.current === expectedUserId) {
+          const survivorMap = new Map(
+            ((survivors ?? []) as unknown as Note[]).map(n => {
+              const norm = normalizeNote(n);
+              return [norm.id, norm];
+            })
+          );
+          for (const id of ambiguousNoteIds) {
+            const w = getNoteWrite(id);
+            const live = survivorMap.get(id);
+            if (live) {
+              w.deleted = false;
+              w.confirmedDeleted = false;
+              w.serverUpdatedAt = live.updated_at;
+              w.baseRow = live;
+              applyServerNote(live, { allowInsert: true, force: true });
+            } else {
+              w.deleted = true;
+              w.confirmedDeleted = true;
+              setFolders(curr => curr.map(f => ({ ...f, notes: f.notes.filter(n => n.id !== id) })));
+            }
+          }
+        }
+      } catch (err) {
+        console.error('Failed to reconcile notes after folder deletion:', err);
+      }
+    }
+
     return null;
-  }, [getNoteWrite]);
+  }, [getNoteWrite, applyServerNote]);
 
   const updateFolder = useCallback(async (folderId: string, updates: Partial<Pick<Folder, 'name' | 'color_index'>>): Promise<string | null> => {
     const writes = folderWrites.current.get(folderId) ?? { pending: 0, failed: false, seq: 0, remoteSeq: 0, batchRemoteSeq: 0, baseline: null };
@@ -1106,20 +1238,24 @@ export const useNoteTaker = (session: Session | null) => {
     return { note: newNote, folderId: targetFolderId };
   }, [user, folders, getNoteWrite]);
 
-  const deleteNote = useCallback(async (folderId: string, noteId: string): Promise<string | null> => {
+  const deleteNote = useCallback(async (_folderId: string, noteId: string): Promise<string | null> => {
     const expectedUserId = activeUserIdRef.current;
     const existingEntry = foldersRef.current
       .map(f => ({ folderId: f.id, note: f.notes.find(n => n.id === noteId) }))
       .find(entry => entry.note);
     const deletedNote = existingEntry?.note;
-    const actualFolderId = existingEntry?.folderId ?? folderId;
 
     const w = getNoteWrite(noteId);
+    // Snapshot any unsynced draft/queued write before optimistic removal so a failed delete never drops edits.
+    const savedDraft = deletedNote ? normalizeNote(deletedNote) : null;
+    const savedDraftBase = w.draftBaseRow;
+    const savedQueued = w.queued;
+    const hasUnsyncedDraft = Boolean(savedDraftBase !== null || savedQueued !== null);
+
     w.deleted = true;
     w.queued = null;
-    w.draftBaseRow = null;
     w.bufferedPatches = [];
-    w.needsFullHydration = false;
+    w.overflowMaxRev = '';
     w.waiters.splice(0).forEach(fn => fn(false));
     w.queuedMeta.splice(0).forEach(op => op.resolve(null));
 
@@ -1129,6 +1265,57 @@ export const useNoteTaker = (session: Session | null) => {
         notes: f.notes.filter(n => n.id !== noteId),
       }))
     );
+
+    const restoreSurvivingNote = (liveRow: Note) => {
+      if (w.confirmedDeleted || activeUserIdRef.current !== expectedUserId) return;
+      w.deleted = false;
+      w.pendingDeleteReconcile = false;
+      w.serverUpdatedAt = liveRow.updated_at;
+      w.baseRow = liveRow;
+
+      if (hasUnsyncedDraft && savedDraft) {
+        const draftToDisplay: Note = {
+          ...savedDraft,
+          folder_id: liveRow.folder_id,
+          is_pinned: liveRow.is_pinned,
+        };
+        w.draftBaseRow = savedDraftBase ?? liveRow;
+        applyServerNote(draftToDisplay, { allowInsert: true, force: true });
+        if (savedQueued && expectedUserId) {
+          w.queued = savedQueued;
+          drainNoteWrites(noteId, expectedUserId);
+        }
+      } else {
+        w.draftBaseRow = null;
+        applyServerNote(liveRow, { allowInsert: true, force: true });
+      }
+      if (expectedUserId && !foldersRef.current.some(f => f.id === liveRow.folder_id)) {
+        void hydrateFolderFromServer(liveRow.folder_id, expectedUserId);
+      }
+    };
+
+    const reconcileDeleteOutcome = async (): Promise<'deleted' | 'alive' | 'unknown'> => {
+      if (w.confirmedDeleted || activeUserIdRef.current !== expectedUserId) return 'deleted';
+      try {
+        const { data: liveRow, error: readErr } = await supabase
+          .from('notes')
+          .select('*')
+          .eq('id', noteId)
+          .maybeSingle();
+        if (w.confirmedDeleted || activeUserIdRef.current !== expectedUserId) return 'deleted';
+        if (readErr) return 'unknown';
+        if (!liveRow) {
+          w.confirmedDeleted = true;
+          w.pendingDeleteReconcile = false;
+          w.draftBaseRow = null;
+          return 'deleted';
+        }
+        restoreSurvivingNote(normalizeNote(liveRow as unknown as Note));
+        return 'alive';
+      } catch {
+        return 'unknown';
+      }
+    };
 
     let deleteError: { message: string } | null = null;
     try {
@@ -1140,57 +1327,50 @@ export const useNoteTaker = (session: Session | null) => {
 
     if (deleteError) {
       console.error('Error deleting note:', deleteError.message);
-      if (w.confirmedDeleted || activeUserIdRef.current !== expectedUserId) {
-        return null;
+      const outcome = await reconcileDeleteOutcome();
+      if (outcome === 'deleted') return null;
+      if (outcome === 'alive') {
+        return "Couldn't delete that note right now. Please try again.";
       }
 
-      // Reconcile against Postgres before restoring so a transport error after commit never resurrects a deleted note.
-      try {
-        const { data: liveRow, error: readErr } = await supabase
-          .from('notes')
-          .select('*')
-          .eq('id', noteId)
-          .maybeSingle();
-        if (w.confirmedDeleted || activeUserIdRef.current !== expectedUserId) {
-          return null;
-        }
-        if (!readErr) {
-          if (!liveRow) {
-            w.confirmedDeleted = true;
-            return null;
+      // Ambiguous transport failure (both DELETE and SELECT failed): keep tombstone pending and reconcile on reconnect
+      // so a committed delete is never resurrected locally.
+      w.pendingDeleteReconcile = true;
+      if (typeof window !== 'undefined') {
+        let timerId: number | null = null;
+        let finished = false;
+        const cleanup = () => {
+          if (finished) return;
+          finished = true;
+          window.removeEventListener('online', attemptReconcile);
+          if (timerId !== null) window.clearTimeout(timerId);
+          deleteReconcileCleanups.current.delete(cleanup);
+        };
+        const attemptReconcile = () => {
+          if (finished || !w.pendingDeleteReconcile || w.confirmedDeleted || activeUserIdRef.current !== expectedUserId) {
+            cleanup();
+            return;
           }
-          const restored = normalizeNote(liveRow as unknown as Note);
-          w.deleted = false;
-          w.serverUpdatedAt = restored.updated_at;
-          w.baseRow = restored;
-          applyServerNote(restored, { allowInsert: true, force: true });
-          return "Couldn't delete that note right now. Please try again.";
-        }
-      } catch (reconcileErr) {
-        console.error('Failed to reconcile deleted note:', reconcileErr);
+          void reconcileDeleteOutcome().then(res => {
+            if (res !== 'unknown') {
+              cleanup();
+            } else if (!finished) {
+              timerId = window.setTimeout(attemptReconcile, 5000);
+            }
+          });
+        };
+        deleteReconcileCleanups.current.add(cleanup);
+        window.addEventListener('online', attemptReconcile);
+        timerId = window.setTimeout(attemptReconcile, 4000);
       }
-
-      if (!w.confirmedDeleted && activeUserIdRef.current === expectedUserId) {
-        w.deleted = false;
-        if (deletedNote) {
-          setFolders(currentFolders =>
-            currentFolders.map(f => {
-              if (f.id !== actualFolderId) return f;
-              if (f.notes.some(n => n.id === noteId)) return f;
-              return {
-                ...f,
-                notes: [deletedNote, ...f.notes].sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at)),
-              };
-            })
-          );
-        }
-      }
-      return "Couldn't delete that note right now. Please try again.";
+      return "Couldn't confirm deleting that note. We'll sync as soon as you're back online.";
     }
 
     w.confirmedDeleted = true;
+    w.pendingDeleteReconcile = false;
+    w.draftBaseRow = null;
     return null;
-  }, [getNoteWrite, applyServerNote]);
+  }, [getNoteWrite, applyServerNote, drainNoteWrites, hydrateFolderFromServer]);
 
   const updateNote = useCallback(async (_folderId: string, updatedNote: Note): Promise<boolean> => {
     const currentUserId = activeUserIdRef.current;
@@ -1209,33 +1389,39 @@ export const useNoteTaker = (session: Session | null) => {
       w.draftBaseRow = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : normalizeNote(existingLocal);
     }
 
-    const optimisticNote: Note = normalizeNote({
-      ...updatedNote,
-      updated_at: new Date().toISOString(),
-    });
-    const noteFolderId = optimisticNote.folder_id;
+    const sanitizedIncoming = normalizeNote(updatedNote);
+    const optimisticTimestamp = new Date().toISOString();
 
-    setFolders(currentFolders => {
-      if (!currentFolders.some(f => f.notes.some(n => n.id === noteId))) {
-        return currentFolders;
-      }
-      const foldersWithNoteRemoved = currentFolders.map(f => ({
-        ...f,
-        notes: f.notes.filter(n => n.id !== noteId),
-      }));
+    // Update ONLY editor-owned fields in-place so concurrent moves/pins are never reverted optimistically.
+    setFolders(currentFolders =>
+      currentFolders.map(f => {
+        if (!f.notes.some(n => n.id === noteId)) return f;
+        const updatedNotes = f.notes
+          .map(n =>
+            n.id === noteId
+              ? {
+                  ...n,
+                  title: sanitizedIncoming.title,
+                  content: sanitizedIncoming.content,
+                  paper_style: sanitizedIncoming.paper_style,
+                  paper_color: sanitizedIncoming.paper_color,
+                  font_size: sanitizedIncoming.font_size,
+                  updated_at: optimisticTimestamp,
+                }
+              : n
+          )
+          .sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
+        return { ...f, notes: updatedNotes };
+      })
+    );
 
-      return foldersWithNoteRemoved.map(f => {
-        if (f.id === noteFolderId) {
-          const newNotes = [optimisticNote, ...f.notes]
-            .sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
-          return { ...f, notes: newNotes };
-        }
-        return f;
-      });
-    });
+    const queuedDraft: Note = {
+      ...sanitizedIncoming,
+      updated_at: optimisticTimestamp,
+    };
 
     return new Promise<boolean>((resolve) => {
-      w.queued = optimisticNote;
+      w.queued = queuedDraft;
       w.waiters.push(resolve);
       drainNoteWrites(noteId, currentUserId);
     });

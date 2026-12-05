@@ -531,6 +531,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
             const noteId = noteIdMatch[1];
             const noteToOpen = allNotes.find(n => n.id === noteId);
             if (noteToOpen) {
+                returnFocusNoteIdRef.current = null;
                 setActiveNote(noteToOpen);
             }
         }
@@ -632,6 +633,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
         folderName: folder?.name ?? 'Notes',
         folderColorIndex: folder?.color_index ?? (nonNegativeFolderIndex % FOLDER_COLOR_VALUES.length)
     };
+    returnFocusNoteIdRef.current = newNoteWithFolder.id;
     setJustCreatedNoteId(newNoteWithFolder.id);
     setActiveNote(newNoteWithFolder);
 
@@ -656,13 +658,18 @@ const NotaApp: React.FC<NotaAppProps> = ({
       const hash = window.location.hash;
       const match = hash.match(/^#\/note\/(.+)$/);
       if (!match) {
+        returnFocusNoteIdRef.current = null;
         setJustCreatedNoteId(null);
         setActiveNote(null);
         return;
       }
       const target = allNotes.find(n => n.id === match[1]);
       if (target) {
-        setActiveNote(prev => (prev?.id === target.id ? prev : target));
+        setActiveNote(prev => {
+          if (prev?.id === target.id) return prev;
+          returnFocusNoteIdRef.current = null;
+          return target;
+        });
       }
     };
     window.addEventListener('hashchange', syncFromHash);
@@ -737,19 +744,25 @@ const NotaApp: React.FC<NotaAppProps> = ({
 
   const handleBackFromEditor = useCallback(() => {
     const returnNoteId = returnFocusNoteIdRef.current;
+    returnFocusNoteIdRef.current = null;
     setJustCreatedNoteId(null);
     setActiveNote(null);
     window.location.hash = '';
-    if (returnNoteId) {
-      window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      if (returnNoteId) {
         const trigger = document.querySelector<HTMLElement>(
           `[data-note-card-trigger="${CSS.escape(returnNoteId)}"]`
         );
         if (trigger && trigger.isConnected && trigger.offsetParent !== null) {
           trigger.focus();
+          return;
         }
-      });
-    }
+      }
+      const heading = document.querySelector<HTMLElement>('main h1[tabindex="-1"]');
+      if (heading && heading.isConnected && heading.offsetParent !== null) {
+        heading.focus();
+      }
+    });
   }, []);
 
   if (loading) {
