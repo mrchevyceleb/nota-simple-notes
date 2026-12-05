@@ -9,8 +9,10 @@ const ALLOWED_TAGS = [
 
 const ALLOWED_ATTR = [
   'style', 'class', 'href', 'src', 'alt', 'target', 'rel', 'data-checked',
-  'colspan', 'rowspan', 'scope', 'align', 'span', 'start',
+  'colspan', 'rowspan', 'scope', 'align', 'span', 'start', 'aria-checked',
 ];
+
+const MEANINGFUL_CHILD_SELECTOR = 'img, hr, pre, blockquote, ul, ol, h1, h2, h3, h4, h5, h6, a, audio, video';
 
 export const sanitizeHtml = (html: string): string => {
   const clean = DOMPurify.sanitize(html, {
@@ -18,23 +20,44 @@ export const sanitizeHtml = (html: string): string => {
     ALLOWED_ATTR,
   });
 
-  if (typeof document === 'undefined' || (!clean.includes('<table') && !clean.includes('<a') && !clean.includes('nota-table-wrap'))) {
+  if (
+    typeof document === 'undefined' ||
+    (!clean.includes('<table') && !clean.includes('<a') && !clean.includes('<img') && !clean.includes('<ol') && !clean.includes('nota-table-wrap') && !clean.includes('checklist-item'))
+  ) {
     return clean;
   }
 
   const template = document.createElement('template');
   template.innerHTML = clean;
 
-  // Guard against absurd colspan/rowspan/span values from raw HTML
+  // Match API attribute rules strictly across both sanitizers (`colspan`, `rowspan`, `span`, `start`)
   template.content.querySelectorAll('th, td, col, colgroup').forEach(el => {
     for (const attr of ['colspan', 'rowspan', 'span']) {
-      const val = el.getAttribute(attr);
-      if (val !== null) {
-        const n = Number(val);
-        if (!Number.isInteger(n) || n < 1 || n > 100) {
+      const raw = el.getAttribute(attr);
+      if (raw !== null) {
+        const val = raw.trim();
+        if (!/^[1-9]\d{0,2}$/.test(val) || Number(val) > 100) {
           el.removeAttribute(attr);
+        } else {
+          el.setAttribute(attr, val);
         }
       }
+    }
+  });
+
+  template.content.querySelectorAll('ol[start]').forEach(ol => {
+    const val = (ol.getAttribute('start') || '').trim();
+    if (!/^\d{1,9}$/.test(val)) {
+      ol.removeAttribute('start');
+    } else {
+      ol.setAttribute('start', val);
+    }
+  });
+
+  // Drop empty <img> tags whose src was stripped
+  template.content.querySelectorAll('img').forEach(img => {
+    if (!(img.getAttribute('src') || '').trim()) {
+      img.remove();
     }
   });
 
@@ -51,9 +74,15 @@ export const sanitizeHtml = (html: string): string => {
     wrapper.appendChild(table);
   }
 
-  // Prune empty `.nota-table-wrap` shells left behind if a user deleted a table in contentEditable
+  // Handle orphaned `.nota-table-wrap` divs with no <table>: preserve meaningful children (e.g. images) by unwrapping, remove only truly empty shells
   template.content.querySelectorAll('.nota-table-wrap').forEach(wrap => {
-    if (!wrap.querySelector('table') && !(wrap.textContent || '').trim()) {
+    if (wrap.querySelector('table')) return;
+    const hasMeaningfulContent =
+      Boolean(wrap.querySelector(MEANINGFUL_CHILD_SELECTOR)) ||
+      (wrap.textContent || '').trim().length > 0;
+    if (hasMeaningfulContent) {
+      wrap.replaceWith(...Array.from(wrap.childNodes));
+    } else {
       wrap.remove();
     }
   });
@@ -69,6 +98,12 @@ export const sanitizeHtml = (html: string): string => {
     relTokens.add('noopener');
     relTokens.add('noreferrer');
     link.setAttribute('rel', Array.from(relTokens).join(' '));
+  });
+
+  // Sync accessible aria-checked state onto markdown checklist items
+  template.content.querySelectorAll('.checklist-item').forEach(item => {
+    const checked = item.getAttribute('data-checked') === 'true';
+    item.setAttribute('aria-checked', checked ? 'true' : 'false');
   });
 
   return template.innerHTML;

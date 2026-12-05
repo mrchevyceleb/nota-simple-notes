@@ -83,9 +83,38 @@ function isWhitespace(ch) {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
+function decodeHtmlEntities(str) {
+  return String(str).replace(/&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));/gi, (match, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number(dec);
+      if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff) {
+        return String.fromCodePoint(cp);
+      }
+      return match;
+    }
+    if (hex !== undefined) {
+      const cp = parseInt(hex, 16);
+      if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff) {
+        return String.fromCodePoint(cp);
+      }
+      return match;
+    }
+    switch (named.toLowerCase()) {
+      case 'amp': return '&';
+      case 'lt': return '<';
+      case 'gt': return '>';
+      case 'quot': return '"';
+      case 'apos': return "'";
+      case 'nbsp': return '\u00a0';
+      default: return match;
+    }
+  });
+}
+
 function sanitizeAttribute(name, rawVal) {
   if (!ALLOWED_HTML_ATTRS.has(name) || name.startsWith('on')) return null;
-  const val = rawVal.trim();
+  const decoded = decodeHtmlEntities(rawVal);
+  const val = decoded.trim();
   if (name === 'href') {
     if (/[\u0000-\u001f\u007f]/.test(val) || !/^(https?:|mailto:|#)/i.test(val)) return null;
   } else if (name === 'src') {
@@ -96,7 +125,7 @@ function sanitizeAttribute(name, rawVal) {
     if (!/^[1-9]\d{0,2}$/.test(val) || Number(val) > 100) return null;
     return `${name}="${val}"`;
   } else if (name === 'start') {
-    if (!/^-?\d{1,6}$/.test(val)) return null;
+    if (!/^\d{1,9}$/.test(val)) return null;
     return `${name}="${val}"`;
   } else if (name === 'scope') {
     if (!/^(col|row|colgroup|rowgroup)$/i.test(val)) return null;
@@ -108,7 +137,7 @@ function sanitizeAttribute(name, rawVal) {
     if (!/^(_blank|_self)$/i.test(val)) return null;
     return `${name}="${val.toLowerCase()}"`;
   }
-  return `${name}="${escapeHtml(rawVal)}"`;
+  return `${name}="${escapeHtml(decoded)}"`;
 }
 
 /**
@@ -319,6 +348,11 @@ export function sanitizeHtml(rawHtml) {
     }
 
     if (!ALLOWED_HTML_TAGS.has(tag)) {
+      continue;
+    }
+
+    // Drop empty <img> tags whose src was missing or rejected so broken images / false Photo badges never persist
+    if (!isClosing && tag === 'img' && !seenAttrNames.has('src')) {
       continue;
     }
 

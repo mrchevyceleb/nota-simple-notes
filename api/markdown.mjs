@@ -1,4 +1,7 @@
 const MAX_NEST_DEPTH = 12;
+const MAX_TABLE_COLS = 64;
+const MAX_TABLE_ROWS = 500;
+const MAX_TABLE_CELLS = 10_000;
 
 function escapeHtml(str) {
   return String(str)
@@ -51,9 +54,24 @@ function visualIndent(ws) {
   return count;
 }
 
+function findClosingTicks(src, fromIdx, tickCount) {
+  const len = src.length;
+  let i = fromIdx;
+  while (i < len) {
+    const pos = src.indexOf('`', i);
+    if (pos === -1) return -1;
+    let run = 1;
+    while (pos + run < len && src[pos + run] === '`') run += 1;
+    if (run === tickCount) return pos;
+    i = pos + run;
+  }
+  return -1;
+}
+
 /**
- * Split a GFM pipe-table row into trimmed cells while respecting escaped pipes (`\|`)
- * and pipes inside inline code spans (`` `a | b` ``).
+ * Split a GFM pipe-table row into trimmed cells while respecting backslash-escaped pipes (`\|`,
+ * even inside code spans per GFM), backslash parity (`\\|`), escaped backticks, and matched
+ * inline code spans so an unmatched backtick never swallows later column separators.
  */
 function splitTableRow(rawLine) {
   let line = rawLine.trim();
@@ -77,25 +95,48 @@ function splitTableRow(rawLine) {
   const noTickRunFrom = new Map();
   let i = 0;
 
-  const findClosingTicksCached = (fromIdx, tickCount) => {
+  const hasClosingTickRun = (fromIdx, tickCount) => {
     const missAt = noTickRunFrom.get(tickCount);
-    if (missAt !== undefined && fromIdx >= missAt) return -1;
-    const found = findClosingTicks(src, fromIdx, tickCount);
-    if (found === -1) noTickRunFrom.set(tickCount, fromIdx);
-    return found;
+    if (missAt !== undefined && fromIdx >= missAt) return false;
+    const found = findClosingTicks(line, fromIdx, tickCount);
+    if (found === -1) {
+      noTickRunFrom.set(tickCount, fromIdx);
+      return false;
+    }
+    return true;
   };
+
   while (i < line.length) {
     const ch = line[i];
-    if (ch === '\\' && inCodeTicks === 0 && i + 1 < line.length && line[i + 1] === '|') {
-      current += '|';
-      i += 2;
+
+    // Backslash escape handling with parity: `\|` becomes literal `|` even inside code spans;
+    // outside code spans `\` before `` ` `` keeps the backtick literal.
+    if (ch === '\\') {
+      let run = 1;
+      while (i + run < line.length && line[i + run] === '\\') run += 1;
+      const after = i + run < line.length ? line[i + run] : '';
+      if (after === '|' && run % 2 === 1) {
+        current += '\\'.repeat(run - 1) + '|';
+        i += run + 1;
+        continue;
+      }
+      if (inCodeTicks === 0 && after === '`' && run % 2 === 1) {
+        current += line.slice(i, i + run + 1);
+        i += run + 1;
+        continue;
+      }
+      current += line.slice(i, i + run);
+      i += run;
       continue;
     }
+
     if (ch === '`') {
       let tickRun = 1;
       while (i + tickRun < line.length && line[i + tickRun] === '`') tickRun += 1;
       if (inCodeTicks === 0) {
-        inCodeTicks = tickRun;
+        if (hasClosingTickRun(i + tickRun, tickRun)) {
+          inCodeTicks = tickRun;
+        }
       } else if (tickRun === inCodeTicks) {
         inCodeTicks = 0;
       }
@@ -103,6 +144,7 @@ function splitTableRow(rawLine) {
       i += tickRun;
       continue;
     }
+
     if (ch === '|' && inCodeTicks === 0) {
       cells.push(current.trim());
       current = '';
@@ -118,7 +160,7 @@ function splitTableRow(rawLine) {
 
 /**
  * Parse a GFM table delimiter row (`| --- | :---: | ---: |`) against a candidate header row.
- * Returns an array of alignments (`'left' | 'center' | 'right' | null`) or `null` if not a valid table.
+ * Returns `{ headers, alignments }` or `null` if not a valid table or exceeds column cap.
  */
 function parseTableHeader(headerLine, delimiterLine) {
   if (!headerLine || !delimiterLine) return null;
@@ -129,7 +171,7 @@ function parseTableHeader(headerLine, delimiterLine) {
 
   const headers = splitTableRow(headerLine);
   const delims = splitTableRow(delimiterLine);
-  if (headers.length === 0 || headers.length !== delims.length) return null;
+  if (headers.length === 0 || headers.length > MAX_TABLE_COLS || headers.length !== delims.length) return null;
 
   // Single-column tables must have outer pipes AND at least 3 dashes to avoid colliding with lists/hrs
   if (headers.length === 1) {
@@ -287,12 +329,14 @@ function parseLinkDestination(src, openParenIdx) {
 }
 
 /**
- * Find matching `]` for `[` at `openIdx`, honoring escapes, code spans, and nested brackets.
+ * Precompute matching `[` -> `]` pairs in a single linear O(N) stack pass,
+ * honoring escapes and matched inline code spans so nested brackets never rescan.
  */
-function findMatchingBracket(src, openIdx) {
+function buildBracketPairMap(src, findClosingTicksFn) {
+  const map = new Map();
+  const stack = [];
   const len = src.length;
-  let depth = 0;
-  let i = openIdx;
+  let i = 0;
   while (i < len) {
     const ch = src[i];
     if (ch === '\\' && i + 1 < len) {
@@ -302,7 +346,7 @@ function findMatchingBracket(src, openIdx) {
     if (ch === '`') {
       let ticks = 1;
       while (i + ticks < len && src[i + ticks] === '`') ticks += 1;
-      const close = findClosingTicks(src, i + ticks, ticks);
+      const close = findClosingTicksFn(i + ticks, ticks);
       if (close !== -1) {
         i = close + ticks;
         continue;
@@ -310,33 +354,20 @@ function findMatchingBracket(src, openIdx) {
       i += ticks;
       continue;
     }
-    if (ch === '[') depth += 1;
-    else if (ch === ']') {
-      depth -= 1;
-      if (depth === 0) return i;
+    if (ch === '[') {
+      stack.push(i);
+    } else if (ch === ']' && stack.length > 0) {
+      map.set(stack.pop(), i);
     }
     i += 1;
   }
-  return -1;
-}
-
-function findClosingTicks(src, fromIdx, tickCount) {
-  const len = src.length;
-  let i = fromIdx;
-  while (i < len) {
-    const pos = src.indexOf('`', i);
-    if (pos === -1) return -1;
-    let run = 1;
-    while (pos + run < len && src[pos + run] === '`') run += 1;
-    if (run === tickCount) return pos;
-    i = pos + run;
-  }
-  return -1;
+  return map;
 }
 
 /**
  * Linear-time inline markdown parser.
- * Tracks failed delimiter lookups so unmatched markers can never degrade to O(N^2).
+ * Tracks failed delimiter lookups and precomputes bracket pairs in one pass so unmatched
+ * or deeply nested markers never degrade to O(N^2).
  */
 function parseInline(src, depth = 0, insideLink = false) {
   if (!src) return '';
@@ -352,7 +383,6 @@ function parseInline(src, depth = 0, insideLink = false) {
     singleStar: Infinity,
     singleUnder: Infinity,
     tilde: Infinity,
-    bracket: Infinity,
     angle: Infinity,
   };
   const noTickRunFrom = new Map();
@@ -365,6 +395,8 @@ function parseInline(src, depth = 0, insideLink = false) {
     if (found === -1) noTickRunFrom.set(tickCount, fromIdx);
     return found;
   };
+
+  const bracketPairs = src.includes('[') ? buildBracketPairMap(src, findClosingTicksCached) : null;
 
   const findDelimCloser = (delim, startIdx, requireWordBoundary, missKey) => {
     if (startIdx >= noCloserFrom[missKey]) return -1;
@@ -386,19 +418,27 @@ function parseInline(src, depth = 0, insideLink = false) {
         continue;
       }
       if (src.startsWith(delim, pos)) {
-        // Count the full run of identical delimiter chars at `pos`
         let runLen = dLen;
         while (pos + runLen < len && src[pos + runLen] === dChar) runLen += 1;
 
-        // If `**` hits a trailing `***` run (e.g. `**foo *bar***`), align the outer `**`
-        // to the end of the run so the inner `*` closes properly inside the recursive parse.
-        const candidate = (dLen === 2 && runLen === 3) ? pos + 1 : pos;
+        // Single `*`/`_` must never close on a double `**`/`__` run (`*italic **bold** text*`)
+        if (dLen === 1 && runLen === 2) {
+          pos += runLen;
+          continue;
+        }
+        // Only match exact runs or a trailing 3-char run closing nested bold+italic (`**a *b***` / `*a **b***`)
+        if (runLen !== dLen && !(runLen === 3 && (dLen === 1 || dLen === 2))) {
+          pos += runLen;
+          continue;
+        }
+
+        const candidate = runLen === 3 && dLen < 3 ? pos + (3 - dLen) : pos;
         const prevChar = candidate > 0 ? src[candidate - 1] : '';
         const nextChar = candidate + dLen < len ? src[candidate + dLen] : '';
         const validEdge =
           candidate > startIdx &&
           !isSpaceChar(prevChar) &&
-          (dLen === 2 && runLen === 3 ? true : prevChar !== dChar);
+          (runLen === 3 && dLen < 3 ? true : prevChar !== dChar);
 
         if (validEdge) {
           const isNumericMultiply = dLen === 1 && dChar === '*' && isDigit(prevChar) && isDigit(nextChar);
@@ -432,7 +472,6 @@ function parseInline(src, depth = 0, insideLink = false) {
       const closeIdx = findClosingTicksCached(i + tickCount, tickCount);
       if (closeIdx !== -1) {
         let codeText = src.slice(i + tickCount, closeIdx);
-        // CommonMark space stripping if both ends are spaces and content isn't all spaces
         if (codeText.length >= 2 && codeText.startsWith(' ') && codeText.endsWith(' ') && codeText.trim().length > 0) {
           codeText = codeText.slice(1, -1);
         }
@@ -473,11 +512,9 @@ function parseInline(src, depth = 0, insideLink = false) {
     }
 
     // 4. Images `![alt](url)`
-    if (ch === '!' && i + 1 < len && src[i + 1] === '[' && i < noCloserFrom.bracket) {
-      const closeBracket = findMatchingBracket(src, i + 1);
-      if (closeBracket === -1) {
-        noCloserFrom.bracket = i + 1;
-      } else if (closeBracket + 1 < len && src[closeBracket + 1] === '(') {
+    if (ch === '!' && i + 1 < len && src[i + 1] === '[' && bracketPairs) {
+      const closeBracket = bracketPairs.get(i + 1);
+      if (closeBracket !== undefined && closeBracket + 1 < len && src[closeBracket + 1] === '(') {
         const dest = parseLinkDestination(src, closeBracket + 1);
         if (dest) {
           const alt = src.slice(i + 2, closeBracket);
@@ -496,11 +533,9 @@ function parseInline(src, depth = 0, insideLink = false) {
     }
 
     // 5. Links `[label](url)`
-    if (ch === '[' && !insideLink && i < noCloserFrom.bracket) {
-      const closeBracket = findMatchingBracket(src, i);
-      if (closeBracket === -1) {
-        noCloserFrom.bracket = i;
-      } else if (closeBracket + 1 < len && src[closeBracket + 1] === '(') {
+    if (ch === '[' && !insideLink && bracketPairs) {
+      const closeBracket = bracketPairs.get(i);
+      if (closeBracket !== undefined && closeBracket + 1 < len && src[closeBracket + 1] === '(') {
         const dest = parseLinkDestination(src, closeBracket + 1);
         if (dest) {
           const labelSrc = src.slice(i + 1, closeBracket);
@@ -640,7 +675,6 @@ function renderList(lines, startIdx, baseIndent, listKind, depth) {
     if (m.indent === baseIndent && m.kind !== listKind) break;
 
     if (m.indent > baseIndent + 1) {
-      // Nested list attached to previous item
       if (items.length === 0) break;
       if (depth < MAX_NEST_DEPTH) {
         const nested = renderList(lines, i, m.indent, m.kind, depth + 1);
@@ -703,16 +737,7 @@ function renderList(lines, startIdx, baseIndent, listKind, depth) {
 
 function renderBlocks(lines, depth = 0) {
   const out = [];
-  const noTickRunFrom = new Map();
   let i = 0;
-
-  const findClosingTicksCached = (fromIdx, tickCount) => {
-    const missAt = noTickRunFrom.get(tickCount);
-    if (missAt !== undefined && fromIdx >= missAt) return -1;
-    const found = findClosingTicks(src, fromIdx, tickCount);
-    if (found === -1) noTickRunFrom.set(tickCount, fromIdx);
-    return found;
-  };
 
   while (i < lines.length) {
     const line = lines[i];
@@ -754,17 +779,27 @@ function renderBlocks(lines, depth = 0) {
       continue;
     }
 
-    // 4. GFM Pipe Table
+    // 4. GFM Pipe Table (bounded to MAX_TABLE_COLS / MAX_TABLE_ROWS / MAX_TABLE_CELLS)
     if (i + 1 < lines.length) {
       const tableHeader = parseTableHeader(line, lines[i + 1]);
       if (tableHeader) {
         const { headers, alignments } = tableHeader;
         const bodyRows = [];
+        const maxRowsForWidth = Math.min(
+          MAX_TABLE_ROWS,
+          Math.max(0, Math.floor(MAX_TABLE_CELLS / headers.length) - 1)
+        );
         i += 2;
-        while (i < lines.length) {
+        while (i < lines.length && bodyRows.length < maxRowsForWidth) {
           const rowLine = lines[i];
           if (!rowLine.trim() || !rowLine.includes('|')) break;
-          if (matchFenceOpen(rowLine) || matchHeading(rowLine) || isHorizontalRule(rowLine) || matchBlockquote(rowLine) !== null) {
+          if (
+            matchFenceOpen(rowLine) ||
+            matchHeading(rowLine) ||
+            isHorizontalRule(rowLine) ||
+            matchBlockquote(rowLine) !== null ||
+            matchListItem(rowLine)
+          ) {
             break;
           }
           const cells = splitTableRow(rowLine);
@@ -820,7 +855,6 @@ function renderBlocks(lines, depth = 0) {
     const paraLines = [];
     while (i < lines.length && lines[i].trim()) {
       if (paraLines.length > 0 && startsBlockAt(lines, i)) break;
-      // Strip markdown hard-break markers (`  ` or trailing `\`) since single newlines already render as `<br />`
       const cleaned = lines[i].replace(/(?:[ \t]{2,}|\\)$/, '');
       paraLines.push(cleaned);
       i += 1;
@@ -861,16 +895,30 @@ export function looksLikeMarkdown(raw) {
   // 5. Bullet or task list (`- item`, `* item`, `+ item`)
   if (/^[ \t]{0,3}[-*+][ \t]+\S/m.test(text)) return true;
 
-  // 6. Ordered list (`1. First` or 2+ numbered items `N. ...`)
+  // 6. Ordered list (`1. First` or consecutive numbered lines `N.` followed by `N+1.`)
   if (/^[ \t]{0,3}1[.)][ \t]+\S/m.test(text)) return true;
-  const orderedLines = text.match(/^[ \t]{0,3}\d{1,9}[.)][ \t]+\S/gm);
-  if (orderedLines && orderedLines.length >= 2) return true;
+  {
+    const lines = text.split('\n');
+    let prevOrderedNum = null;
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) continue;
+      const m = lines[i].match(/^[ \t]{0,3}(\d{1,9})[.)][ \t]+\S/);
+      if (m) {
+        const num = Number(m[1]);
+        if (prevOrderedNum !== null && num === prevOrderedNum + 1) return true;
+        prevOrderedNum = num;
+      } else {
+        prevOrderedNum = null;
+      }
+    }
+  }
 
   // 7. Horizontal rule (`---`, `***`, `___`)
   if (/^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/m.test(text)) return true;
 
-  // 8. Markdown link or image with safe URL (`[label](https://...)`, `![alt](https://...)`)
-  if (/!?\[[^\]\n]+\]\(\s*(?:<)?(?:https?:\/\/|mailto:|#|data:image\/)/i.test(text)) return true;
+  // 8. Markdown link or image with safe URL (strictly linear: negated `[` avoids overlapping bracket rescans; also catches empty-alt `![](url)`)
+  if (/(?:!\[[^\[\]\n]*\]|\[[^\[\]\n]+\])\(\s*(?:<)?(?:https?:\/\/|mailto:|#|data:image\/)/i.test(text)) return true;
 
   // 9. Inline bold (`**bold**` or word-bounded `__bold__`)
   if (/\*\*(?![\s*])[^*\n]+?(?<![\s*])\*\*/.test(text)) return true;
