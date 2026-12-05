@@ -271,6 +271,7 @@ export const hydrateStore = (
     if (!normalized) continue;
     if (normalized.contentStatus !== 'valid') {
       invalidContentNoteIds.push(normalized.note.id);
+      continue;
     }
     notesById[normalized.note.id] = normalized.note;
   }
@@ -290,8 +291,11 @@ export interface SnapshotMergeOptions {
   isNoteDeleted: (noteId: string) => boolean;
   isNoteLocallyDirty: (noteId: string) => boolean;
   hasFailedEditorDraft: (noteId: string) => boolean;
-  /** When true (reconnect), remove server-deleted folders/notes not present in snapshot unless locally dirty/newer. */
+  /** When true (complete reconnect snapshot), remove server-deleted folders/notes absent from snapshot unless touched after fetch began. */
   pruneMissing?: boolean;
+  invalidContentNoteIds?: ReadonlySet<string>;
+  isFolderTouchedAfterStart?: (folderId: string) => boolean;
+  isNoteTouchedAfterStart?: (noteId: string) => boolean;
   isNoteAuthoritativelyNewer?: (noteId: string, snapshotUpdatedAt: string) => boolean;
 }
 
@@ -312,12 +316,16 @@ export const mergeSnapshotIntoStore = (
     foldersById[id] = folder;
   }
 
-  // Keep any live folders already in current store (unless pruning missing on reconnect).
+  // Preserve live folders touched during the fetch (and on initial load keep all live folders).
   for (const [id, folder] of Object.entries(current.foldersById)) {
     if (opts.deletedFolderIds.has(id)) continue;
-    if (!opts.pruneMissing || Object.prototype.hasOwnProperty.call(snapshot.foldersById, id)) {
-      // On initial load, prefer live folder metadata if it arrived via Realtime during the fetch.
-      foldersById[id] = opts.pruneMissing ? (snapshot.foldersById[id] ?? folder) : folder;
+    const touchedDuringFetch = opts.isFolderTouchedAfterStart?.(id) ?? false;
+    if (!opts.pruneMissing || touchedDuringFetch || Object.prototype.hasOwnProperty.call(snapshot.foldersById, id)) {
+      if (!opts.pruneMissing || touchedDuringFetch) {
+        foldersById[id] = folder;
+      } else {
+        foldersById[id] = snapshot.foldersById[id] ?? folder;
+      }
     }
   }
 
@@ -339,7 +347,7 @@ export const mergeSnapshotIntoStore = (
 
   const notesById: Record<string, Note> = {};
 
-  // Merge snapshot notes.
+  // Merge snapshot notes (all snapshot notes already have valid content).
   for (const [id, snapNote] of Object.entries(snapshot.notesById)) {
     if (opts.isNoteDeleted(id) || opts.deletedFolderIds.has(snapNote.folder_id)) continue;
 
@@ -349,18 +357,18 @@ export const mergeSnapshotIntoStore = (
         notesById[id] = liveNote;
         continue;
       }
+      const authoritativelyNewer = opts.isNoteAuthoritativelyNewer?.(id, snapNote.updated_at) ?? false;
       if (opts.hasFailedEditorDraft(id)) {
-        notesById[id] = {
-          ...liveNote,
-          folder_id: snapNote.folder_id,
-          is_pinned: snapNote.is_pinned,
-        };
+        notesById[id] = authoritativelyNewer
+          ? liveNote
+          : {
+              ...liveNote,
+              folder_id: snapNote.folder_id,
+              is_pinned: snapNote.is_pinned,
+            };
         continue;
       }
-      if (
-        opts.isNoteAuthoritativelyNewer?.(id, snapNote.updated_at) ||
-        compareNoteRevision(liveNote.updated_at, snapNote.updated_at) > 0
-      ) {
+      if (authoritativelyNewer || compareNoteRevision(liveNote.updated_at, snapNote.updated_at) > 0) {
         notesById[id] = liveNote;
         continue;
       }
@@ -368,11 +376,13 @@ export const mergeSnapshotIntoStore = (
     notesById[id] = snapNote;
   }
 
-  // Keep live notes added during initial fetch (or locally dirty notes during reconnect).
+  // Keep live notes added/updated during fetch, locally dirty notes, or valid notes whose snapshot row came back malformed.
   for (const [id, liveNote] of Object.entries(current.notesById)) {
     if (Object.prototype.hasOwnProperty.call(notesById, id)) continue;
     if (opts.isNoteDeleted(id) || opts.deletedFolderIds.has(liveNote.folder_id)) continue;
-    if (!opts.pruneMissing || opts.isNoteLocallyDirty(id)) {
+    const touchedDuringFetch = opts.isNoteTouchedAfterStart?.(id) ?? false;
+    const malformedInSnapshot = opts.invalidContentNoteIds?.has(id) ?? false;
+    if (!opts.pruneMissing || opts.isNoteLocallyDirty(id) || touchedDuringFetch || malformedInSnapshot) {
       notesById[id] = liveNote;
     }
   }

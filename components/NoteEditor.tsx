@@ -12,13 +12,21 @@ import { useVisualViewport } from '../hooks/useVisualViewport';
 import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
 
+export type EditorField = 'title' | 'content' | 'paper_style' | 'paper_color' | 'font_size';
+
+export interface NoteEditMeta {
+  dirtyFields: EditorField[];
+  baseRow: Note;
+  baseUpdatedAt: string;
+}
+
 interface NoteEditorProps {
   note: Note;
   folderName: string;
   folders?: Folder[];
   autoFocusOnMount?: boolean;
   onBack: () => void;
-  onUpdateNote: (note: Note) => Promise<boolean>;
+  onUpdateNote: (note: Note, meta?: NoteEditMeta) => Promise<boolean>;
   onMoveNote?: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => Promise<boolean> | boolean | void;
 }
 
@@ -296,6 +304,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
   const lastSeenNotePropRef = useRef<Note>(note);
   const lastServerUpdatedAtRef = useRef<string>(note.updated_at);
+  const editorBaseRowRef = useRef<Note>({ ...note, content: migratedContent });
+  const dirtyFieldsRef = useRef<Set<EditorField>>(new Set());
   const baseServerFingerprintRef = useRef<string>(initialDraftRecovery.baseFp);
   const pendingLocalFingerprintsRef = useRef<string[]>([]);
   const clearCancelBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -328,8 +338,19 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
         saveFp,
       ];
       let ok = false;
+      const baseRowSnapshot = editorBaseRowRef.current;
+      const dirtySnapshot: EditorField[] =
+        dirtyFieldsRef.current.size > 0
+          ? Array.from(dirtyFieldsRef.current)
+          : (['title', 'content', 'paper_style', 'paper_color', 'font_size'] as EditorField[]).filter(
+              field => JSON.stringify(noteToSave[field]) !== JSON.stringify(baseRowSnapshot[field])
+            );
       try {
-        ok = await onUpdateNoteRef.current(noteToSave);
+        ok = await onUpdateNoteRef.current(noteToSave, {
+          dirtyFields: dirtySnapshot,
+          baseRow: baseRowSnapshot,
+          baseUpdatedAt: lastServerUpdatedAtRef.current,
+        });
       } catch (err) {
         console.error('Failed to save note:', err);
         ok = false;
@@ -343,7 +364,13 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
       }
       if (ok) {
         savedVersionRef.current = Math.max(savedVersionRef.current, version);
+        const nextBase: Record<string, unknown> = { ...editorBaseRowRef.current };
+        for (const field of dirtySnapshot) {
+          nextBase[field] = noteToSave[field];
+        }
+        editorBaseRowRef.current = nextBase as unknown as Note;
         if (savedVersionRef.current >= dirtyVersionRef.current) {
+          dirtyFieldsRef.current.clear();
           baseServerFingerprintRef.current = saveFp;
           clearStoredDraftIfMatching(noteToSave.id, saveFp);
           if (mountedRef.current) {
@@ -476,16 +503,20 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
 
     if (incomingFp === draftFp) {
       lastServerUpdatedAtRef.current = note.updated_at;
+      editorBaseRowRef.current = incomingNote;
       pendingLocalFingerprintsRef.current = pendingLocalFingerprintsRef.current.filter(fp => fp !== incomingFp);
       return;
     }
     if (pendingLocalFingerprintsRef.current.includes(incomingFp)) {
       lastServerUpdatedAtRef.current = note.updated_at;
+      editorBaseRowRef.current = incomingNote;
       pendingLocalFingerprintsRef.current = pendingLocalFingerprintsRef.current.filter(fp => fp !== incomingFp);
       return;
     }
 
     lastServerUpdatedAtRef.current = note.updated_at;
+    editorBaseRowRef.current = incomingNote;
+    dirtyFieldsRef.current.clear();
     baseServerFingerprintRef.current = incomingFp;
     const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
     const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
@@ -499,12 +530,22 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
 
   const canvasBlocks = currentNote.content as CanvasBlock[];
 
-  const updateNote = useCallback((updater: (prev: Note) => Note) => {
+  const updateNote = useCallback((updater: (prev: Note) => Note, changedField?: EditorField) => {
     dirtyVersionRef.current += 1;
     const version = dirtyVersionRef.current;
+    if (changedField) {
+      dirtyFieldsRef.current.add(changedField);
+    }
     setSaveStatus(prev => (prev === 'saving' ? prev : 'saving'));
     setCurrentNote(prev => {
       const updatedNote = updater(prev);
+      if (!changedField) {
+        for (const field of ['title', 'content', 'paper_style', 'paper_color', 'font_size'] as EditorField[]) {
+          if (updatedNote[field] !== prev[field]) {
+            dirtyFieldsRef.current.add(field);
+          }
+        }
+      }
       draftRef.current = updatedNote;
       writeStoredDraft(
         updatedNote,
@@ -518,7 +559,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
   }, [debouncedOnUpdateNote]);
 
   const handleTitleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    updateNote(prev => ({ ...prev, title: e.target.value }));
+    updateNote(prev => ({ ...prev, title: e.target.value }), 'title');
   };
 
   const pushDrawingUndoSnapshot = useCallback(() => {
@@ -542,6 +583,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
     setUndoDepth(0);
     lastSeenNotePropRef.current = note;
     lastServerUpdatedAtRef.current = note.updated_at;
+    editorBaseRowRef.current = { ...note, content: migratedContent };
+    dirtyFieldsRef.current.clear();
     pendingLocalFingerprintsRef.current = [];
   }, [note.id]);
 

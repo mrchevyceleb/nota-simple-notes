@@ -215,6 +215,66 @@ const NoteStream: React.FC<NoteStreamProps> = ({
     const orderedNotesRef = useRef<NoteWithFolder[]>([]);
     orderedNotesRef.current = [...pinnedNotes, ...otherNotes];
 
+    const pendingMoveFocusRef = useRef<{
+        noteId: string;
+        nextNoteId: string | null;
+        originActiveFolderId: string;
+        outcome: 'pending' | 'succeeded' | 'failed';
+        leavesCurrentView: boolean;
+    } | null>(null);
+
+    const tryRestoreMoveFocus = useCallback(() => {
+        const pending = pendingMoveFocusRef.current;
+        if (!pending || pending.outcome === 'pending') return;
+
+        // If user switched folders or already moved focus intentionally onto another control, do not steal focus.
+        if (pending.originActiveFolderId !== activeFolderId) {
+            pendingMoveFocusRef.current = null;
+            return;
+        }
+        const activeEl = document.activeElement;
+        if (activeEl && activeEl !== document.body && activeEl !== document.documentElement) {
+            pendingMoveFocusRef.current = null;
+            return;
+        }
+
+        const isVisibleTrigger = (el: HTMLElement | null): el is HTMLElement =>
+            Boolean(el && el.isConnected && el.offsetParent !== null);
+
+        if (pending.outcome === 'failed' || !pending.leavesCurrentView) {
+            const sameCard = document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(pending.noteId)}"]`);
+            if (isVisibleTrigger(sameCard)) {
+                pendingMoveFocusRef.current = null;
+                sameCard.focus();
+                return;
+            }
+            // On a failed single-notebook move, rollback reconciliation may still be re-rendering the card;
+            // wait for the next notes update (with a fallback timeout handled in handleMoveNoteFromCard).
+            return;
+        }
+
+        pendingMoveFocusRef.current = null;
+        const preferredTrigger = pending.nextNoteId
+            ? document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(pending.nextNoteId)}"]`)
+            : null;
+        const fallbackTrigger =
+            (isVisibleTrigger(preferredTrigger) ? preferredTrigger : null) ||
+            Array.from(document.querySelectorAll<HTMLElement>('[data-note-card-trigger]')).find(
+                el => isVisibleTrigger(el) && el.dataset.noteCardTrigger !== pending.noteId
+            ) ||
+            null;
+
+        if (fallbackTrigger) {
+            fallbackTrigger.focus();
+        } else {
+            notesHeadingRef.current?.focus();
+        }
+    }, [activeFolderId]);
+
+    useEffect(() => {
+        tryRestoreMoveFocus();
+    }, [notes, activeFolderId, tryRestoreMoveFocus]);
+
     const handleMoveNoteFromCard = useCallback(
         async (noteId: string, sourceFolderId: string | null, destinationFolderId: string): Promise<boolean> => {
             const leavesCurrentView = activeFolderId !== 'all' && destinationFolderId !== activeFolderId;
@@ -222,42 +282,49 @@ const NoteStream: React.FC<NoteStreamProps> = ({
             const idx = orderedNotes.findIndex(n => n.id === noteId);
             const nextNote = idx >= 0 ? (orderedNotes[idx + 1] ?? orderedNotes[idx - 1] ?? null) : null;
 
+            const requestState = {
+                noteId,
+                nextNoteId: nextNote?.id ?? null,
+                originActiveFolderId: activeFolderId,
+                outcome: 'pending' as 'pending' | 'succeeded' | 'failed',
+                leavesCurrentView,
+            };
+            pendingMoveFocusRef.current = requestState;
+
             const moved = Boolean(await onMoveNote(noteId, sourceFolderId, destinationFolderId));
 
+            if (pendingMoveFocusRef.current !== requestState) {
+                return moved;
+            }
+            requestState.outcome = moved ? 'succeeded' : 'failed';
+
             window.requestAnimationFrame(() => {
-                const isVisibleTrigger = (el: HTMLElement | null): el is HTMLElement =>
-                    Boolean(el && el.isConnected && el.offsetParent !== null);
-
-                // If the move failed (rolled back) or stayed in All Notes, return focus to the originating card.
-                if (!moved || !leavesCurrentView) {
-                    const sameCard = document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(noteId)}"]`);
-                    if (isVisibleTrigger(sameCard)) {
-                        sameCard.focus();
-                        return;
-                    }
-                    if (!moved) return;
-                }
-
-                const preferredTrigger = nextNote
-                    ? document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(nextNote.id)}"]`)
-                    : null;
-                const fallbackTrigger =
-                    (isVisibleTrigger(preferredTrigger) ? preferredTrigger : null) ||
-                    Array.from(document.querySelectorAll<HTMLElement>('[data-note-card-trigger]')).find(
-                        el => isVisibleTrigger(el) && el.dataset.noteCardTrigger !== noteId
-                    ) ||
-                    null;
-
-                if (fallbackTrigger) {
-                    fallbackTrigger.focus();
-                } else {
-                    notesHeadingRef.current?.focus();
+                if (pendingMoveFocusRef.current === requestState) {
+                    tryRestoreMoveFocus();
                 }
             });
 
+            // If a failed move's card never returned (e.g. note was deleted remotely), fall back cleanly to heading.
+            if (!moved && leavesCurrentView) {
+                window.setTimeout(() => {
+                    if (pendingMoveFocusRef.current !== requestState) return;
+                    const sameCard = document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(noteId)}"]`);
+                    if (sameCard && sameCard.isConnected && sameCard.offsetParent !== null) {
+                        tryRestoreMoveFocus();
+                        return;
+                    }
+                    const activeEl = document.activeElement;
+                    const focusIsFree = !activeEl || activeEl === document.body || activeEl === document.documentElement;
+                    pendingMoveFocusRef.current = null;
+                    if (focusIsFree && requestState.originActiveFolderId === activeFolderId) {
+                        notesHeadingRef.current?.focus();
+                    }
+                }, 1500);
+            }
+
             return moved;
         },
-        [activeFolderId, onMoveNote]
+        [activeFolderId, onMoveNote, tryRestoreMoveFocus]
     );
 
     const activeFolderIndex = folders.findIndex(f => f.id === activeFolderId);

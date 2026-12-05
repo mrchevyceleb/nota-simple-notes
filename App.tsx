@@ -3,7 +3,7 @@ import { Note, Folder, TextBlock, CanvasTextBlock } from './types';
 import { useNoteTaker } from './hooks/useNoteTaker';
 import Sidebar from './components/Sidebar';
 import NoteStream from './components/NoteStream';
-import NoteEditor from './components/NoteEditor';
+import NoteEditor, { NoteEditMeta } from './components/NoteEditor';
 import ErrorBoundary from './components/ErrorBoundary';
 import { supabase, supabaseInitError } from './supabaseClient';
 import { Session } from '@supabase/supabase-js';
@@ -27,11 +27,11 @@ let toastId = 0;
 const ToastContainer: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => void }> = ({ toasts, onDismiss }) => {
   if (toasts.length === 0) return null;
   return (
-    <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-4 right-4 md:left-auto md:right-5 z-[100] flex flex-col gap-2 md:max-w-sm">
+    <div className="fixed top-[calc(0.75rem+env(safe-area-inset-top))] bottom-auto md:top-auto md:bottom-5 left-4 right-4 md:left-auto md:right-5 z-[100] flex flex-col gap-2 md:max-w-sm pointer-events-none">
       {toasts.map(toast => (
         <div
           key={toast.id}
-          className={`px-4 py-3 rounded-2xl shadow-xl text-sm font-semibold animate-slide-in-right flex items-center gap-3 border ${
+          className={`pointer-events-auto px-4 py-3 rounded-2xl shadow-xl text-sm font-semibold animate-slide-in-right flex items-center gap-3 border ${
             toast.type === 'error' ? 'bg-coral text-white border-white/15' :
             toast.type === 'success' ? 'bg-[#1F8A5B] text-white border-white/15' :
             'bg-charcoal text-paper-sheet dark:bg-charcoal-dark dark:text-text-dark border-white/10'
@@ -676,8 +676,8 @@ const NotaApp: React.FC<NotaAppProps> = ({
     if (message) onToast(message, 'error');
   }, [deleteNote, onToast]);
 
-  const handleUpdateNote = useCallback((updatedNote: Note) => {
-    return updateNote(updatedNote.folder_id, updatedNote);
+  const handleUpdateNote = useCallback((updatedNote: Note, meta?: NoteEditMeta) => {
+    return updateNote(updatedNote.folder_id, updatedNote, meta);
   }, [updateNote]);
   
   const handleTogglePin = useCallback(async (noteId: string, folderId: string) => {
