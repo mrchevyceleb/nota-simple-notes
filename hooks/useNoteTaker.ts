@@ -21,6 +21,8 @@ type NoteWriteState = {
   metaFailed: boolean;
   metaBaseline: Note | null;
   hasUnappliedCommit: boolean;
+  hasFailedDraft: boolean;
+  hydrating: boolean;
   hydrationSeq: number;
   waiters: Array<(ok: boolean) => void>;
 };
@@ -228,6 +230,8 @@ export const useNoteTaker = (session: Session | null) => {
         metaFailed: false,
         metaBaseline: null,
         hasUnappliedCommit: false,
+        hasFailedDraft: false,
+        hydrating: false,
         hydrationSeq: 0,
         waiters: [],
       };
@@ -306,76 +310,6 @@ export const useNoteTaker = (session: Session | null) => {
     }
   }, [collectPendingNotesForFolder]);
 
-  const hydrateNoteFromServer = useCallback(async (noteId: string, expectedUserId: string) => {
-    const w = getNoteWrite(noteId);
-    if (w.deleted) return;
-    const seq = ++w.hydrationSeq;
-    try {
-      const { data, error } = await supabase
-        .from('notes')
-        .select('*')
-        .eq('id', noteId)
-        .maybeSingle();
-      if (error || activeUserIdRef.current !== expectedUserId) return;
-      if (w.deleted || w.hydrationSeq !== seq) return;
-      if (!data) {
-        if (!w.inFlight && !w.queued && w.pendingMetaOps === 0) {
-          setFolders(curr => curr.map(f => ({
-            ...f,
-            notes: f.notes.filter(n => n.id !== noteId),
-          })));
-        }
-        return;
-      }
-      const fetched = normalizeNote(data as unknown as Note);
-      if (w.inFlight || w.queued || w.pendingMetaOps > 0) {
-        bufferNotePatch(w, fetched);
-        return;
-      }
-      if (w.serverUpdatedAt && compareNoteRevision(fetched.updated_at, w.serverUpdatedAt) < 0) {
-        return;
-      }
-      w.serverUpdatedAt = fetched.updated_at;
-      w.baseRow = fetched;
-      applyServerNote(fetched, { allowInsert: true });
-      if (!foldersRef.current.some(f => f.id === fetched.folder_id)) {
-        void hydrateFolderFromServer(fetched.folder_id, expectedUserId);
-      }
-    } catch (err) {
-      console.error('Failed to hydrate note:', err);
-    }
-  }, [getNoteWrite, applyServerNote, hydrateFolderFromServer]);
-
-  const applyIncomingNotePatch = useCallback((patch: NotePatch, expectedUserId: string) => {
-    const w = getNoteWrite(patch.id);
-    if (w.deleted) return;
-    if (w.inFlight || w.queued || w.pendingMetaOps > 0) {
-      bufferNotePatch(w, patch);
-      return;
-    }
-    if (w.serverUpdatedAt && patch.updated_at && compareNoteRevision(patch.updated_at, w.serverUpdatedAt) < 0) {
-      return;
-    }
-    const existingInState = foldersRef.current.flatMap(f => f.notes).find(n => n.id === patch.id) ?? null;
-    const knownBase = (w.baseRow && isCompleteNote(w.baseRow))
-      ? w.baseRow
-      : (existingInState && isCompleteNote(existingInState) ? existingInState : null);
-
-    const merged: Partial<Note> = knownBase ? { ...knownBase, ...patch } : patch;
-    if (!isCompleteNote(merged)) {
-      void hydrateNoteFromServer(patch.id, expectedUserId);
-      return;
-    }
-
-    const completeNote = normalizeNote(merged);
-    w.serverUpdatedAt = completeNote.updated_at;
-    w.baseRow = completeNote;
-    applyServerNote(completeNote, { allowInsert: true });
-    if (!foldersRef.current.some(f => f.id === completeNote.folder_id)) {
-      void hydrateFolderFromServer(completeNote.folder_id, expectedUserId);
-    }
-  }, [getNoteWrite, applyServerNote, hydrateNoteFromServer, hydrateFolderFromServer]);
-
   const restoreConfirmedMetadata = useCallback((noteId: string, confirmed: Note) => {
     setFolders(currentFolders => {
       let targetNote: Note | undefined;
@@ -405,6 +339,117 @@ export const useNoteTaker = (session: Session | null) => {
     });
   }, []);
 
+  const hydrateNoteFromServer = useCallback(async (noteId: string, expectedUserId: string) => {
+    const w = getNoteWrite(noteId);
+    if (w.deleted) return;
+    const seq = ++w.hydrationSeq;
+    w.hydrating = true;
+    try {
+      const { data, error } = await supabase
+        .from('notes')
+        .select('*')
+        .eq('id', noteId)
+        .maybeSingle();
+      if (error || activeUserIdRef.current !== expectedUserId) return;
+      if (w.deleted || w.hydrationSeq !== seq) return;
+      if (!data) {
+        if (!w.inFlight && !w.queued && w.pendingMetaOps === 0) {
+          w.hasFailedDraft = false;
+          w.bufferedPatches = [];
+          w.bufferedOverflow = false;
+          setFolders(curr => curr.map(f => ({
+            ...f,
+            notes: f.notes.filter(n => n.id !== noteId),
+          })));
+        }
+        return;
+      }
+      const fetched = normalizeNote(data as unknown as Note);
+      if (w.inFlight || w.queued || w.pendingMetaOps > 0) {
+        bufferNotePatch(w, fetched);
+        return;
+      }
+      const hadOverflow = w.bufferedOverflow;
+      w.bufferedOverflow = false;
+      const hadUnappliedCommit = w.hasUnappliedCommit;
+      w.hasUnappliedCommit = false;
+      const hadMetaFailure = w.metaFailed;
+      w.metaFailed = false;
+      w.metaBaseline = null;
+      const pendingPatches = w.bufferedPatches;
+      w.bufferedPatches = [];
+
+      if (hadOverflow) {
+        // Overflow occurred while hydrating; schedule one follow-up hydration to guarantee completeness.
+        void hydrateNoteFromServer(noteId, expectedUserId);
+        return;
+      }
+
+      const merged = applyPatchesAfterRevision(fetched, pendingPatches, fetched.updated_at);
+      const resolved = merged && isCompleteNote(merged) ? normalizeNote(merged) : fetched;
+      if (w.serverUpdatedAt && compareNoteRevision(resolved.updated_at, w.serverUpdatedAt) < 0) {
+        if (hadUnappliedCommit && w.baseRow && isCompleteNote(w.baseRow)) {
+          applyServerNote(w.baseRow, { allowInsert: true, force: true });
+        }
+        return;
+      }
+      w.serverUpdatedAt = resolved.updated_at;
+      w.baseRow = resolved;
+      if (w.hasFailedDraft) {
+        restoreConfirmedMetadata(noteId, resolved);
+      } else {
+        applyServerNote(resolved, { allowInsert: true, force: hadUnappliedCommit || hadMetaFailure });
+      }
+      if (!foldersRef.current.some(f => f.id === resolved.folder_id)) {
+        void hydrateFolderFromServer(resolved.folder_id, expectedUserId);
+      }
+    } catch (err) {
+      console.error('Failed to hydrate note:', err);
+    } finally {
+      if (w.hydrationSeq === seq) {
+        w.hydrating = false;
+        if (!w.inFlight && !w.queued && w.pendingMetaOps === 0 && w.bufferedPatches.length > 0) {
+          w.bufferedPatches = [];
+          w.bufferedOverflow = false;
+        }
+      }
+    }
+  }, [getNoteWrite, applyServerNote, restoreConfirmedMetadata, hydrateFolderFromServer]);
+
+  const applyIncomingNotePatch = useCallback((patch: NotePatch, expectedUserId: string) => {
+    const w = getNoteWrite(patch.id);
+    if (w.deleted) return;
+    if (w.inFlight || w.queued || w.pendingMetaOps > 0 || w.hydrating) {
+      bufferNotePatch(w, patch);
+      return;
+    }
+    if (w.serverUpdatedAt && patch.updated_at && compareNoteRevision(patch.updated_at, w.serverUpdatedAt) < 0) {
+      return;
+    }
+    const existingInState = foldersRef.current.flatMap(f => f.notes).find(n => n.id === patch.id) ?? null;
+    const knownBase = (w.baseRow && isCompleteNote(w.baseRow))
+      ? w.baseRow
+      : (existingInState && isCompleteNote(existingInState) ? existingInState : null);
+
+    const merged: Partial<Note> = knownBase ? { ...knownBase, ...patch } : patch;
+    if (!isCompleteNote(merged)) {
+      void hydrateNoteFromServer(patch.id, expectedUserId);
+      return;
+    }
+
+    const completeNote = normalizeNote(merged);
+    w.serverUpdatedAt = completeNote.updated_at;
+    w.baseRow = completeNote;
+    if (w.hasFailedDraft) {
+      restoreConfirmedMetadata(patch.id, completeNote);
+    } else {
+      applyServerNote(completeNote, { allowInsert: true });
+    }
+    if (!foldersRef.current.some(f => f.id === completeNote.folder_id)) {
+      void hydrateFolderFromServer(completeNote.folder_id, expectedUserId);
+    }
+  }, [getNoteWrite, applyServerNote, restoreConfirmedMetadata, hydrateNoteFromServer, hydrateFolderFromServer]);
+
   const finishMetaOp = useCallback((
     noteId: string,
     expectedUserId: string,
@@ -420,7 +465,7 @@ export const useNoteTaker = (session: Session | null) => {
     }
     w.pendingMetaOps = Math.max(0, w.pendingMetaOps - 1);
     if (w.deleted || activeUserIdRef.current !== expectedUserId) return;
-    if (w.pendingMetaOps > 0 || w.inFlight || w.queued) return;
+    if (w.pendingMetaOps > 0 || w.inFlight || w.queued || w.hydrating) return;
 
     const hadFailure = w.metaFailed;
     w.metaFailed = false;
@@ -446,7 +491,11 @@ export const useNoteTaker = (session: Session | null) => {
         const complete = normalizeNote(merged);
         w.serverUpdatedAt = complete.updated_at;
         w.baseRow = complete;
-        applyServerNote(complete, { allowInsert: true, force: hadUnappliedCommit });
+        if (w.hasFailedDraft) {
+          restoreConfirmedMetadata(noteId, complete);
+        } else {
+          applyServerNote(complete, { allowInsert: true, force: hadUnappliedCommit });
+        }
         if (!foldersRef.current.some(f => f.id === complete.folder_id)) {
           void hydrateFolderFromServer(complete.folder_id, expectedUserId);
         }
@@ -573,6 +622,8 @@ export const useNoteTaker = (session: Session | null) => {
       w.metaFailed = false;
       w.metaBaseline = null;
       w.hasUnappliedCommit = false;
+      w.hasFailedDraft = false;
+      w.hydrating = false;
       w.waiters.splice(0).forEach(fn => fn(false));
       setFolders(currentFolders =>
         currentFolders.map(folder => ({
@@ -739,6 +790,8 @@ export const useNoteTaker = (session: Session | null) => {
       w.metaFailed = false;
       w.metaBaseline = null;
       w.hasUnappliedCommit = false;
+      w.hasFailedDraft = false;
+      w.hydrating = false;
       w.waiters.splice(0).forEach(fn => fn(false));
     });
     
@@ -1117,6 +1170,11 @@ export const useNoteTaker = (session: Session | null) => {
           w.inFlight = false;
           const expectedUserId = activeUserIdRef.current;
           if (!w.deleted && expectedUserId) {
+            if (lastBatchSucceeded) {
+              w.hasFailedDraft = false;
+            } else {
+              w.hasFailedDraft = true;
+            }
             if (w.pendingMetaOps > 0) {
               // Keep optimistic move/pin UI visible until the metadata write settles,
               // and advance metaBaseline to our committed save so a failed move/pin won't revert saved edits.
@@ -1129,6 +1187,10 @@ export const useNoteTaker = (session: Session | null) => {
                 }
               }
             } else {
+              if (lastBatchSucceeded && lastCommittedRow && w.hydrating) {
+                w.hydrationSeq += 1;
+                w.hydrating = false;
+              }
               const hadMetaFailure = w.metaFailed;
               w.metaFailed = false;
               w.hasUnappliedCommit = false;
@@ -1150,7 +1212,7 @@ export const useNoteTaker = (session: Session | null) => {
                     const complete = normalizeNote(merged);
                     w.serverUpdatedAt = complete.updated_at;
                     w.baseRow = complete;
-                    applyServerNote(complete, { allowInsert: true });
+                    applyServerNote(complete, { allowInsert: true, force: true });
                     if (!foldersRef.current.some(f => f.id === complete.folder_id)) {
                       void hydrateFolderFromServer(complete.folder_id, expectedUserId);
                     }
@@ -1158,7 +1220,7 @@ export const useNoteTaker = (session: Session | null) => {
                     void hydrateNoteFromServer(noteId, expectedUserId);
                   }
                 } else if (lastCommittedRow && !w.queued) {
-                  applyServerNote(lastCommittedRow);
+                  applyServerNote(lastCommittedRow, { force: true });
                 }
               } else {
                 // Keep the failed local optimistic draft in UI for retry, while advancing server base revision.
