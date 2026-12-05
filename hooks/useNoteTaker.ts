@@ -19,13 +19,11 @@ type NoteWriteState = {
 };
 
 const EDITABLE_NOTE_FIELDS = [
-  'folder_id',
   'title',
   'content',
   'paper_style',
   'paper_color',
   'font_size',
-  'is_pinned',
 ] as const;
 
 const mergeNoteConflicts = (base: Note | null, local: Note, remote: Note): Note => {
@@ -82,7 +80,9 @@ const getFoldersWithNotes = async (user: User): Promise<Folder[]> => {
     if (foldersError) throw foldersError;
     if (notesError) throw notesError;
 
-    const notes = notesData as unknown as Note[];
+    const notes = (notesData as unknown as Note[]).map(n =>
+        Array.isArray(n.content) ? n : { ...n, content: [] }
+    );
     const folders: Folder[] = (foldersData as unknown as FolderRow[]).map(f => ({
         ...f,
         notes: notes.filter(n => n.folder_id === f.id),
@@ -124,6 +124,7 @@ export const useNoteTaker = (session: Session | null) => {
   }, []);
 
   const applyServerNote = useCallback((serverNote: Note, opts?: { allowInsert?: boolean }) => {
+    if (!Array.isArray(serverNote.content)) return;
     setFolders(currentFolders => {
       const existing = currentFolders.flatMap(f => f.notes).find(n => n.id === serverNote.id);
       if (!existing && !opts?.allowInsert) return currentFolders;
@@ -155,6 +156,7 @@ export const useNoteTaker = (session: Session | null) => {
   const userId = user?.id;
 
   useEffect(() => {
+    noteWrites.current.clear();
     if (!user) {
       setFolders([]);
       setLoading(false);
@@ -233,6 +235,72 @@ export const useNoteTaker = (session: Session | null) => {
       supabase.realtime.setAuth(accessTokenRef.current);
     }
 
+    let disposed = false;
+    const pendingFetches = new Map<string, boolean>();
+    const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+
+    const applyIncomingNote = (incomingNote: Note) => {
+      if (!Array.isArray(incomingNote.content)) return;
+      const w = getNoteWrite(incomingNote.id);
+      if (w.deleted) return;
+      if (w.inFlight || w.queued) {
+        if (!w.bufferedRemote || compareNoteRevision(incomingNote.updated_at, w.bufferedRemote.updated_at) >= 0) {
+          w.bufferedRemote = incomingNote;
+        }
+        return;
+      }
+      if (w.serverUpdatedAt && compareNoteRevision(incomingNote.updated_at, w.serverUpdatedAt) < 0) {
+        return;
+      }
+      w.serverUpdatedAt = incomingNote.updated_at;
+      w.baseRow = incomingNote;
+      applyServerNote(incomingNote, { allowInsert: true });
+    };
+
+    // Postgres omits unchanged TOASTed columns (such as large `content`) on Realtime UPDATEs,
+    // and Realtime can omit oversized payloads. Fetch the complete row instead of applying a partial payload.
+    const fetchFullNote = async (noteId: string, attempt = 0) => {
+      if (pendingFetches.has(noteId)) {
+        pendingFetches.set(noteId, true);
+        return;
+      }
+      pendingFetches.set(noteId, false);
+      let shouldRetry = false;
+      try {
+        const { data, error: fetchError } = await supabase
+          .from('notes')
+          .select('*')
+          .eq('id', noteId)
+          .maybeSingle();
+        if (disposed) return;
+        if (fetchError) {
+          shouldRetry = attempt < 1;
+          return;
+        }
+        if (!data) return;
+        applyIncomingNote(data as unknown as Note);
+      } catch (err) {
+        console.error('Error fetching full note for realtime update:', err);
+        shouldRetry = attempt < 1;
+      } finally {
+        const needsRefetch = pendingFetches.get(noteId) === true;
+        pendingFetches.delete(noteId);
+        if (!disposed && !getNoteWrite(noteId).deleted) {
+          if (needsRefetch) {
+            void fetchFullNote(noteId, 0);
+          } else if (shouldRetry) {
+            const timer = setTimeout(() => {
+              retryTimers.delete(timer);
+              if (!disposed && !getNoteWrite(noteId).deleted) {
+                void fetchFullNote(noteId, attempt + 1);
+              }
+            }, 1000);
+            retryTimers.add(timer);
+          }
+        }
+      }
+    };
+
     const applyNoteDeletion = (deletedId: string | undefined) => {
       if (!deletedId) return;
       const w = getNoteWrite(deletedId);
@@ -281,34 +349,26 @@ export const useNoteTaker = (session: Session | null) => {
 
       // Handle note realtime mutations OUTSIDE setFolders so React state updaters stay pure.
       if (table === 'notes') {
-        if (eventType === 'INSERT' && newRecord) {
-          const newNote = newRecord as unknown as Note;
-          const w = getNoteWrite(newNote.id);
-          if (!w.deleted) {
-            if (!w.serverUpdatedAt || compareNoteRevision(newNote.updated_at, w.serverUpdatedAt) >= 0) {
-              w.serverUpdatedAt = newNote.updated_at;
-              w.baseRow = newNote;
+        if ((eventType === 'INSERT' || eventType === 'UPDATE') && newRecord) {
+          const noteId = typeof newRecord.id === 'string' ? newRecord.id : '';
+          if (!noteId) return;
+          if (
+            typeof newRecord.folder_id === 'string' &&
+            typeof newRecord.title === 'string' &&
+            typeof newRecord.created_at === 'string' &&
+            typeof newRecord.updated_at === 'string' &&
+            Array.isArray(newRecord.content)
+          ) {
+            applyIncomingNote(newRecord as unknown as Note);
+          } else {
+            const w = getNoteWrite(noteId);
+            if (w.deleted) return;
+            const incomingRev = typeof newRecord.updated_at === 'string' ? newRecord.updated_at : undefined;
+            if (incomingRev && w.serverUpdatedAt && compareNoteRevision(incomingRev, w.serverUpdatedAt) <= 0) {
+              return;
             }
-            applyServerNote(newNote, { allowInsert: true });
+            void fetchFullNote(noteId);
           }
-          return;
-        }
-        if (eventType === 'UPDATE' && newRecord) {
-          const updatedNote = newRecord as unknown as Note;
-          const w = getNoteWrite(updatedNote.id);
-          if (w.deleted) return;
-          if (w.inFlight || w.queued) {
-            if (!w.bufferedRemote || compareNoteRevision(updatedNote.updated_at, w.bufferedRemote.updated_at) >= 0) {
-              w.bufferedRemote = updatedNote;
-            }
-            return;
-          }
-          if (w.serverUpdatedAt && compareNoteRevision(updatedNote.updated_at, w.serverUpdatedAt) < 0) {
-            return;
-          }
-          w.serverUpdatedAt = updatedNote.updated_at;
-          w.baseRow = updatedNote;
-          applyServerNote(updatedNote, { allowInsert: true });
           return;
         }
         if (eventType === 'DELETE' && oldRecord) {
@@ -353,6 +413,9 @@ export const useNoteTaker = (session: Session | null) => {
       .subscribe();
 
     return () => {
+      disposed = true;
+      retryTimers.forEach(clearTimeout);
+      retryTimers.clear();
       supabase.removeChannel(channel);
     };
   }, [userId, getNoteWrite, applyServerNote]); 
@@ -606,39 +669,43 @@ export const useNoteTaker = (session: Session | null) => {
       w.serverUpdatedAt = existingLocal.updated_at;
     }
 
+    const optimisticUpdatedAt = new Date().toISOString();
     const optimisticNote: Note = {
       ...updatedNote,
-      updated_at: new Date().toISOString(),
+      folder_id: existingLocal.folder_id,
+      is_pinned: existingLocal.is_pinned,
+      updated_at: optimisticUpdatedAt,
     };
-    const noteFolderId = optimisticNote.folder_id;
 
-    setFolders(currentFolders => {
-      if (!currentFolders.some(f => f.notes.some(n => n.id === noteId))) {
-        return currentFolders;
-      }
-      const foldersWithNoteRemoved = currentFolders.map(f => ({
-        ...f,
-        notes: f.notes.filter(n => n.id !== noteId),
-      }));
-
-      return foldersWithNoteRemoved.map(f => {
-        if (f.id === noteFolderId) {
-          const newNotes = [optimisticNote, ...f.notes]
-            .sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
-          return { ...f, notes: newNotes };
-        }
-        return f;
-      });
-    });
+    // Update editor-owned fields in place so autosaves never undo concurrent moves or pins.
+    setFolders(currentFolders =>
+      currentFolders.map(f => {
+        if (!f.notes.some(n => n.id === noteId)) return f;
+        const newNotes = f.notes
+          .map(n =>
+            n.id === noteId
+              ? {
+                  ...n,
+                  title: updatedNote.title,
+                  content: updatedNote.content,
+                  paper_style: updatedNote.paper_style,
+                  paper_color: updatedNote.paper_color,
+                  font_size: updatedNote.font_size,
+                  updated_at: optimisticUpdatedAt,
+                }
+              : n
+          )
+          .sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
+        return { ...f, notes: newNotes };
+      })
+    );
 
     const buildUpdates = (n: Note) => ({
-      folder_id: n.folder_id,
       title: n.title,
       content: n.content,
       paper_style: n.paper_style,
       paper_color: n.paper_color,
       font_size: n.font_size,
-      is_pinned: n.is_pinned,
     });
 
     return new Promise<boolean>((resolve) => {

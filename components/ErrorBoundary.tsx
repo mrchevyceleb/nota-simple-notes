@@ -2,6 +2,8 @@ import React, { Component, ErrorInfo, ReactNode } from 'react';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  resetKey?: string | number | null;
+  fallback?: (props: { errorMessage?: string; reset: () => void }) => ReactNode;
 }
 
 interface ErrorBoundaryState {
@@ -24,13 +26,29 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
     console.error('Uncaught app error:', error, info);
   }
 
-  handleReload = () => {
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, errorMessage: undefined });
+    }
+  }
+
+  handleReset = () => {
     this.setState({ hasError: false, errorMessage: undefined });
+  };
+
+  handleReload = () => {
+    this.handleReset();
     window.location.reload();
   };
 
   render() {
     if (this.state.hasError) {
+      if (this.props.fallback) {
+        return this.props.fallback({
+          errorMessage: this.state.errorMessage,
+          reset: this.handleReset,
+        });
+      }
       return (
         <div className="flex items-center justify-center h-[100dvh] w-full nota-ambient-bg px-6">
           <div className="max-w-lg w-full nota-sheet-surface rounded-3xl p-8 space-y-4 text-center">

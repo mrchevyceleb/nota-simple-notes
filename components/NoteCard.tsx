@@ -31,18 +31,22 @@ const getPlainText = (html: string | undefined) => {
   return text.length > 160 ? text.substring(0, 160) : text;
 };
 
+const getNoteBlocks = (note: Note) => (Array.isArray(note.content) ? note.content : []);
+
 const getNoteTextPreview = (note: Note): string => {
-  const textBlock = (note.content || []).find(
-    b => b.type === 'text' || b.type === 'canvas-text'
+  const textBlock = getNoteBlocks(note).find(
+    b => b && (b.type === 'text' || b.type === 'canvas-text')
   ) as TextBlock | CanvasTextBlock | undefined;
   return getPlainText(textBlock?.content);
 };
 
 const noteHasDrawing = (note: Note): boolean =>
-  (note.content || []).some(
+  getNoteBlocks(note).some(
     b =>
-      (b.type === 'canvas-drawing' && (b as CanvasDrawingBlock).paths?.length > 0) ||
-      (b.type === 'drawing' && (b as DrawingBlock).paths?.length > 0)
+      b && (
+        (b.type === 'canvas-drawing' && Array.isArray((b as CanvasDrawingBlock).paths) && (b as CanvasDrawingBlock).paths.length > 0) ||
+        (b.type === 'drawing' && Array.isArray((b as DrawingBlock).paths) && (b as DrawingBlock).paths.length > 0)
+      )
   );
 
 /**
@@ -50,16 +54,17 @@ const noteHasDrawing = (note: Note): boolean =>
  */
 const getSampledDrawingPaths = (note: Note): DrawingPath[] => {
   const paths: DrawingPath[] = [];
-  for (const b of note.content || []) {
+  for (const b of getNoteBlocks(note)) {
+    if (!b) continue;
     const blockPaths =
       b.type === 'canvas-drawing'
         ? (b as CanvasDrawingBlock).paths
         : b.type === 'drawing'
           ? (b as DrawingBlock).paths
           : null;
-    if (!blockPaths?.length) continue;
+    if (!Array.isArray(blockPaths) || !blockPaths.length) continue;
     for (let i = 0; i < blockPaths.length; i++) {
-      if (blockPaths[i].points.length > 0) {
+      if (Array.isArray(blockPaths[i]?.points) && blockPaths[i].points.length > 0) {
         paths.push(blockPaths[i]);
         if (paths.length >= MAX_PREVIEW_PATHS) return paths;
       }
@@ -69,14 +74,16 @@ const getSampledDrawingPaths = (note: Note): DrawingPath[] => {
 };
 
 const noteHasAudio = (note: Note): boolean =>
-  (note.content || []).some(b => b.type === 'audio');
+  getNoteBlocks(note).some(b => b && b.type === 'audio');
 
 const noteHasImage = (note: Note): boolean =>
-  (note.content || []).some(
+  getNoteBlocks(note).some(
     b =>
-      b.type === 'canvas-image' ||
-      ((b.type === 'canvas-text' || b.type === 'text') &&
-        /<img\b/i.test((b as CanvasTextBlock | TextBlock).content || ''))
+      b && (
+        b.type === 'canvas-image' ||
+        ((b.type === 'canvas-text' || b.type === 'text') &&
+          /<img\b/i.test((b as CanvasTextBlock | TextBlock).content || ''))
+      )
   );
 
 /**

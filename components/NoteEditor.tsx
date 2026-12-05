@@ -450,9 +450,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       return;
     }
 
-    const newContent = isLegacyContent(note.content)
-      ? migrateLegacyToCanvas(note.content, getDefaultCanvasWidth())
-      : note.content as CanvasBlock[];
+    const safeIncoming = Array.isArray(note.content) ? note.content : draftRef.current.content;
+    const newContent = isLegacyContent(safeIncoming)
+      ? migrateLegacyToCanvas(safeIncoming, getDefaultCanvasWidth())
+      : (Array.isArray(safeIncoming) ? safeIncoming : []) as CanvasBlock[];
     const incomingNote = { ...note, content: newContent };
     const incomingFp = noteFingerprint(incomingNote);
     const draftFp = noteFingerprint(draftRef.current);
@@ -470,8 +471,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
 
     lastServerUpdatedAtRef.current = note.updated_at;
     baseServerFingerprintRef.current = incomingFp;
-    const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
-    const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
+    const prevDrawings = (Array.isArray(draftRef.current.content) ? draftRef.current.content as CanvasBlock[] : []).filter(
+      b => b && b.type === 'canvas-drawing'
+    );
+    const nextDrawings = newContent.filter(b => b && b.type === 'canvas-drawing');
     if (canonicalStringify(prevDrawings) !== canonicalStringify(nextDrawings)) {
       drawingUndoStackRef.current = [];
       setUndoDepth(0);
@@ -480,7 +483,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     setCurrentNote(incomingNote);
   }, [note, isInteracting, saveStatus]);
 
-  const canvasBlocks = currentNote.content as CanvasBlock[];
+  const canvasBlocks = (Array.isArray(currentNote.content) ? currentNote.content : []) as CanvasBlock[];
 
   const updateNote = useCallback((updater: (prev: Note) => Note) => {
     dirtyVersionRef.current += 1;

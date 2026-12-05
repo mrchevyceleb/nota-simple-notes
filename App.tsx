@@ -4,6 +4,7 @@ import { useNoteTaker } from './hooks/useNoteTaker';
 import Sidebar from './components/Sidebar';
 import NoteStream from './components/NoteStream';
 import NoteEditor from './components/NoteEditor';
+import ErrorBoundary from './components/ErrorBoundary';
 import { supabase, supabaseInitError } from './supabaseClient';
 import { Session } from '@supabase/supabase-js';
 import Auth from './components/Auth';
@@ -376,6 +377,50 @@ const App: React.FC = () => {
   );
 };
 
+const EditorErrorFallback: React.FC<{
+  title: string;
+  onBack: () => void;
+  onRetry: () => void;
+}> = ({ title, onBack, onRetry }) => {
+  const backBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    backBtnRef.current?.focus();
+  }, []);
+
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      className="flex items-center justify-center h-[100dvh] w-full nota-ambient-bg px-6"
+    >
+      <div className="max-w-md w-full nota-sheet-surface rounded-3xl p-8 space-y-4 text-center">
+        <h1 className="font-display text-2xl font-bold text-red-700 dark:text-red-300">Couldn&apos;t display this note</h1>
+        <p className="text-sm text-charcoal/80 dark:text-text-dark/80 leading-relaxed">
+          Something went wrong while opening &ldquo;{title || 'Untitled Note'}&rdquo;. Your other notes are safe.
+        </p>
+        <div className="flex gap-3 pt-2">
+          <button
+            ref={backBtnRef}
+            type="button"
+            onClick={onBack}
+            className="flex-1 nota-keycap-secondary min-h-[46px] px-4 py-2.5 font-semibold rounded-xl cursor-pointer"
+          >
+            Back to Notes
+          </button>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="flex-1 nota-keycap-primary min-h-[46px] px-4 py-2.5 font-semibold rounded-xl cursor-pointer"
+          >
+            Try Again
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 interface NotaAppProps {
   session: Session;
   onToast: (message: string, type?: Toast['type']) => void;
@@ -455,8 +500,9 @@ const NotaApp: React.FC<NotaAppProps> = ({
   const searchTextMap = useMemo(() => {
     const map = new Map<string, string>();
     allNotes.forEach(note => {
-      const textContent = note.content
-        .filter(block => block.type === 'text' || block.type === 'canvas-text')
+      const blocks = Array.isArray(note.content) ? note.content : [];
+      const textContent = blocks
+        .filter(block => block && (block.type === 'text' || block.type === 'canvas-text'))
         .map(textBlock => {
           if (textBlock.type === 'text') {
             return getPlainText((textBlock as TextBlock).content);
@@ -466,7 +512,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
           return '';
         })
         .join(' ');
-      map.set(note.id, (note.title + ' ' + textContent).toLowerCase());
+      map.set(note.id, ((note.title || '') + ' ' + textContent).toLowerCase());
     });
     return map;
   }, [allNotes]);
@@ -498,6 +544,8 @@ const NotaApp: React.FC<NotaAppProps> = ({
       if (!updatedNoteInList) {
           return null; // Note was deleted
       }
+      const nextLen = Array.isArray(updatedNoteInList.content) ? updatedNoteInList.content.length : 0;
+      const prevLen = Array.isArray(currentActiveNote.content) ? currentActiveNote.content.length : 0;
       if (
         updatedNoteInList.id !== currentActiveNote.id ||
         updatedNoteInList.updated_at !== currentActiveNote.updated_at ||
@@ -506,9 +554,10 @@ const NotaApp: React.FC<NotaAppProps> = ({
         updatedNoteInList.paper_style !== currentActiveNote.paper_style ||
         updatedNoteInList.paper_color !== currentActiveNote.paper_color ||
         updatedNoteInList.font_size !== currentActiveNote.font_size ||
-        updatedNoteInList.content.length !== currentActiveNote.content.length ||
+        nextLen !== prevLen ||
         updatedNoteInList.folderId !== currentActiveNote.folderId ||
-        updatedNoteInList.folder_id !== currentActiveNote.folder_id
+        updatedNoteInList.folder_id !== currentActiveNote.folder_id ||
+        updatedNoteInList.folderName !== currentActiveNote.folderName
       ) {
         return updatedNoteInList;
       }
@@ -715,14 +764,25 @@ const NotaApp: React.FC<NotaAppProps> = ({
   return (
     <div className="h-[100dvh] w-full font-body text-charcoal dark:text-text-dark nota-desk-surface flex overflow-hidden">
       {activeNote && activeNote.id ? (
-        <NoteEditor 
-            key={activeNote.id}
-            note={activeNote}
-            folderName={noteEditorFolderName}
-            autoFocusOnMount={activeNote.id === justCreatedNoteId}
-            onBack={handleBackFromEditor}
-            onUpdateNote={handleUpdateNote}
-        />
+        <ErrorBoundary
+          resetKey={activeNote.id}
+          fallback={({ reset }) => (
+            <EditorErrorFallback
+              title={activeNote.title}
+              onBack={handleBackFromEditor}
+              onRetry={reset}
+            />
+          )}
+        >
+          <NoteEditor
+              key={activeNote.id}
+              note={activeNote}
+              folderName={noteEditorFolderName}
+              autoFocusOnMount={activeNote.id === justCreatedNoteId}
+              onBack={handleBackFromEditor}
+              onUpdateNote={handleUpdateNote}
+          />
+        </ErrorBoundary>
       ) : (
         <>
             <Sidebar 
