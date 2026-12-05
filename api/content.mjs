@@ -83,8 +83,53 @@ function isWhitespace(ch) {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
+const HTML_NAMED_ENTITIES = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+  tab: '\t',
+  newline: '\n',
+  excl: '!',
+  num: '#',
+  dollar: '$',
+  percnt: '%',
+  lpar: '(',
+  rpar: ')',
+  ast: '*',
+  plus: '+',
+  comma: ',',
+  period: '.',
+  sol: '/',
+  colon: ':',
+  semi: ';',
+  equals: '=',
+  quest: '?',
+  commat: '@',
+  lsqb: '[',
+  bsol: '\\',
+  rsqb: ']',
+  hat: '^',
+  lowbar: '_',
+  grave: '`',
+  lcub: '{',
+  verbar: '|',
+  rcub: '}',
+  tilde: '~',
+  dash: '-',
+  hyphen: '-',
+  ndash: '\u2013',
+  mdash: '\u2014',
+  hellip: '\u2026',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+};
+
 function decodeHtmlEntities(str) {
-  return String(str).replace(/&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));/gi, (match, dec, hex, named) => {
+  return String(str).replace(/&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,15}));/g, (match, dec, hex, named) => {
     if (dec !== undefined) {
       const cp = Number(dec);
       if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff) {
@@ -99,15 +144,10 @@ function decodeHtmlEntities(str) {
       }
       return match;
     }
-    switch (named.toLowerCase()) {
-      case 'amp': return '&';
-      case 'lt': return '<';
-      case 'gt': return '>';
-      case 'quot': return '"';
-      case 'apos': return "'";
-      case 'nbsp': return '\u00a0';
-      default: return match;
-    }
+    const lower = named.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, lower)
+      ? HTML_NAMED_ENTITIES[lower]
+      : match;
   });
 }
 
@@ -125,7 +165,7 @@ function sanitizeAttribute(name, rawVal) {
     if (!/^[1-9]\d{0,2}$/.test(val) || Number(val) > 100) return null;
     return `${name}="${val}"`;
   } else if (name === 'start') {
-    if (!/^\d{1,9}$/.test(val)) return null;
+    if (!/^-?\d{1,9}$/.test(val)) return null;
     return `${name}="${val}"`;
   } else if (name === 'scope') {
     if (!/^(col|row|colgroup|rowgroup)$/i.test(val)) return null;

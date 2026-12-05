@@ -17,7 +17,6 @@ interface EditableTextBlockProps {
 interface ActiveLinkAction {
   href: string;
   label: string;
-  target: string;
   isFragment: boolean;
   top: number;
   left: number;
@@ -71,6 +70,14 @@ const restoreTextOffsets = (root: HTMLElement, offsets: { start: number; end: nu
   selection.addRange(range);
 };
 
+const slugifyHeading = (text: string): string =>
+  text
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-');
+
 const formatLinkLabel = (rawHref: string): string => {
   if (rawHref.startsWith('#')) return rawHref;
   if (/^mailto:/i.test(rawHref)) return rawHref.replace(/^mailto:/i, '');
@@ -82,12 +89,21 @@ const formatLinkLabel = (rawHref: string): string => {
   }
 };
 
-const openSafeLink = (rawHref: string, targetAttr: string) => {
+const openSafeLink = (rawHref: string, targetAttr: string, root: HTMLElement | null): boolean => {
   if (rawHref.startsWith('#')) {
-    const targetId = rawHref.slice(1);
-    if (targetId) {
-      const dest = document.getElementById(targetId);
-      dest?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!root) return false;
+    let fragment = rawHref.slice(1).trim();
+    try {
+      fragment = decodeURIComponent(fragment);
+    } catch {
+      // Keep raw fragment if malformed percent-encoding
+    }
+    if (!fragment) return false;
+    const normalized = slugifyHeading(fragment);
+    const headings = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'));
+    const match = headings.find(h => slugifyHeading(h.textContent || '') === normalized);
+    if (match) {
+      match.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     return true;
   }
@@ -138,13 +154,21 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   onCaretActivity,
   registerRef,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
+  const activeAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const lastCommittedHtmlRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
   const pendingRemoteContentRef = useRef<string | null>(null);
   const wasFocusedOnPointerDownRef = useRef(false);
   const lastPointerTypeRef = useRef<string>('mouse');
   const [activeLink, setActiveLink] = useState<ActiveLinkAction | null>(null);
+  const [liveStatus, setLiveStatus] = useState<string>('');
+
+  const clearActiveLink = useCallback(() => {
+    activeAnchorRef.current = null;
+    setActiveLink(null);
+  }, []);
 
   const commitDomHtml = useCallback((el: HTMLDivElement) => {
     if (isComposingRef.current) return;
@@ -163,6 +187,10 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
     const isFocused = document.activeElement === el;
     const savedOffsets = isFocused ? getTextOffsets(el) : null;
     el.innerHTML = sanitized;
+    if (activeAnchorRef.current && !el.contains(activeAnchorRef.current)) {
+      activeAnchorRef.current = null;
+      setActiveLink(null);
+    }
     if (isFocused && savedOffsets) {
       restoreTextOffsets(el, savedOffsets);
     }
@@ -171,34 +199,45 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   const syncLinkActionFromAnchor = useCallback((anchor: HTMLAnchorElement | null) => {
     const root = ref.current;
     if (!anchor || !root || !root.contains(anchor)) {
-      setActiveLink(null);
+      clearActiveLink();
       return;
     }
     const rawHref = (anchor.getAttribute('href') || '').trim();
     if (!rawHref) {
-      setActiveLink(null);
+      clearActiveLink();
       return;
     }
     const rect = anchor.getBoundingClientRect();
     const rootRect = root.getBoundingClientRect();
+    // Hide the pill if the anchor scrolled horizontally outside its scrollable wrapper
+    const tableWrap = anchor.closest<HTMLElement>('.nota-table-wrap');
+    if (tableWrap) {
+      const wrapRect = tableWrap.getBoundingClientRect();
+      if (rect.right <= wrapRect.left || rect.left >= wrapRect.right) {
+        clearActiveLink();
+        return;
+      }
+    }
+    activeAnchorRef.current = anchor;
     setActiveLink({
       href: rawHref,
       label: formatLinkLabel(rawHref),
-      target: anchor.getAttribute('target') || '_blank',
       isFragment: rawHref.startsWith('#'),
       top: Math.max(0, rect.top - rootRect.top - 42),
       left: Math.max(0, Math.min(rect.left - rootRect.left, Math.max(0, rootRect.width - 210))),
     });
-  }, []);
+  }, [clearActiveLink]);
 
-  const toggleChecklistItem = useCallback((item: HTMLElement) => {
+  const toggleChecklistItem = useCallback((item: HTMLElement): boolean => {
     const el = ref.current;
-    if (!el || isComposingRef.current || pendingRemoteContentRef.current !== null) return;
+    if (!el || isComposingRef.current || pendingRemoteContentRef.current !== null) return false;
     const isChecked = item.getAttribute('data-checked') === 'true';
     const next = isChecked ? 'false' : 'true';
     item.setAttribute('data-checked', next);
-    item.setAttribute('aria-checked', next);
+    const label = (item.textContent || '').trim().slice(0, 80);
+    setLiveStatus(`${next === 'true' ? 'Checked' : 'Unchecked'}${label ? `: ${label}` : ' item'}`);
     commitDomHtml(el);
+    return true;
   }, [commitDomHtml]);
 
   useEffect(() => {
@@ -213,34 +252,39 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
     applyRemoteContent(el, block.content);
   }, [block.content, applyRemoteContent]);
 
+  // Keep the floating link pill aligned (or dismissed) if a wide table or editor scrolls
+  useEffect(() => {
+    if (!activeLink) return;
+    const handleScroll = () => {
+      const anchor = activeAnchorRef.current;
+      if (!anchor || !ref.current?.contains(anchor)) {
+        clearActiveLink();
+        return;
+      }
+      syncLinkActionFromAnchor(anchor);
+    };
+    const root = ref.current;
+    root?.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', handleScroll);
+    return () => {
+      root?.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', handleScroll);
+    };
+  }, [activeLink, clearActiveLink, syncLinkActionFromAnchor]);
+
   return (
-    <div className="relative w-full max-w-4xl">
-      {activeLink && isTextToolActive && (
-        <div
-          className="nota-link-pill absolute z-30 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold animate-fade-in"
-          style={{ top: `${activeLink.top}px`, left: `${activeLink.left}px` }}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-        >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              openSafeLink(activeLink.href, activeLink.target);
-              setActiveLink(null);
-            }}
-            className="inline-flex items-center gap-1 text-accent dark:text-accent-dark hover:underline max-w-[180px] truncate cursor-pointer"
-            title={`Open ${activeLink.href}`}
-          >
-            <span>{activeLink.isFragment ? 'Jump' : 'Open'}</span>
-            <span className="truncate opacity-80">{activeLink.label}</span>
-            <span aria-hidden="true">↗</span>
-          </button>
-        </div>
-      )}
+    <div
+      ref={containerRef}
+      className="relative w-full max-w-4xl"
+      onBlur={(e) => {
+        const nextFocus = e.relatedTarget as Node | null;
+        if (nextFocus && containerRef.current?.contains(nextFocus)) return;
+        clearActiveLink();
+      }}
+    >
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {liveStatus}
+      </div>
 
       <div
         ref={(el) => {
@@ -283,9 +327,9 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
                 return;
               }
 
-              if (openSafeLink(rawHref, targetAttr)) {
+              if (openSafeLink(rawHref, targetAttr, ref.current)) {
                 e.preventDefault();
-                setActiveLink(null);
+                clearActiveLink();
                 if (!wasFocusedOnPointerDownRef.current) {
                   ref.current?.blur();
                 }
@@ -301,22 +345,30 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
             const computedPad = parseFloat(window.getComputedStyle(checklistItem).paddingLeft);
             const gutterMaxX = Number.isFinite(computedPad) && computedPad > 0 ? computedPad * 0.85 : 28;
             if (e.clientX - rect.left < gutterMaxX) {
-              e.preventDefault();
-              toggleChecklistItem(checklistItem);
-              if (!wasFocusedOnPointerDownRef.current) {
-                ref.current.blur();
+              if (!isComposingRef.current && pendingRemoteContentRef.current === null) {
+                e.preventDefault();
+                toggleChecklistItem(checklistItem);
+                if (!wasFocusedOnPointerDownRef.current) {
+                  ref.current.blur();
+                }
               }
               return;
             }
           }
 
-          setActiveLink(null);
+          clearActiveLink();
           onCaretActivity?.();
         }}
         onKeyDown={(e) => {
           if (!isTextToolActive || !ref.current) return;
-          // Keyboard toggle for checklist items (Ctrl+Enter / Cmd+Enter)
+          if (e.key === 'Escape' && activeLink) {
+            e.preventDefault();
+            clearActiveLink();
+            return;
+          }
+          // Keyboard toggle for checklist items (Ctrl+Enter / Cmd+Enter), only when not composing or deferring remote content
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            if (isComposingRef.current || pendingRemoteContentRef.current !== null) return;
             const checklistItem = findCaretChecklistItem(ref.current);
             if (checklistItem) {
               e.preventDefault();
@@ -328,8 +380,10 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
           onFocus();
           onCaretActivity?.();
         }}
-        onBlur={() => {
-          setActiveLink(null);
+        onBlur={(e) => {
+          const nextFocus = e.relatedTarget as Node | null;
+          if (nextFocus && containerRef.current?.contains(nextFocus)) return;
+          clearActiveLink();
           onBlur();
         }}
         onKeyUp={() => {
@@ -357,6 +411,9 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
         }}
         onInput={(e) => {
           commitDomHtml(e.currentTarget);
+          if (activeAnchorRef.current) {
+            syncLinkActionFromAnchor(activeAnchorRef.current);
+          }
           onCaretActivity?.();
         }}
         data-placeholder="Start typing..."
@@ -366,6 +423,49 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
           ${isTextToolActive ? 'cursor-text' : 'cursor-default'}`}
         style={{ userSelect: 'text' } as React.CSSProperties}
       />
+
+      {activeLink && isTextToolActive && (
+        <div
+          className="nota-link-pill absolute z-30 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold animate-fade-in"
+          style={{ top: `${activeLink.top}px`, left: `${activeLink.left}px` }}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const liveAnchor = activeAnchorRef.current;
+              if (!liveAnchor || !ref.current?.contains(liveAnchor)) {
+                clearActiveLink();
+                return;
+              }
+              const liveHref = (liveAnchor.getAttribute('href') || '').trim();
+              const liveTarget = liveAnchor.getAttribute('target') || '_blank';
+              if (liveHref) {
+                openSafeLink(liveHref, liveTarget, ref.current);
+              }
+              clearActiveLink();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                clearActiveLink();
+                ref.current?.focus();
+              }
+            }}
+            className="inline-flex items-center gap-1 text-accent dark:text-accent-dark hover:underline focus-visible:outline-2 focus-visible:outline-accent max-w-[180px] truncate cursor-pointer rounded-full"
+            title={`Open ${activeLink.href}`}
+          >
+            <span>{activeLink.isFragment ? 'Jump' : 'Open'}</span>
+            <span className="truncate opacity-80">{activeLink.label}</span>
+            <span aria-hidden="true">↗</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

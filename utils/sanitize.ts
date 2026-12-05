@@ -9,7 +9,7 @@ const ALLOWED_TAGS = [
 
 const ALLOWED_ATTR = [
   'style', 'class', 'href', 'src', 'alt', 'target', 'rel', 'data-checked',
-  'colspan', 'rowspan', 'scope', 'align', 'span', 'start', 'aria-checked',
+  'colspan', 'rowspan', 'scope', 'align', 'span', 'start',
 ];
 
 const MEANINGFUL_CHILD_SELECTOR = 'img, hr, pre, blockquote, ul, ol, h1, h2, h3, h4, h5, h6, a, audio, video';
@@ -22,7 +22,7 @@ export const sanitizeHtml = (html: string): string => {
 
   if (
     typeof document === 'undefined' ||
-    (!clean.includes('<table') && !clean.includes('<a') && !clean.includes('<img') && !clean.includes('<ol') && !clean.includes('nota-table-wrap') && !clean.includes('checklist-item'))
+    (!clean.includes('<table') && !clean.includes('<a') && !clean.includes('<img') && !clean.includes('<ol') && !clean.includes('nota-table-wrap'))
   ) {
     return clean;
   }
@@ -47,7 +47,7 @@ export const sanitizeHtml = (html: string): string => {
 
   template.content.querySelectorAll('ol[start]').forEach(ol => {
     const val = (ol.getAttribute('start') || '').trim();
-    if (!/^\d{1,9}$/.test(val)) {
+    if (!/^-?\d{1,9}$/.test(val)) {
       ol.removeAttribute('start');
     } else {
       ol.setAttribute('start', val);
@@ -98,12 +98,6 @@ export const sanitizeHtml = (html: string): string => {
     relTokens.add('noopener');
     relTokens.add('noreferrer');
     link.setAttribute('rel', Array.from(relTokens).join(' '));
-  });
-
-  // Sync accessible aria-checked state onto markdown checklist items
-  template.content.querySelectorAll('.checklist-item').forEach(item => {
-    const checked = item.getAttribute('data-checked') === 'true';
-    item.setAttribute('aria-checked', checked ? 'true' : 'false');
   });
 
   return template.innerHTML;
