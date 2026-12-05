@@ -27,6 +27,7 @@ const FOLDER_ORDER_KEY = 'nota-folder-order';
 const UNIQUE_VIOLATION = '23505';
 const MAX_HYDRATION_FOLLOWUPS = 3;
 const REST_PAGE_SIZE = 1000;
+const ID_LOOKUP_CHUNK_SIZE = 200;
 
 type FolderValues = Pick<FolderRecord, 'name' | 'color_index'>;
 type FolderWrites = {
@@ -227,6 +228,24 @@ const fetchAllUserRows = async (
 
 type FetchedSnapshot = HydratedStoreResult & { complete: boolean };
 
+const fetchExistingIdsByIds = async (
+  table: 'folders' | 'notes',
+  ids: string[]
+): Promise<Set<string> | null> => {
+  const existing = new Set<string>();
+  for (let i = 0; i < ids.length; i += ID_LOOKUP_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + ID_LOOKUP_CHUNK_SIZE);
+    const { data, error } = await supabase.from(table).select('id').in('id', chunk);
+    if (error) return null;
+    for (const row of Array.isArray(data) ? data : []) {
+      if (row && typeof (row as { id?: unknown }).id === 'string') {
+        existing.add((row as { id: string }).id);
+      }
+    }
+  }
+  return existing;
+};
+
 const fetchNormalizedStore = async (user: User): Promise<FetchedSnapshot> => {
   const [foldersRes, notesRes] = await Promise.all([
     fetchAllUserRows('folders', user.id, 'created_at'),
@@ -344,6 +363,7 @@ export const useNoteTaker = (session: Session | null) => {
         return;
       }
       const gen = sessionGenRef.current;
+      const startConnGen = connectionGenRef.current;
       const startSeq = folderEventSeqRef.current.get(folderId) ?? 0;
       hydratingFoldersRef.current.add(folderId);
       pendingFolderRehydrateRef.current.delete(folderId);
@@ -355,7 +375,11 @@ export const useNoteTaker = (session: Session | null) => {
           .select('*')
           .eq('id', folderId)
           .maybeSingle();
-        if (sessionGenRef.current !== gen || deletedFoldersRef.current.has(folderId)) {
+        if (
+          sessionGenRef.current !== gen ||
+          connectionGenRef.current !== startConnGen ||
+          deletedFoldersRef.current.has(folderId)
+        ) {
           return;
         }
         if ((folderEventSeqRef.current.get(folderId) ?? 0) !== startSeq) {
@@ -379,6 +403,7 @@ export const useNoteTaker = (session: Session | null) => {
         if (sessionGenRef.current === gen) {
           hydratingFoldersRef.current.delete(folderId);
           const needsFollowUp =
+            connectionGenRef.current === startConnGen &&
             (pendingFolderRehydrateRef.current.has(folderId) || invalidatedByNewerEvent) &&
             !deletedFoldersRef.current.has(folderId) &&
             attempt < MAX_HYDRATION_FOLLOWUPS;
@@ -487,15 +512,28 @@ export const useNoteTaker = (session: Session | null) => {
             (!requiredRev || (fetchedRev !== null && compareNoteRevision(fetchedRev, requiredRev) >= 0));
           if (satisfied || (w && isNoteDeleted(w))) {
             pendingHydrationMaxRevRef.current.delete(noteId);
-          } else if (fetchSucceeded && requiredRev && attempt < MAX_HYDRATION_FOLLOWUPS) {
-            // Schedule inside finally so early returns (e.g. buffered during write) still trigger follow-up!
-            queueMicrotask(() => {
-              if (sessionGenRef.current === gen) {
-                void hydrateNoteFromServer(noteId, expectedOwnerId, undefined, attempt + 1);
-              }
-            });
+          } else if (requiredRev && attempt < MAX_HYDRATION_FOLLOWUPS) {
+            if (fetchSucceeded) {
+              // Schedule inside finally so early returns (e.g. buffered during write) still trigger follow-up.
+              queueMicrotask(() => {
+                if (sessionGenRef.current === gen) {
+                  void hydrateNoteFromServer(noteId, expectedOwnerId, undefined, attempt + 1);
+                }
+              });
+            } else {
+              // Bounded backoff retry on transient REST failure or malformed payload while requiredRev is unsatisfied.
+              window.setTimeout(() => {
+                const latest = noteWrites.current.get(noteId);
+                if (
+                  sessionGenRef.current === gen &&
+                  (!latest || !isNoteDeleted(latest)) &&
+                  pendingHydrationMaxRevRef.current.has(noteId)
+                ) {
+                  void hydrateNoteFromServer(noteId, expectedOwnerId, undefined, attempt + 1);
+                }
+              }, 400 * (attempt + 1));
+            }
           }
-          // If the fetch itself failed or returned invalid content, retain requiredRev for the next retry/event.
         }
       }
     },
@@ -977,12 +1015,16 @@ export const useNoteTaker = (session: Session | null) => {
     (
       expectedOwnerId: string,
       hydrated: FetchedSnapshot,
-      opts: { pruneMissing: boolean; snapshotStartSeq: number; snapshotConnGen?: number }
+      opts: {
+        snapshotStartSeq: number;
+        snapshotConnGen: number;
+        preferSnapshotFolders?: boolean;
+        confirmedMissingFolderIds?: ReadonlySet<string>;
+        confirmedMissingNoteIds?: ReadonlySet<string>;
+      }
     ) => {
       const invalidIdSet = new Set(hydrated.invalidContentNoteIds);
-      const canPrune = opts.pruneMissing && hydrated.complete;
-      const connMatches =
-        opts.snapshotConnGen === undefined || connectionGenRef.current === opts.snapshotConnGen;
+      const connMatches = connectionGenRef.current === opts.snapshotConnGen;
 
       for (const invalidId of hydrated.invalidContentNoteIds) {
         const w = getNoteWrite(invalidId);
@@ -1020,11 +1062,12 @@ export const useNoteTaker = (session: Session | null) => {
         }
       }
 
-      if (canPrune) {
-        for (const [id, w] of noteWrites.current.entries()) {
+      if (opts.confirmedMissingNoteIds && opts.confirmedMissingNoteIds.size > 0) {
+        for (const id of opts.confirmedMissingNoteIds) {
           if (Object.prototype.hasOwnProperty.call(hydrated.store.notesById, id)) continue;
           if (invalidIdSet.has(id)) continue;
-          // Never tombstone notes touched locally or via Realtime AFTER the snapshot read began.
+          const w = noteWrites.current.get(id);
+          if (!w) continue;
           if (w.lastTouchedSeq > opts.snapshotStartSeq) continue;
           if (!w.inFlight && w.pendingOps.length === 0) {
             w.confirmedDeleted = true;
@@ -1048,7 +1091,9 @@ export const useNoteTaker = (session: Session | null) => {
             const w = noteWrites.current.get(noteId);
             return Boolean(w && w.hasFailedEditorDraft);
           },
-          pruneMissing: canPrune,
+          preferSnapshotFolders: opts.preferSnapshotFolders,
+          confirmedMissingFolderIds: opts.confirmedMissingFolderIds,
+          confirmedMissingNoteIds: opts.confirmedMissingNoteIds,
           invalidContentNoteIds: invalidIdSet,
           isFolderTouchedAfterStart: folderId => {
             const fw = folderWrites.current.get(folderId);
@@ -1097,6 +1142,7 @@ export const useNoteTaker = (session: Session | null) => {
         setError(null);
         setLoading(true);
         const startSeq = ++mutationSeqRef.current;
+        const startConnGen = connectionGenRef.current;
         const loaded = await fetchNormalizedStore(user);
         if (cancelled || sessionGenRef.current !== gen) return;
 
@@ -1104,13 +1150,20 @@ export const useNoteTaker = (session: Session | null) => {
           await createQuickNotesFolder(user.id);
           if (cancelled || sessionGenRef.current !== gen) return;
           const reloadStartSeq = ++mutationSeqRef.current;
+          const reloadConnGen = connectionGenRef.current;
           const reloaded = await fetchNormalizedStore(user);
           if (!cancelled && sessionGenRef.current === gen) {
-            applyHydratedSnapshot(userId, reloaded, { pruneMissing: false, snapshotStartSeq: reloadStartSeq });
+            applyHydratedSnapshot(userId, reloaded, {
+              snapshotStartSeq: reloadStartSeq,
+              snapshotConnGen: reloadConnGen,
+            });
             hasHydratedOrderRef.current = true;
           }
         } else {
-          applyHydratedSnapshot(userId, loaded, { pruneMissing: false, snapshotStartSeq: startSeq });
+          applyHydratedSnapshot(userId, loaded, {
+            snapshotStartSeq: startSeq,
+            snapshotConnGen: startConnGen,
+          });
           hasHydratedOrderRef.current = true;
         }
       } catch (err) {
@@ -1364,20 +1417,85 @@ export const useNoteTaker = (session: Session | null) => {
             needsReconnectRefresh = false;
             const refreshConnGen = ++connectionGenRef.current;
             const snapshotStartSeq = ++mutationSeqRef.current;
-            void fetchNormalizedStore(user)
-              .then(reloaded => {
+            void (async () => {
+              try {
+                const reloaded = await fetchNormalizedStore(user);
                 if (!active || sessionGenRef.current !== gen || connectionGenRef.current !== refreshConnGen) return;
+
+                // Directly verify any ID absent from the paginated snapshot before pruning/tombstoning
+                // so offset pagination shifts during concurrent deletes can never falsely tombstone an untouched item.
+                const invalidSet = new Set(reloaded.invalidContentNoteIds);
+                const candidateMissingNoteIds: string[] = [];
+                const seenNoteIds = new Set<string>([
+                  ...Object.keys(storeRef.current.notesById),
+                  ...noteWrites.current.keys(),
+                ]);
+                for (const id of seenNoteIds) {
+                  if (Object.prototype.hasOwnProperty.call(reloaded.store.notesById, id)) continue;
+                  if (invalidSet.has(id)) continue;
+                  const w = noteWrites.current.get(id);
+                  if (w && (isNoteDeleted(w) || w.inFlight || w.pendingOps.length > 0 || w.lastTouchedSeq > snapshotStartSeq)) {
+                    continue;
+                  }
+                  candidateMissingNoteIds.push(id);
+                }
+
+                const candidateMissingFolderIds: string[] = [];
+                for (const id of Object.keys(storeRef.current.foldersById)) {
+                  if (Object.prototype.hasOwnProperty.call(reloaded.store.foldersById, id)) continue;
+                  if (deletedFoldersRef.current.has(id)) continue;
+                  const fw = folderWrites.current.get(id);
+                  if (fw && fw.pending > 0) continue;
+                  if ((folderTouchedSeqRef.current.get(id) ?? 0) > snapshotStartSeq) continue;
+                  candidateMissingFolderIds.push(id);
+                }
+
+                const [existingNoteIds, existingFolderIds] = await Promise.all([
+                  candidateMissingNoteIds.length > 0
+                    ? fetchExistingIdsByIds('notes', candidateMissingNoteIds)
+                    : Promise.resolve(new Set<string>()),
+                  candidateMissingFolderIds.length > 0
+                    ? fetchExistingIdsByIds('folders', candidateMissingFolderIds)
+                    : Promise.resolve(new Set<string>()),
+                ]);
+                if (!active || sessionGenRef.current !== gen || connectionGenRef.current !== refreshConnGen) return;
+
+                const confirmedMissingNoteIds = new Set<string>();
+                if (existingNoteIds !== null) {
+                  for (const id of candidateMissingNoteIds) {
+                    if (!existingNoteIds.has(id)) {
+                      confirmedMissingNoteIds.add(id);
+                    } else {
+                      // Survived on server despite offset shift during snapshot pagination; hydrate fresh content.
+                      void hydrateNoteFromServer(id, userId);
+                    }
+                  }
+                }
+
+                const confirmedMissingFolderIds = new Set<string>();
+                if (existingFolderIds !== null) {
+                  for (const id of candidateMissingFolderIds) {
+                    if (!existingFolderIds.has(id)) {
+                      confirmedMissingFolderIds.add(id);
+                    } else {
+                      void hydrateFolderFromServer(id, userId);
+                    }
+                  }
+                }
+
                 applyHydratedSnapshot(userId, reloaded, {
-                  pruneMissing: true,
                   snapshotStartSeq,
                   snapshotConnGen: refreshConnGen,
+                  preferSnapshotFolders: true,
+                  confirmedMissingFolderIds,
+                  confirmedMissingNoteIds,
                 });
-              })
-              .catch(err => {
+              } catch (err) {
                 if (active && sessionGenRef.current === gen && connectionGenRef.current === refreshConnGen) {
                   console.error('Failed to refresh notes after Realtime reconnect:', err);
                 }
-              });
+              }
+            })();
           }
           hasSubscribedOnce = true;
         }
@@ -1459,28 +1577,64 @@ export const useNoteTaker = (session: Session | null) => {
       const { error: folderError } = await supabase.from('folders').delete().eq('id', folderId);
       if (sessionGenRef.current !== gen) return null;
       if (!folderError) {
-        // Confirm exact cascade vs surviving moved notes via server lookup by ID.
+        // Confirm exact cascade vs surviving moved notes via complete chunked server lookup by ID.
         if (affectedNoteIds.length > 0) {
           try {
-            const { data: survivorsData, error: survivorsErr } = await supabase
-              .from('notes')
-              .select('*')
-              .in('id', affectedNoteIds);
-            if (sessionGenRef.current !== gen) return null;
-            if (!survivorsErr) {
-              const survivorsById = new Map<string, Note>();
+            const lookupConnGen = connectionGenRef.current;
+            const existingSurvivorIds = new Set<string>();
+            const validSurvivorsById = new Map<string, Note>();
+            let lookupComplete = true;
+
+            for (let i = 0; i < affectedNoteIds.length; i += ID_LOOKUP_CHUNK_SIZE) {
+              const chunk = affectedNoteIds.slice(i, i + ID_LOOKUP_CHUNK_SIZE);
+              const { data: survivorsData, error: survivorsErr } = await supabase
+                .from('notes')
+                .select('*')
+                .in('id', chunk);
+              if (sessionGenRef.current !== gen) return null;
+              if (survivorsErr) {
+                lookupComplete = false;
+                break;
+              }
               for (const raw of Array.isArray(survivorsData) ? survivorsData : []) {
+                if (raw && typeof (raw as { id?: unknown }).id === 'string') {
+                  existingSurvivorIds.add((raw as { id: string }).id);
+                }
                 const normalized = normalizeNoteRow(raw);
                 if (normalized && normalized.contentStatus === 'valid') {
-                  survivorsById.set(normalized.note.id, normalized.note);
+                  validSurvivorsById.set(normalized.note.id, normalized.note);
                 }
               }
+            }
+
+            if (lookupComplete && sessionGenRef.current === gen) {
               for (const noteId of affectedNoteIds) {
                 const w = getNoteWrite(noteId);
-                const survivor = survivorsById.get(noteId);
-                if (survivor) {
+                // Never resurrect a note that was deleted after the survivor lookup began.
+                if (isNoteDeleted(w)) continue;
+
+                if (existingSurvivorIds.has(noteId)) {
+                  const survivor = validSurvivorsById.get(noteId);
+                  if (!survivor) {
+                    // Note exists on server (moved before cascade) but content came back malformed; never tombstone.
+                    if (!w.baseRow) {
+                      w.contentInvalid = true;
+                    }
+                    void hydrateNoteFromServer(noteId, owner);
+                    continue;
+                  }
+                  if (w.serverUpdatedAt && compareNoteRevision(survivor.updated_at, w.serverUpdatedAt) < 0) {
+                    continue;
+                  }
                   w.lastTouchedSeq = ++mutationSeqRef.current;
                   recordObservedRev(w, survivor.updated_at);
+                  w.contentInvalid = false;
+                  if (
+                    connectionGenRef.current === lookupConnGen &&
+                    (!w.maxObservedRev || compareNoteRevision(survivor.updated_at, w.maxObservedRev) >= 0)
+                  ) {
+                    w.contentUnverified = false;
+                  }
                   if (!w.inFlight && w.pendingOps.length === 0) {
                     const isNewerOrEqual =
                       !w.serverUpdatedAt || compareNoteRevision(survivor.updated_at, w.serverUpdatedAt) >= 0;
@@ -1591,7 +1745,7 @@ export const useNoteTaker = (session: Session | null) => {
       }
       return toFriendlyActionError(err, 'delete that notebook');
     }
-  }, [userId, getNoteWrite, hydrateFolderFromServer, touchFolderSeq, updateStoreForOwner]);
+  }, [userId, getNoteWrite, hydrateFolderFromServer, hydrateNoteFromServer, touchFolderSeq, updateStoreForOwner]);
 
   const updateFolder = useCallback(
     async (folderId: string, updates: Partial<Pick<Folder, 'name' | 'color_index'>>): Promise<string | null> => {

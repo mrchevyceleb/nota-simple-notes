@@ -14,6 +14,14 @@ import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '.
 
 export type EditorField = 'title' | 'content' | 'paper_style' | 'paper_color' | 'font_size';
 
+const EDITOR_FIELDS: ReadonlyArray<EditorField> = [
+  'title',
+  'content',
+  'paper_style',
+  'paper_color',
+  'font_size',
+];
+
 export interface NoteEditMeta {
   dirtyFields: EditorField[];
   baseRow: Note;
@@ -305,7 +313,19 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
   const lastSeenNotePropRef = useRef<Note>(note);
   const lastServerUpdatedAtRef = useRef<string>(note.updated_at);
   const editorBaseRowRef = useRef<Note>({ ...note, content: migratedContent });
-  const dirtyFieldsRef = useRef<Set<EditorField>>(new Set());
+  const dirtyFieldVersionsRef = useRef<Map<EditorField, number>>(
+    (() => {
+      const initial = new Map<EditorField, number>();
+      if (initialDraftRecovery.recovered) {
+        for (const field of EDITOR_FIELDS) {
+          if (canonicalStringify(initialDraftRecovery.note[field]) !== canonicalStringify(editorBaseRowRef.current[field])) {
+            initial.set(field, 1);
+          }
+        }
+      }
+      return initial;
+    })()
+  );
   const baseServerFingerprintRef = useRef<string>(initialDraftRecovery.baseFp);
   const pendingLocalFingerprintsRef = useRef<string[]>([]);
   const clearCancelBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -321,7 +341,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
 
   const mountedRef = useRef(true);
   const draftRef = useRef<Note>(currentNote);
-  const dirtyVersionRef = useRef(0);
+  const dirtyVersionRef = useRef(initialDraftRecovery.recovered ? 1 : 0);
   const savedVersionRef = useRef(0);
   const inFlightSaveRef = useRef<{ version: number; promise: Promise<boolean> } | null>(null);
 
@@ -339,12 +359,13 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
       ];
       let ok = false;
       const baseRowSnapshot = editorBaseRowRef.current;
-      const dirtySnapshot: EditorField[] =
-        dirtyFieldsRef.current.size > 0
-          ? Array.from(dirtyFieldsRef.current)
-          : (['title', 'content', 'paper_style', 'paper_color', 'font_size'] as EditorField[]).filter(
-              field => JSON.stringify(noteToSave[field]) !== JSON.stringify(baseRowSnapshot[field])
-            );
+      const dirtySet = new Set<EditorField>(dirtyFieldVersionsRef.current.keys());
+      for (const field of EDITOR_FIELDS) {
+        if (canonicalStringify(noteToSave[field]) !== canonicalStringify(baseRowSnapshot[field])) {
+          dirtySet.add(field);
+        }
+      }
+      const dirtySnapshot: EditorField[] = Array.from(dirtySet);
       try {
         ok = await onUpdateNoteRef.current(noteToSave, {
           dirtyFields: dirtySnapshot,
@@ -367,10 +388,13 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
         const nextBase: Record<string, unknown> = { ...editorBaseRowRef.current };
         for (const field of dirtySnapshot) {
           nextBase[field] = noteToSave[field];
+          const fieldVersion = dirtyFieldVersionsRef.current.get(field);
+          if (fieldVersion === undefined || fieldVersion <= version) {
+            dirtyFieldVersionsRef.current.delete(field);
+          }
         }
         editorBaseRowRef.current = nextBase as unknown as Note;
-        if (savedVersionRef.current >= dirtyVersionRef.current) {
-          dirtyFieldsRef.current.clear();
+        if (savedVersionRef.current >= dirtyVersionRef.current && dirtyFieldVersionsRef.current.size === 0) {
           baseServerFingerprintRef.current = saveFp;
           clearStoredDraftIfMatching(noteToSave.id, saveFp);
           if (mountedRef.current) {
@@ -398,8 +422,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
   // Immediately persist any recovered local draft on mount
   useEffect(() => {
     if (!initialDraftRecovery.recovered) return;
-    dirtyVersionRef.current += 1;
-    const version = dirtyVersionRef.current;
+    const version = Math.max(dirtyVersionRef.current, 1);
+    dirtyVersionRef.current = version;
     draftRef.current = initialDraftRecovery.note;
     void persistNote(initialDraftRecovery.note, version);
   }, [initialDraftRecovery, persistNote]);
@@ -516,7 +540,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
 
     lastServerUpdatedAtRef.current = note.updated_at;
     editorBaseRowRef.current = incomingNote;
-    dirtyFieldsRef.current.clear();
+    dirtyFieldVersionsRef.current.clear();
     baseServerFingerprintRef.current = incomingFp;
     const prevDrawings = (draftRef.current.content as CanvasBlock[]).filter(b => b.type === 'canvas-drawing');
     const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
@@ -534,15 +558,15 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
     dirtyVersionRef.current += 1;
     const version = dirtyVersionRef.current;
     if (changedField) {
-      dirtyFieldsRef.current.add(changedField);
+      dirtyFieldVersionsRef.current.set(changedField, version);
     }
     setSaveStatus(prev => (prev === 'saving' ? prev : 'saving'));
     setCurrentNote(prev => {
       const updatedNote = updater(prev);
       if (!changedField) {
-        for (const field of ['title', 'content', 'paper_style', 'paper_color', 'font_size'] as EditorField[]) {
+        for (const field of EDITOR_FIELDS) {
           if (updatedNote[field] !== prev[field]) {
-            dirtyFieldsRef.current.add(field);
+            dirtyFieldVersionsRef.current.set(field, version);
           }
         }
       }
@@ -584,7 +608,14 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, folders = [],
     lastSeenNotePropRef.current = note;
     lastServerUpdatedAtRef.current = note.updated_at;
     editorBaseRowRef.current = { ...note, content: migratedContent };
-    dirtyFieldsRef.current.clear();
+    dirtyFieldVersionsRef.current.clear();
+    if (initialDraftRecovery.recovered) {
+      for (const field of EDITOR_FIELDS) {
+        if (canonicalStringify(initialDraftRecovery.note[field]) !== canonicalStringify(editorBaseRowRef.current[field])) {
+          dirtyFieldVersionsRef.current.set(field, Math.max(dirtyVersionRef.current, 1));
+        }
+      }
+    }
     pendingLocalFingerprintsRef.current = [];
   }, [note.id]);
 

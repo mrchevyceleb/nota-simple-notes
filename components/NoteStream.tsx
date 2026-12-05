@@ -215,6 +215,9 @@ const NoteStream: React.FC<NoteStreamProps> = ({
     const orderedNotesRef = useRef<NoteWithFolder[]>([]);
     orderedNotesRef.current = [...pinnedNotes, ...otherNotes];
 
+    const activeFolderIdRef = useRef(activeFolderId);
+    activeFolderIdRef.current = activeFolderId;
+
     const pendingMoveFocusRef = useRef<{
         noteId: string;
         nextNoteId: string | null;
@@ -222,19 +225,34 @@ const NoteStream: React.FC<NoteStreamProps> = ({
         outcome: 'pending' | 'succeeded' | 'failed';
         leavesCurrentView: boolean;
     } | null>(null);
+    const moveFocusTimeoutRef = useRef<number | null>(null);
+
+    const cancelPendingMoveFocus = useCallback(() => {
+        pendingMoveFocusRef.current = null;
+        if (moveFocusTimeoutRef.current !== null) {
+            window.clearTimeout(moveFocusTimeoutRef.current);
+            moveFocusTimeoutRef.current = null;
+        }
+    }, []);
+
+    // Switching notebooks invalidates any in-flight move focus restoration from the previous view.
+    useEffect(() => {
+        cancelPendingMoveFocus();
+        return cancelPendingMoveFocus;
+    }, [activeFolderId, cancelPendingMoveFocus]);
 
     const tryRestoreMoveFocus = useCallback(() => {
         const pending = pendingMoveFocusRef.current;
         if (!pending || pending.outcome === 'pending') return;
 
         // If user switched folders or already moved focus intentionally onto another control, do not steal focus.
-        if (pending.originActiveFolderId !== activeFolderId) {
-            pendingMoveFocusRef.current = null;
+        if (pending.originActiveFolderId !== activeFolderIdRef.current) {
+            cancelPendingMoveFocus();
             return;
         }
         const activeEl = document.activeElement;
         if (activeEl && activeEl !== document.body && activeEl !== document.documentElement) {
-            pendingMoveFocusRef.current = null;
+            cancelPendingMoveFocus();
             return;
         }
 
@@ -244,7 +262,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
         if (pending.outcome === 'failed' || !pending.leavesCurrentView) {
             const sameCard = document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(pending.noteId)}"]`);
             if (isVisibleTrigger(sameCard)) {
-                pendingMoveFocusRef.current = null;
+                cancelPendingMoveFocus();
                 sameCard.focus();
                 return;
             }
@@ -253,7 +271,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
             return;
         }
 
-        pendingMoveFocusRef.current = null;
+        cancelPendingMoveFocus();
         const preferredTrigger = pending.nextNoteId
             ? document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(pending.nextNoteId)}"]`)
             : null;
@@ -269,23 +287,25 @@ const NoteStream: React.FC<NoteStreamProps> = ({
         } else {
             notesHeadingRef.current?.focus();
         }
-    }, [activeFolderId]);
+    }, [cancelPendingMoveFocus]);
 
     useEffect(() => {
         tryRestoreMoveFocus();
-    }, [notes, activeFolderId, tryRestoreMoveFocus]);
+    }, [notes, tryRestoreMoveFocus]);
 
     const handleMoveNoteFromCard = useCallback(
         async (noteId: string, sourceFolderId: string | null, destinationFolderId: string): Promise<boolean> => {
-            const leavesCurrentView = activeFolderId !== 'all' && destinationFolderId !== activeFolderId;
+            const originActiveFolderId = activeFolderIdRef.current;
+            const leavesCurrentView = originActiveFolderId !== 'all' && destinationFolderId !== originActiveFolderId;
             const orderedNotes = orderedNotesRef.current;
             const idx = orderedNotes.findIndex(n => n.id === noteId);
             const nextNote = idx >= 0 ? (orderedNotes[idx + 1] ?? orderedNotes[idx - 1] ?? null) : null;
 
+            cancelPendingMoveFocus();
             const requestState = {
                 noteId,
                 nextNoteId: nextNote?.id ?? null,
-                originActiveFolderId: activeFolderId,
+                originActiveFolderId,
                 outcome: 'pending' as 'pending' | 'succeeded' | 'failed',
                 leavesCurrentView,
             };
@@ -293,21 +313,33 @@ const NoteStream: React.FC<NoteStreamProps> = ({
 
             const moved = Boolean(await onMoveNote(noteId, sourceFolderId, destinationFolderId));
 
-            if (pendingMoveFocusRef.current !== requestState) {
+            if (
+                pendingMoveFocusRef.current !== requestState ||
+                activeFolderIdRef.current !== requestState.originActiveFolderId
+            ) {
                 return moved;
             }
             requestState.outcome = moved ? 'succeeded' : 'failed';
 
             window.requestAnimationFrame(() => {
-                if (pendingMoveFocusRef.current === requestState) {
+                if (
+                    pendingMoveFocusRef.current === requestState &&
+                    activeFolderIdRef.current === requestState.originActiveFolderId
+                ) {
                     tryRestoreMoveFocus();
                 }
             });
 
             // If a failed move's card never returned (e.g. note was deleted remotely), fall back cleanly to heading.
             if (!moved && leavesCurrentView) {
-                window.setTimeout(() => {
-                    if (pendingMoveFocusRef.current !== requestState) return;
+                moveFocusTimeoutRef.current = window.setTimeout(() => {
+                    moveFocusTimeoutRef.current = null;
+                    if (
+                        pendingMoveFocusRef.current !== requestState ||
+                        activeFolderIdRef.current !== requestState.originActiveFolderId
+                    ) {
+                        return;
+                    }
                     const sameCard = document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(noteId)}"]`);
                     if (sameCard && sameCard.isConnected && sameCard.offsetParent !== null) {
                         tryRestoreMoveFocus();
@@ -316,7 +348,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                     const activeEl = document.activeElement;
                     const focusIsFree = !activeEl || activeEl === document.body || activeEl === document.documentElement;
                     pendingMoveFocusRef.current = null;
-                    if (focusIsFree && requestState.originActiveFolderId === activeFolderId) {
+                    if (focusIsFree && requestState.originActiveFolderId === activeFolderIdRef.current) {
                         notesHeadingRef.current?.focus();
                     }
                 }, 1500);
@@ -324,7 +356,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
 
             return moved;
         },
-        [activeFolderId, onMoveNote, tryRestoreMoveFocus]
+        [cancelPendingMoveFocus, onMoveNote, tryRestoreMoveFocus]
     );
 
     const activeFolderIndex = folders.findIndex(f => f.id === activeFolderId);
