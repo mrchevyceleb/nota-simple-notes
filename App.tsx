@@ -377,6 +377,50 @@ const App: React.FC = () => {
   );
 };
 
+const EditorErrorFallback: React.FC<{
+  title: string;
+  onBack: () => void;
+  onRetry: () => void;
+}> = ({ title, onBack, onRetry }) => {
+  const backBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    backBtnRef.current?.focus();
+  }, []);
+
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      className="flex items-center justify-center h-[100dvh] w-full nota-ambient-bg px-6"
+    >
+      <div className="max-w-md w-full nota-sheet-surface rounded-3xl p-8 space-y-4 text-center">
+        <h1 className="font-display text-2xl font-bold text-coral">Couldn&apos;t display this note</h1>
+        <p className="text-sm text-charcoal/80 dark:text-text-dark/80 leading-relaxed">
+          Something went wrong while opening &ldquo;{title || 'Untitled Note'}&rdquo;. Your other notes are safe.
+        </p>
+        <div className="flex gap-3 pt-2">
+          <button
+            ref={backBtnRef}
+            type="button"
+            onClick={onBack}
+            className="flex-1 nota-keycap-secondary min-h-[46px] px-4 py-2.5 font-semibold rounded-xl cursor-pointer"
+          >
+            Back to Notes
+          </button>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="flex-1 nota-keycap-primary min-h-[46px] px-4 py-2.5 font-semibold rounded-xl cursor-pointer"
+          >
+            Try Again
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 interface NotaAppProps {
   session: Session;
   onToast: (message: string, type?: Toast['type']) => void;
@@ -415,6 +459,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
   const initialUrlChecked = useRef(false);
   const initialActionChecked = useRef(false);
   const streamEdgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
+  const returnFocusNoteIdRef = useRef<string | null>(null);
   const [loadingMessageIndex, setLoadingMessageIndex] = useState(0);
 
   const LOADING_MESSAGES = [
@@ -554,6 +599,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
   }, [allNotes, activeFolderId, folders, debouncedSearchQuery, searchTextMap]);
 
   const handleSelectNote = useCallback((note: NoteWithFolder) => {
+    returnFocusNoteIdRef.current = note.id;
     setJustCreatedNoteId(null);
     setActiveNote(note);
     window.location.hash = `#/note/${note.id}`;
@@ -690,9 +736,20 @@ const NotaApp: React.FC<NotaAppProps> = ({
   }, [deleteFolder, onToast]);
 
   const handleBackFromEditor = useCallback(() => {
+    const returnNoteId = returnFocusNoteIdRef.current;
     setJustCreatedNoteId(null);
     setActiveNote(null);
     window.location.hash = '';
+    if (returnNoteId) {
+      window.requestAnimationFrame(() => {
+        const trigger = document.querySelector<HTMLElement>(
+          `[data-note-card-trigger="${CSS.escape(returnNoteId)}"]`
+        );
+        if (trigger && trigger.isConnected && trigger.offsetParent !== null) {
+          trigger.focus();
+        }
+      });
+    }
   }, []);
 
   if (loading) {
@@ -735,30 +792,11 @@ const NotaApp: React.FC<NotaAppProps> = ({
         <ErrorBoundary
           resetKey={`${activeNote.id}:${activeNote.updated_at}`}
           fallback={({ reset }) => (
-            <div className="flex items-center justify-center h-[100dvh] w-full nota-ambient-bg px-6">
-              <div className="max-w-md w-full nota-sheet-surface rounded-3xl p-8 space-y-4 text-center">
-                <h1 className="font-display text-2xl font-bold text-coral">Couldn&apos;t display this note</h1>
-                <p className="text-sm text-charcoal/80 dark:text-text-dark/80 leading-relaxed">
-                  Something went wrong while opening &ldquo;{activeNote.title || 'Untitled Note'}&rdquo;. Your other notes are safe.
-                </p>
-                <div className="flex gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={handleBackFromEditor}
-                    className="flex-1 nota-keycap-secondary min-h-[46px] px-4 py-2.5 font-semibold rounded-xl cursor-pointer"
-                  >
-                    Back to Notes
-                  </button>
-                  <button
-                    type="button"
-                    onClick={reset}
-                    className="flex-1 nota-keycap-primary min-h-[46px] px-4 py-2.5 font-semibold rounded-xl cursor-pointer"
-                  >
-                    Try Again
-                  </button>
-                </div>
-              </div>
-            </div>
+            <EditorErrorFallback
+              title={activeNote.title}
+              onBack={handleBackFromEditor}
+              onRetry={reset}
+            />
           )}
         >
           <NoteEditor 

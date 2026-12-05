@@ -216,6 +216,14 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
   };
 };
 
+const sanitizeEditorBlocks = (raw: unknown): CanvasBlock[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (block): block is CanvasBlock =>
+      Boolean(block && typeof block === 'object' && typeof (block as { type?: unknown }).type === 'string')
+  );
+};
+
 const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote }) => {
   const [theme] = useTheme();
   const migratedContent = useMemo(() => {
@@ -224,11 +232,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         console.warn('Invalid note content, creating default');
         return defaultCanvasBlock();
       }
-      if (isLegacyContent(note.content)) {
+      const validBlocks = sanitizeEditorBlocks(note.content);
+      if (isLegacyContent(validBlocks as unknown as Note['content'])) {
         console.log('Migrating legacy note to canvas format...');
-        return migrateLegacyToCanvas(note.content, getDefaultCanvasWidth());
+        return migrateLegacyToCanvas(validBlocks as unknown as import('../types').ContentBlock[], getDefaultCanvasWidth());
       }
-      return note.content as CanvasBlock[];
+      return validBlocks;
     } catch (error) {
       console.error('Error migrating note:', error);
       return defaultCanvasBlock();
@@ -260,7 +269,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
           paper_style: stored.paper_style,
           paper_color: stored.paper_color,
           font_size: stored.font_size,
-          content: stored.content,
+          content: sanitizeEditorBlocks(stored.content),
         },
         recovered: true,
         baseFp: stored.baseFingerprint,
@@ -451,11 +460,11 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     }
 
     const safeIncomingContent = Array.isArray(note.content)
-      ? note.content
-      : draftRef.current.content;
-    const newContent = isLegacyContent(safeIncomingContent)
-      ? migrateLegacyToCanvas(safeIncomingContent, getDefaultCanvasWidth())
-      : (Array.isArray(safeIncomingContent) ? safeIncomingContent : []) as CanvasBlock[];
+      ? sanitizeEditorBlocks(note.content)
+      : sanitizeEditorBlocks(draftRef.current.content);
+    const newContent = isLegacyContent(safeIncomingContent as unknown as Note['content'])
+      ? migrateLegacyToCanvas(safeIncomingContent as unknown as import('../types').ContentBlock[], getDefaultCanvasWidth())
+      : safeIncomingContent;
     const incomingNote = { ...note, content: newContent };
     const incomingFp = noteFingerprint(incomingNote);
     const draftFp = noteFingerprint(draftRef.current);
@@ -499,7 +508,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
 
     lastServerUpdatedAtRef.current = note.updated_at;
     baseServerFingerprintRef.current = incomingFp;
-    const prevDrawings = (Array.isArray(draftRef.current.content) ? draftRef.current.content as CanvasBlock[] : []).filter(b => b.type === 'canvas-drawing');
+    const prevDrawings = sanitizeEditorBlocks(draftRef.current.content).filter(b => b.type === 'canvas-drawing');
     const nextDrawings = newContent.filter(b => b.type === 'canvas-drawing');
     if (canonicalStringify(prevDrawings) !== canonicalStringify(nextDrawings)) {
       drawingUndoStackRef.current = [];
@@ -509,7 +518,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     setCurrentNote(incomingNote);
   }, [note, isInteracting, saveStatus]);
 
-  const canvasBlocks = (Array.isArray(currentNote.content) ? currentNote.content : []) as CanvasBlock[];
+  const canvasBlocks = useMemo(() => sanitizeEditorBlocks(currentNote.content), [currentNote.content]);
 
   const updateNote = useCallback((updater: (prev: Note) => Note) => {
     dirtyVersionRef.current += 1;

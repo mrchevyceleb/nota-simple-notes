@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Folder, Note, PaperStyle, CanvasTextBlock } from '../types';
+import { Folder, Note, PaperStyle, CanvasTextBlock, ContentBlock, CanvasBlock } from '../types';
 import { supabase } from '../supabaseClient';
 import { Session, User, RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 
@@ -9,30 +9,41 @@ type FolderRow = Omit<Folder, 'notes'>;
 type FolderValues = Pick<FolderRow, 'name' | 'color_index'>;
 type FolderWrites = { pending: number; failed: boolean; seq: number; remoteSeq: number; batchRemoteSeq: number; baseline: FolderValues | null };
 type NotePatch = Partial<Note> & { id: string };
+type PendingMetaOp = {
+  updates: Partial<Pick<Note, 'folder_id' | 'is_pinned'>>;
+  resolve: (errorMessage: string | null) => void;
+  errorMessage: string;
+};
 type NoteWriteState = {
   inFlight: boolean;
   queued: Note | null;
+  queuedMeta: PendingMetaOp[];
   deleted: boolean;
+  confirmedDeleted: boolean;
   serverUpdatedAt: string;
   baseRow: Note | null;
+  draftBaseRow: Note | null;
   bufferedPatches: NotePatch[];
-  bufferedOverflow: boolean;
-  pendingMetaOps: number;
-  metaFailed: boolean;
-  metaBaseline: Note | null;
-  hasUnappliedCommit: boolean;
-  hasFailedDraft: boolean;
-  hydrating: boolean;
+  needsFullHydration: boolean;
   hydrationSeq: number;
   waiters: Array<(ok: boolean) => void>;
 };
 
 const VALID_PAPER_STYLES = new Set<string>(Object.values(PaperStyle));
+const MAX_BUFFERED_PATCHES = 64;
+
+const sanitizeContentBlocks = (raw: unknown): Note['content'] => {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (block): block is ContentBlock | CanvasBlock =>
+      Boolean(block && typeof block === 'object' && typeof (block as { type?: unknown }).type === 'string')
+  ) as Note['content'];
+};
 
 const normalizeNote = (note: Note): Note => ({
   ...note,
   title: typeof note.title === 'string' ? note.title : '',
-  content: Array.isArray(note.content) ? note.content : [],
+  content: sanitizeContentBlocks(note.content),
 });
 
 const extractNotePatch = (raw: Record<string, unknown> | undefined): NotePatch | null => {
@@ -40,7 +51,7 @@ const extractNotePatch = (raw: Record<string, unknown> | undefined): NotePatch |
   const patch: NotePatch = { id: raw.id };
   if (typeof raw.folder_id === 'string' && raw.folder_id) patch.folder_id = raw.folder_id;
   if (typeof raw.title === 'string') patch.title = raw.title;
-  if (Array.isArray(raw.content)) patch.content = raw.content as Note['content'];
+  if (Array.isArray(raw.content)) patch.content = sanitizeContentBlocks(raw.content);
   if (typeof raw.paper_style === 'string' && VALID_PAPER_STYLES.has(raw.paper_style)) {
     patch.paper_style = raw.paper_style as PaperStyle;
   }
@@ -125,11 +136,15 @@ const compareNoteRevision = (a: string | undefined, b: string | undefined): numb
   return 0;
 };
 
-const MAX_BUFFERED_PATCHES = 64;
+const maxRevision = (a: string | undefined, b: string | undefined): string => {
+  if (!a) return b ?? '';
+  if (!b) return a;
+  return compareNoteRevision(a, b) >= 0 ? a : b;
+};
 
 const bufferNotePatch = (w: NoteWriteState, incoming: NotePatch): void => {
   if (w.bufferedPatches.length >= MAX_BUFFERED_PATCHES) {
-    w.bufferedOverflow = true;
+    w.needsFullHydration = true;
     return;
   }
   w.bufferedPatches.push(incoming);
@@ -154,50 +169,46 @@ const applyPatchesAfterRevision = (
 const UNIQUE_VIOLATION = '23505';
 
 const createQuickNotesFolder = async (userId: string) => {
-    const { error } = await supabase.from('folders').insert({ name: 'Quick Notes', user_id: userId });
-    if (error && error.code !== UNIQUE_VIOLATION) throw error;
+  const { error } = await supabase.from('folders').insert({ name: 'Quick Notes', user_id: userId });
+  if (error && error.code !== UNIQUE_VIOLATION) throw error;
 };
 
 const getFoldersWithNotes = async (user: User): Promise<Folder[]> => {
-    // Parallelize fetching for performance
-    const [foldersResult, notesResult] = await Promise.all([
-        supabase.from('folders').select('*').eq('user_id', user.id),
-        supabase.from('notes').select('*').eq('user_id', user.id).order('updated_at', { ascending: false })
-    ]);
+  const [foldersResult, notesResult] = await Promise.all([
+    supabase.from('folders').select('*').eq('user_id', user.id),
+    supabase.from('notes').select('*').eq('user_id', user.id).order('updated_at', { ascending: false }),
+  ]);
 
-    const { data: foldersData, error: foldersError } = foldersResult;
-    const { data: notesData, error: notesError } = notesResult;
+  const { data: foldersData, error: foldersError } = foldersResult;
+  const { data: notesData, error: notesError } = notesResult;
 
-    if (foldersError) throw foldersError;
-    if (notesError) throw notesError;
+  if (foldersError) throw foldersError;
+  if (notesError) throw notesError;
 
-    const notes = (notesData as unknown as Note[]).map(normalizeNote);
-    const folders: Folder[] = (foldersData as unknown as FolderRow[]).map(f => ({
-        ...f,
-        notes: notes.filter(n => n.folder_id === f.id),
-    }));
-    
-    // Apply local storage order if it exists
-    try {
-        const savedOrder = localStorage.getItem(FOLDER_ORDER_KEY);
-        if (savedOrder) {
-            const orderedIds = JSON.parse(savedOrder) as string[];
-            return folders.sort((a, b) => {
-                const indexA = orderedIds.indexOf(a.id);
-                const indexB = orderedIds.indexOf(b.id);
-                // If a folder isn't in the saved order, put it at the end
-                if (indexA === -1) return 1;
-                if (indexB === -1) return -1;
-                return indexA - indexB;
-            });
-        }
-    } catch (e) {
-        console.error("Failed to parse folder order from localStorage", e);
+  const notes = (notesData as unknown as Note[]).map(normalizeNote);
+  const folders: Folder[] = (foldersData as unknown as FolderRow[]).map(f => ({
+    ...f,
+    notes: notes.filter(n => n.folder_id === f.id),
+  }));
+
+  try {
+    const savedOrder = localStorage.getItem(FOLDER_ORDER_KEY);
+    if (savedOrder) {
+      const orderedIds = JSON.parse(savedOrder) as string[];
+      return folders.sort((a, b) => {
+        const indexA = orderedIds.indexOf(a.id);
+        const indexB = orderedIds.indexOf(b.id);
+        if (indexA === -1) return 1;
+        if (indexB === -1) return -1;
+        return indexA - indexB;
+      });
     }
-    
-    return folders.sort((a,b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-};
+  } catch (e) {
+    console.error('Failed to parse folder order from localStorage', e);
+  }
 
+  return folders.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+};
 
 export const useNoteTaker = (session: Session | null) => {
   const [folders, setFolders] = useState<Folder[]>([]);
@@ -221,17 +232,14 @@ export const useNoteTaker = (session: Session | null) => {
       state = {
         inFlight: false,
         queued: null,
+        queuedMeta: [],
         deleted: false,
+        confirmedDeleted: false,
         serverUpdatedAt: '',
         baseRow: null,
+        draftBaseRow: null,
         bufferedPatches: [],
-        bufferedOverflow: false,
-        pendingMetaOps: 0,
-        metaFailed: false,
-        metaBaseline: null,
-        hasUnappliedCommit: false,
-        hasFailedDraft: false,
-        hydrating: false,
+        needsFullHydration: false,
         hydrationSeq: 0,
         waiters: [],
       };
@@ -263,53 +271,6 @@ export const useNoteTaker = (session: Session | null) => {
     });
   }, []);
 
-  const collectPendingNotesForFolder = useCallback((folderId: string, currentFolders: Folder[]): Note[] => {
-    const presentNoteIds = new Set(currentFolders.flatMap(f => f.notes).map(n => n.id));
-    const pendingNotes: Note[] = [];
-    for (const w of noteWrites.current.values()) {
-      if (
-        !w.deleted &&
-        w.baseRow &&
-        w.baseRow.folder_id === folderId &&
-        isCompleteNote(w.baseRow) &&
-        !presentNoteIds.has(w.baseRow.id)
-      ) {
-        pendingNotes.push(normalizeNote(w.baseRow));
-      }
-    }
-    pendingNotes.sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
-    return pendingNotes;
-  }, []);
-
-  const hydrateFolderFromServer = useCallback(async (folderId: string, expectedUserId: string) => {
-    if (!folderId || deletedFolderIds.current.has(folderId) || inFlightFolderHydrations.current.has(folderId)) return;
-    inFlightFolderHydrations.current.add(folderId);
-    try {
-      const { data, error } = await supabase
-        .from('folders')
-        .select('*')
-        .eq('id', folderId)
-        .maybeSingle();
-      if (error || !data || activeUserIdRef.current !== expectedUserId || deletedFolderIds.current.has(folderId)) return;
-      const folderRow = data as unknown as FolderRow;
-      setFolders(currentFolders => {
-        if (deletedFolderIds.current.has(folderRow.id) || currentFolders.some(f => f.id === folderRow.id)) {
-          return currentFolders;
-        }
-        const newFolder: Folder = { ...folderRow, notes: collectPendingNotesForFolder(folderRow.id, currentFolders) };
-        const updatedFolders = [newFolder, ...currentFolders];
-        try {
-          localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
-        } catch {}
-        return updatedFolders;
-      });
-    } catch (err) {
-      console.error('Failed to hydrate folder:', err);
-    } finally {
-      inFlightFolderHydrations.current.delete(folderId);
-    }
-  }, [collectPendingNotesForFolder]);
-
   const restoreConfirmedMetadata = useCallback((noteId: string, confirmed: Note) => {
     setFolders(currentFolders => {
       let targetNote: Note | undefined;
@@ -339,11 +300,82 @@ export const useNoteTaker = (session: Session | null) => {
     });
   }, []);
 
+  const insertFolderWithPendingNotes = useCallback((folderRow: FolderRow, currentFolders: Folder[]): Folder[] => {
+    if (deletedFolderIds.current.has(folderRow.id) || currentFolders.some(f => f.id === folderRow.id)) {
+      return currentFolders;
+    }
+
+    const relocatingIds = new Set<string>();
+    const folderNotes: Note[] = [];
+
+    // Relocate any existing note (including a failed draft) whose confirmed server folder is this newly loaded notebook.
+    const existingById = new Map<string, Note>();
+    for (const f of currentFolders) {
+      for (const n of f.notes) {
+        existingById.set(n.id, n);
+      }
+    }
+
+    for (const w of noteWrites.current.values()) {
+      if (w.deleted || !w.baseRow || w.baseRow.folder_id !== folderRow.id || !isCompleteNote(w.baseRow)) {
+        continue;
+      }
+      if (w.inFlight || w.queued || w.queuedMeta.length > 0) {
+        continue;
+      }
+      const existing = existingById.get(w.baseRow.id);
+      if (existing) {
+        relocatingIds.add(existing.id);
+        folderNotes.push(
+          w.draftBaseRow !== null
+            ? { ...existing, folder_id: folderRow.id, is_pinned: w.baseRow.is_pinned }
+            : normalizeNote(w.baseRow)
+        );
+      } else {
+        folderNotes.push(normalizeNote(w.baseRow));
+      }
+    }
+
+    folderNotes.sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
+
+    const cleanedFolders = relocatingIds.size > 0
+      ? currentFolders.map(f => ({
+          ...f,
+          notes: f.notes.filter(n => !relocatingIds.has(n.id)),
+        }))
+      : currentFolders;
+
+    const newFolder: Folder = { ...folderRow, notes: folderNotes };
+    const updatedFolders = [newFolder, ...cleanedFolders];
+    try {
+      localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
+    } catch {}
+    return updatedFolders;
+  }, []);
+
+  const hydrateFolderFromServer = useCallback(async (folderId: string, expectedUserId: string) => {
+    if (!folderId || deletedFolderIds.current.has(folderId) || inFlightFolderHydrations.current.has(folderId)) return;
+    inFlightFolderHydrations.current.add(folderId);
+    try {
+      const { data, error } = await supabase
+        .from('folders')
+        .select('*')
+        .eq('id', folderId)
+        .maybeSingle();
+      if (error || !data || activeUserIdRef.current !== expectedUserId || deletedFolderIds.current.has(folderId)) return;
+      const folderRow = data as unknown as FolderRow;
+      setFolders(currentFolders => insertFolderWithPendingNotes(folderRow, currentFolders));
+    } catch (err) {
+      console.error('Failed to hydrate folder:', err);
+    } finally {
+      inFlightFolderHydrations.current.delete(folderId);
+    }
+  }, [insertFolderWithPendingNotes]);
+
   const hydrateNoteFromServer = useCallback(async (noteId: string, expectedUserId: string) => {
     const w = getNoteWrite(noteId);
     if (w.deleted) return;
     const seq = ++w.hydrationSeq;
-    w.hydrating = true;
     try {
       const { data, error } = await supabase
         .from('notes')
@@ -353,10 +385,12 @@ export const useNoteTaker = (session: Session | null) => {
       if (error || activeUserIdRef.current !== expectedUserId) return;
       if (w.deleted || w.hydrationSeq !== seq) return;
       if (!data) {
-        if (!w.inFlight && !w.queued && w.pendingMetaOps === 0) {
-          w.hasFailedDraft = false;
+        if (!w.inFlight && !w.queued && w.queuedMeta.length === 0) {
+          w.deleted = true;
+          w.confirmedDeleted = true;
+          w.draftBaseRow = null;
           w.bufferedPatches = [];
-          w.bufferedOverflow = false;
+          w.needsFullHydration = false;
           setFolders(curr => curr.map(f => ({
             ...f,
             notes: f.notes.filter(n => n.id !== noteId),
@@ -365,71 +399,55 @@ export const useNoteTaker = (session: Session | null) => {
         return;
       }
       const fetched = normalizeNote(data as unknown as Note);
-      if (w.inFlight || w.queued || w.pendingMetaOps > 0) {
+      if (w.inFlight || w.queued || w.queuedMeta.length > 0) {
         bufferNotePatch(w, fetched);
         return;
       }
-      const hadOverflow = w.bufferedOverflow;
-      w.bufferedOverflow = false;
-      const hadUnappliedCommit = w.hasUnappliedCommit;
-      w.hasUnappliedCommit = false;
-      const hadMetaFailure = w.metaFailed;
-      w.metaFailed = false;
-      w.metaBaseline = null;
-      const pendingPatches = w.bufferedPatches;
-      w.bufferedPatches = [];
-
-      if (hadOverflow) {
-        // Overflow occurred while hydrating; schedule one follow-up hydration to guarantee completeness.
-        void hydrateNoteFromServer(noteId, expectedUserId);
+      const effectiveRev = maxRevision(w.serverUpdatedAt, w.baseRow?.updated_at);
+      if (!w.needsFullHydration && effectiveRev && compareNoteRevision(fetched.updated_at, effectiveRev) < 0) {
         return;
       }
-
-      const merged = applyPatchesAfterRevision(fetched, pendingPatches, fetched.updated_at);
-      const resolved = merged && isCompleteNote(merged) ? normalizeNote(merged) : fetched;
-      if (w.serverUpdatedAt && compareNoteRevision(resolved.updated_at, w.serverUpdatedAt) < 0) {
-        if (hadUnappliedCommit && w.baseRow && isCompleteNote(w.baseRow)) {
-          applyServerNote(w.baseRow, { allowInsert: true, force: true });
-        }
-        return;
-      }
-      w.serverUpdatedAt = resolved.updated_at;
-      w.baseRow = resolved;
-      if (w.hasFailedDraft) {
-        restoreConfirmedMetadata(noteId, resolved);
+      w.needsFullHydration = false;
+      w.serverUpdatedAt = fetched.updated_at;
+      w.baseRow = fetched;
+      if (w.draftBaseRow !== null) {
+        restoreConfirmedMetadata(noteId, fetched);
       } else {
-        applyServerNote(resolved, { allowInsert: true, force: hadUnappliedCommit || hadMetaFailure });
+        applyServerNote(fetched, { allowInsert: true, force: true });
       }
-      if (!foldersRef.current.some(f => f.id === resolved.folder_id)) {
-        void hydrateFolderFromServer(resolved.folder_id, expectedUserId);
+      if (!foldersRef.current.some(f => f.id === fetched.folder_id)) {
+        void hydrateFolderFromServer(fetched.folder_id, expectedUserId);
       }
     } catch (err) {
       console.error('Failed to hydrate note:', err);
-    } finally {
-      if (w.hydrationSeq === seq) {
-        w.hydrating = false;
-        if (!w.inFlight && !w.queued && w.pendingMetaOps === 0 && w.bufferedPatches.length > 0) {
-          w.bufferedPatches = [];
-          w.bufferedOverflow = false;
-        }
-      }
     }
   }, [getNoteWrite, applyServerNote, restoreConfirmedMetadata, hydrateFolderFromServer]);
 
   const applyIncomingNotePatch = useCallback((patch: NotePatch, expectedUserId: string) => {
     const w = getNoteWrite(patch.id);
     if (w.deleted) return;
-    if (w.inFlight || w.queued || w.pendingMetaOps > 0 || w.hydrating) {
+    if (w.inFlight || w.queued || w.queuedMeta.length > 0) {
       bufferNotePatch(w, patch);
       return;
     }
-    if (w.serverUpdatedAt && patch.updated_at && compareNoteRevision(patch.updated_at, w.serverUpdatedAt) < 0) {
-      return;
-    }
+
     const existingInState = foldersRef.current.flatMap(f => f.notes).find(n => n.id === patch.id) ?? null;
     const knownBase = (w.baseRow && isCompleteNote(w.baseRow))
       ? w.baseRow
       : (existingInState && isCompleteNote(existingInState) ? existingInState : null);
+    const effectiveRev = maxRevision(w.serverUpdatedAt, knownBase?.updated_at);
+
+    if (patch.updated_at && effectiveRev && compareNoteRevision(patch.updated_at, effectiveRev) < 0) {
+      return;
+    }
+
+    if (w.needsFullHydration) {
+      if (!isCompleteNote(patch)) {
+        void hydrateNoteFromServer(patch.id, expectedUserId);
+        return;
+      }
+      w.needsFullHydration = false;
+    }
 
     const merged: Partial<Note> = knownBase ? { ...knownBase, ...patch } : patch;
     if (!isCompleteNote(merged)) {
@@ -440,7 +458,7 @@ export const useNoteTaker = (session: Session | null) => {
     const completeNote = normalizeNote(merged);
     w.serverUpdatedAt = completeNote.updated_at;
     w.baseRow = completeNote;
-    if (w.hasFailedDraft) {
+    if (w.draftBaseRow !== null) {
       restoreConfirmedMetadata(patch.id, completeNote);
     } else {
       applyServerNote(completeNote, { allowInsert: true });
@@ -450,78 +468,210 @@ export const useNoteTaker = (session: Session | null) => {
     }
   }, [getNoteWrite, applyServerNote, restoreConfirmedMetadata, hydrateNoteFromServer, hydrateFolderFromServer]);
 
-  const finishMetaOp = useCallback((
-    noteId: string,
-    expectedUserId: string,
-    committedNote: Note | null,
-    failed: boolean
-  ) => {
+  const drainNoteWrites = useCallback((noteId: string, expectedUserId: string) => {
     const w = getNoteWrite(noteId);
-    if (failed) {
-      w.metaFailed = true;
-    }
-    if (committedNote) {
-      bufferNotePatch(w, committedNote);
-    }
-    w.pendingMetaOps = Math.max(0, w.pendingMetaOps - 1);
-    if (w.deleted || activeUserIdRef.current !== expectedUserId) return;
-    if (w.pendingMetaOps > 0 || w.inFlight || w.queued || w.hydrating) return;
+    if (w.inFlight) return;
 
-    const hadFailure = w.metaFailed;
-    w.metaFailed = false;
-    const hadOverflow = w.bufferedOverflow;
-    w.bufferedOverflow = false;
-    const hadUnappliedCommit = w.hasUnappliedCommit;
-    w.hasUnappliedCommit = false;
-    const baseline = w.metaBaseline;
-    w.metaBaseline = null;
-    const patches = w.bufferedPatches;
-    w.bufferedPatches = [];
+    const buildUpdates = (n: Note) => ({
+      folder_id: n.folder_id,
+      title: n.title,
+      content: n.content,
+      paper_style: n.paper_style,
+      paper_color: n.paper_color,
+      font_size: n.font_size,
+      is_pinned: n.is_pinned,
+    });
 
-    if (hadOverflow) {
-      void hydrateNoteFromServer(noteId, expectedUserId);
-      return;
-    }
+    const run = async () => {
+      w.inFlight = true;
+      let hadMetaFailure = false;
+      try {
+        while (!w.deleted && activeUserIdRef.current === expectedUserId && (w.queuedMeta.length > 0 || w.queued)) {
+          // Process serialized move/pin ops first so any subsequent content write rebases cleanly onto confirmed metadata.
+          if (w.queuedMeta.length > 0) {
+            const metaOp = w.queuedMeta.shift()!;
+            try {
+              const { data, error } = await supabase
+                .from('notes')
+                .update(metaOp.updates)
+                .eq('id', noteId)
+                .select('*')
+                .maybeSingle();
 
-    const base = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : baseline;
-    const merged = applyPatchesAfterRevision(base, patches, w.serverUpdatedAt);
+              if (error) {
+                console.error('Error updating note metadata:', error.message);
+                hadMetaFailure = true;
+                metaOp.resolve(metaOp.errorMessage);
+              } else if (!data) {
+                w.deleted = true;
+                w.confirmedDeleted = true;
+                w.queued = null;
+                w.draftBaseRow = null;
+                w.bufferedPatches = [];
+                w.needsFullHydration = false;
+                setFolders(curr => curr.map(f => ({
+                  ...f,
+                  notes: f.notes.filter(n => n.id !== noteId),
+                })));
+                metaOp.resolve(metaOp.errorMessage);
+              } else {
+                const committed = normalizeNote(data as unknown as Note);
+                if (!w.serverUpdatedAt || compareNoteRevision(committed.updated_at, w.serverUpdatedAt) >= 0) {
+                  w.serverUpdatedAt = committed.updated_at;
+                  w.baseRow = committed;
+                }
+                w.needsFullHydration = false;
+                w.hydrationSeq += 1;
+                metaOp.resolve(null);
+              }
+            } catch (err) {
+              console.error('Error updating note metadata:', err);
+              hadMetaFailure = true;
+              metaOp.resolve(metaOp.errorMessage);
+            }
+            continue;
+          }
 
-    if (merged) {
-      if (isCompleteNote(merged)) {
-        const complete = normalizeNote(merged);
-        w.serverUpdatedAt = complete.updated_at;
-        w.baseRow = complete;
-        if (w.hasFailedDraft) {
-          restoreConfirmedMetadata(noteId, complete);
+          if (!w.queued) break;
+
+          const noteToWrite = w.queued;
+          w.queued = null;
+          const batchWaiters = w.waiters.splice(0);
+          let settled = false;
+
+          try {
+            const effectiveBase = w.draftBaseRow ?? w.baseRow;
+            const preparedCandidate =
+              w.baseRow && effectiveBase && compareNoteRevision(w.baseRow.updated_at, effectiveBase.updated_at) > 0
+                ? mergeNoteConflicts(effectiveBase, noteToWrite, w.baseRow)
+                : noteToWrite;
+
+            const attemptWrite = async (candidate: Note, expectedUpdatedAt: string) => {
+              let query = supabase
+                .from('notes')
+                .update(buildUpdates(candidate))
+                .eq('id', candidate.id);
+              if (expectedUpdatedAt) {
+                query = query.eq('updated_at', expectedUpdatedAt);
+              }
+              return query.select('*');
+            };
+
+            let { data, error } = await attemptWrite(preparedCandidate, w.serverUpdatedAt);
+
+            // If 0 rows matched our base revision, check whether the note was deleted or edited remotely.
+            if (!error && (!data || data.length === 0)) {
+              const { data: freshRow, error: fetchError } = await supabase
+                .from('notes')
+                .select('*')
+                .eq('id', noteToWrite.id)
+                .maybeSingle();
+
+              if (fetchError) {
+                error = fetchError;
+              } else if (!freshRow) {
+                w.deleted = true;
+                w.confirmedDeleted = true;
+                w.queued = null;
+                w.draftBaseRow = null;
+                w.bufferedPatches = [];
+                w.needsFullHydration = false;
+                setFolders(curr => curr.map(f => ({
+                  ...f,
+                  notes: f.notes.filter(n => n.id !== noteToWrite.id),
+                })));
+                settled = true;
+                batchWaiters.forEach(fn => fn(false));
+                continue;
+              } else {
+                const remoteNote = normalizeNote(freshRow as unknown as Note);
+                const merged = mergeNoteConflicts(effectiveBase, noteToWrite, remoteNote);
+                w.baseRow = remoteNote;
+                w.serverUpdatedAt = remoteNote.updated_at;
+                w.needsFullHydration = false;
+                const retryRes = await attemptWrite(merged, remoteNote.updated_at);
+                data = retryRes.data;
+                error = retryRes.error;
+              }
+            }
+
+            if (error || !data || data.length === 0) {
+              if (error) console.error('Error updating note:', error.message);
+              if (!w.draftBaseRow && effectiveBase) {
+                w.draftBaseRow = effectiveBase;
+              }
+              settled = true;
+              batchWaiters.forEach(fn => fn(false));
+            } else {
+              const committed = normalizeNote(data[0] as unknown as Note);
+              w.serverUpdatedAt = committed.updated_at;
+              w.baseRow = committed;
+              w.needsFullHydration = false;
+              w.hydrationSeq += 1;
+              if (!w.queued) {
+                w.draftBaseRow = null;
+              }
+              settled = true;
+              batchWaiters.forEach(fn => fn(true));
+            }
+          } catch (err) {
+            console.error('Unexpected error updating note:', err);
+            if (!w.draftBaseRow && w.baseRow) {
+              w.draftBaseRow = w.baseRow;
+            }
+            if (!settled) {
+              batchWaiters.forEach(fn => fn(false));
+            }
+          }
+        }
+      } finally {
+        w.inFlight = false;
+        const stillCurrentUser = activeUserIdRef.current === expectedUserId;
+        if (w.deleted || !stillCurrentUser) {
+          if (w.waiters.length > 0) {
+            w.waiters.splice(0).forEach(fn => fn(false));
+          }
+          if (w.queuedMeta.length > 0) {
+            w.queuedMeta.splice(0).forEach(op => op.resolve(null));
+          }
         } else {
-          applyServerNote(complete, { allowInsert: true, force: hadUnappliedCommit });
-        }
-        if (!foldersRef.current.some(f => f.id === complete.folder_id)) {
-          void hydrateFolderFromServer(complete.folder_id, expectedUserId);
-        }
-      } else {
-        void hydrateNoteFromServer(noteId, expectedUserId);
-      }
-      if (hadFailure) {
-        void hydrateNoteFromServer(noteId, expectedUserId);
-      }
-      return;
-    }
+          const patches = w.bufferedPatches;
+          w.bufferedPatches = [];
 
-    if (hadUnappliedCommit && w.baseRow && isCompleteNote(w.baseRow)) {
-      applyServerNote(w.baseRow, { allowInsert: true, force: true });
-      if (!foldersRef.current.some(f => f.id === w.baseRow!.folder_id)) {
-        void hydrateFolderFromServer(w.baseRow.folder_id, expectedUserId);
-      }
-    }
+          if (w.needsFullHydration) {
+            void hydrateNoteFromServer(noteId, expectedUserId);
+          } else {
+            const merged = applyPatchesAfterRevision(w.baseRow, patches, w.serverUpdatedAt);
+            if (merged) {
+              if (isCompleteNote(merged)) {
+                const complete = normalizeNote(merged);
+                w.serverUpdatedAt = complete.updated_at;
+                w.baseRow = complete;
+              } else {
+                void hydrateNoteFromServer(noteId, expectedUserId);
+              }
+            }
+          }
 
-    if (hadFailure) {
-      const confirmed = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : baseline;
-      if (confirmed) {
-        restoreConfirmedMetadata(noteId, confirmed);
+          if (w.baseRow && isCompleteNote(w.baseRow)) {
+            if (w.draftBaseRow !== null) {
+              restoreConfirmedMetadata(noteId, w.baseRow);
+            } else {
+              applyServerNote(w.baseRow, { allowInsert: true, force: true });
+            }
+            if (!foldersRef.current.some(f => f.id === w.baseRow!.folder_id)) {
+              void hydrateFolderFromServer(w.baseRow.folder_id, expectedUserId);
+            }
+          }
+
+          if (hadMetaFailure) {
+            void hydrateNoteFromServer(noteId, expectedUserId);
+          }
+        }
       }
-      void hydrateNoteFromServer(noteId, expectedUserId);
-    }
+    };
+
+    void run();
   }, [getNoteWrite, applyServerNote, restoreConfirmedMetadata, hydrateNoteFromServer, hydrateFolderFromServer]);
 
   const [loading, setLoading] = useState(true);
@@ -569,14 +719,14 @@ export const useNoteTaker = (session: Session | null) => {
           seedNoteState(data);
           setFolders(data);
         }
-      } catch (error) {
+      } catch (err) {
         if (cancelled) return;
-        const errorMessage = error && typeof error === 'object' && 'message' in error
-          ? (error as { message: string }).message
-          : String(error);
+        const errorMessage = err && typeof err === 'object' && 'message' in err
+          ? (err as { message: string }).message
+          : String(err);
 
         console.error('Error fetching data:', errorMessage);
-        console.error('Full error details:', error);
+        console.error('Full error details:', err);
 
         if (errorMessage.toLowerCase().includes('fetch')) {
           setError('Could not fetch your notes. The server may be unavailable or there might be a network issue.');
@@ -593,7 +743,6 @@ export const useNoteTaker = (session: Session | null) => {
       cancelled = true;
     };
   }, [userId]);
-  
 
   const accessToken = session?.access_token ?? null;
   const accessTokenRef = useRef<string | null>(accessToken);
@@ -615,16 +764,13 @@ export const useNoteTaker = (session: Session | null) => {
       if (!deletedId) return;
       const w = getNoteWrite(deletedId);
       w.deleted = true;
+      w.confirmedDeleted = true;
       w.queued = null;
+      w.draftBaseRow = null;
       w.bufferedPatches = [];
-      w.bufferedOverflow = false;
-      w.pendingMetaOps = 0;
-      w.metaFailed = false;
-      w.metaBaseline = null;
-      w.hasUnappliedCommit = false;
-      w.hasFailedDraft = false;
-      w.hydrating = false;
+      w.needsFullHydration = false;
       w.waiters.splice(0).forEach(fn => fn(false));
+      w.queuedMeta.splice(0).forEach(op => op.resolve(null));
       setFolders(currentFolders =>
         currentFolders.map(folder => ({
           ...folder,
@@ -685,27 +831,17 @@ export const useNoteTaker = (session: Session | null) => {
         }
 
         setFolders(currentFolders => {
-          // --- FOLDER CHANGES ---
           if (table === 'folders') {
             if (eventType === 'INSERT' && newRecord && typeof newRecord.id === 'string') {
-              const folderId = newRecord.id;
-              if (deletedFolderIds.current.has(folderId) || currentFolders.some(f => f.id === folderId)) {
-                return currentFolders;
-              }
-              const newFolder: Folder = {
-                id: folderId,
+              const folderRow: FolderRow = {
+                id: newRecord.id,
                 name: typeof newRecord.name === 'string' ? newRecord.name : 'Notebook',
                 created_at: typeof newRecord.created_at === 'string' ? newRecord.created_at : new Date().toISOString(),
                 ...(typeof newRecord.color_index === 'number' || newRecord.color_index === null
                   ? { color_index: newRecord.color_index as number | undefined }
                   : {}),
-                notes: collectPendingNotesForFolder(folderId, currentFolders),
               };
-              const updatedFolders = [newFolder, ...currentFolders];
-              try {
-                localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
-              } catch {}
-              return updatedFolders;
+              return insertFolderWithPendingNotes(folderRow, currentFolders);
             }
             if (eventType === 'UPDATE' && newRecord && typeof newRecord.id === 'string') {
               const folderId = newRecord.id;
@@ -742,40 +878,31 @@ export const useNoteTaker = (session: Session | null) => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [userId, getNoteWrite, applyIncomingNotePatch, collectPendingNotesForFolder]); 
-
+  }, [userId, getNoteWrite, applyIncomingNotePatch, insertFolderWithPendingNotes]);
 
   const addFolder = useCallback(async (name: string): Promise<string | null> => {
     if (!user) return null;
-    
+
     const { data, error } = await supabase
-        .from('folders')
-        .insert({ name, user_id: user.id })
-        .select()
-        .single();
+      .from('folders')
+      .insert({ name, user_id: user.id })
+      .select()
+      .single();
 
     if (error) {
-        console.error("Error adding folder:", error.message);
-        console.error(`Failed to create folder: ${error.message}`);
-        return error.code === UNIQUE_VIOLATION
-            ? `You already have a folder named "${name}".`
-            : `Could not create folder: ${error.message}`;
+      console.error('Error adding folder:', error.message);
+      return error.code === UNIQUE_VIOLATION
+        ? `You already have a folder named "${name}".`
+        : `Could not create folder: ${error.message}`;
     }
-    
+
     if (data) {
-        const newFolder: Folder = { ...(data as unknown as FolderRow), notes: [] };
-        setFolders(currentFolders => {
-            if (currentFolders.some(f => f.id === newFolder.id)) {
-                return currentFolders;
-            }
-            const updatedFolders = [newFolder, ...currentFolders];
-            localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
-            return updatedFolders;
-        });
+      const folderRow = data as unknown as FolderRow;
+      setFolders(currentFolders => insertFolderWithPendingNotes(folderRow, currentFolders));
     }
     return null;
-  }, [user]);
-  
+  }, [user, insertFolderWithPendingNotes]);
+
   const deleteFolder = useCallback(async (folderId: string): Promise<string | null> => {
     deletedFolderIds.current.add(folderId);
     const originalFolders = foldersRef.current;
@@ -784,23 +911,19 @@ export const useNoteTaker = (session: Session | null) => {
       const w = getNoteWrite(id);
       w.deleted = true;
       w.queued = null;
+      w.draftBaseRow = null;
       w.bufferedPatches = [];
-      w.bufferedOverflow = false;
-      w.pendingMetaOps = 0;
-      w.metaFailed = false;
-      w.metaBaseline = null;
-      w.hasUnappliedCommit = false;
-      w.hasFailedDraft = false;
-      w.hydrating = false;
+      w.needsFullHydration = false;
       w.waiters.splice(0).forEach(fn => fn(false));
+      w.queuedMeta.splice(0).forEach(op => op.resolve(null));
     });
-    
+
     setFolders(currentFolders => {
-        const updatedFolders = currentFolders.filter(f => f.id !== folderId);
-        try {
-          localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
-        } catch {}
-        return updatedFolders;
+      const updatedFolders = currentFolders.filter(f => f.id !== folderId);
+      try {
+        localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(updatedFolders.map(f => f.id)));
+      } catch {}
+      return updatedFolders;
     });
 
     // public.notes.folder_id has ON DELETE CASCADE, so deleting the folder removes both atomically.
@@ -812,53 +935,59 @@ export const useNoteTaker = (session: Session | null) => {
       folderError = { message: err instanceof Error ? err.message : String(err) };
     }
     if (folderError) {
-        console.error('Error deleting folder:', folderError.message);
-        try {
-          const [folderRes, notesRes] = await Promise.all([
-            supabase.from('folders').select('*').eq('id', folderId).maybeSingle(),
-            supabase.from('notes').select('*').eq('folder_id', folderId).order('updated_at', { ascending: false }),
-          ]);
-          if (!folderRes.error && !notesRes.error) {
-            if (folderRes.data) {
-              deletedFolderIds.current.delete(folderId);
-              const liveNotes = ((notesRes.data ?? []) as unknown as Note[]).map(normalizeNote);
-              const liveIds = new Set(liveNotes.map(n => n.id));
-              folderNoteIds.forEach(id => {
-                if (liveIds.has(id)) getNoteWrite(id).deleted = false;
-              });
-              const restoredFolder: Folder = {
-                ...(folderRes.data as unknown as FolderRow),
-                notes: liveNotes,
-              };
-              setFolders(curr => {
-                if (curr.some(f => f.id === folderId)) return curr;
-                const next = [restoredFolder, ...curr];
-                try {
-                  localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(next.map(f => f.id)));
-                } catch {}
-                return next;
-              });
-              return "Couldn't delete that notebook right now. Please try again.";
-            }
-            return null;
+      console.error('Error deleting folder:', folderError.message);
+      try {
+        const [folderRes, notesRes] = await Promise.all([
+          supabase.from('folders').select('*').eq('id', folderId).maybeSingle(),
+          supabase.from('notes').select('*').eq('folder_id', folderId).order('updated_at', { ascending: false }),
+        ]);
+        if (!folderRes.error && !notesRes.error) {
+          if (folderRes.data) {
+            deletedFolderIds.current.delete(folderId);
+            const liveNotes = ((notesRes.data ?? []) as unknown as Note[]).map(normalizeNote);
+            const liveIds = new Set(liveNotes.map(n => n.id));
+            folderNoteIds.forEach(id => {
+              if (liveIds.has(id)) {
+                const w = getNoteWrite(id);
+                if (!w.confirmedDeleted) w.deleted = false;
+              }
+            });
+            const restoredFolder: Folder = {
+              ...(folderRes.data as unknown as FolderRow),
+              notes: liveNotes,
+            };
+            setFolders(curr => {
+              if (curr.some(f => f.id === folderId)) return curr;
+              const next = [restoredFolder, ...curr];
+              try {
+                localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(next.map(f => f.id)));
+              } catch {}
+              return next;
+            });
+            return "Couldn't delete that notebook right now. Please try again.";
           }
-        } catch (reconcileErr) {
-          console.error('Failed to reconcile deleted folder:', reconcileErr);
+          return null;
         }
-        const originalFolder = originalFolders.find(f => f.id === folderId);
-        if (originalFolder) {
-          deletedFolderIds.current.delete(folderId);
-          folderNoteIds.forEach(id => { getNoteWrite(id).deleted = false; });
-          setFolders(curr => {
-            if (curr.some(f => f.id === folderId)) return curr;
-            const next = [originalFolder, ...curr];
-            try {
-              localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(next.map(f => f.id)));
-            } catch {}
-            return next;
-          });
-        }
-        return "Couldn't delete that notebook right now. Please try again.";
+      } catch (reconcileErr) {
+        console.error('Failed to reconcile deleted folder:', reconcileErr);
+      }
+      const originalFolder = originalFolders.find(f => f.id === folderId);
+      if (originalFolder) {
+        deletedFolderIds.current.delete(folderId);
+        folderNoteIds.forEach(id => {
+          const w = getNoteWrite(id);
+          if (!w.confirmedDeleted) w.deleted = false;
+        });
+        setFolders(curr => {
+          if (curr.some(f => f.id === folderId)) return curr;
+          const next = [originalFolder, ...curr];
+          try {
+            localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(next.map(f => f.id)));
+          } catch {}
+          return next;
+        });
+      }
+      return "Couldn't delete that notebook right now. Please try again.";
     }
     return null;
   }, [getNoteWrite]);
@@ -875,62 +1004,60 @@ export const useNoteTaker = (session: Session | null) => {
     writes.seq += 1;
 
     setFolders(currentFolders =>
-        currentFolders.map(f =>
-            f.id === folderId ? { ...f, ...updates } : f
-        )
+      currentFolders.map(f => (f.id === folderId ? { ...f, ...updates } : f))
     );
     const { error } = await supabase.from('folders').update(updates).eq('id', folderId);
 
     writes.pending -= 1;
     if (error) {
-        console.error('Error updating folder:', error.message);
-        writes.failed = true;
+      console.error('Error updating folder:', error.message);
+      writes.failed = true;
     } else if (writes.baseline) {
-        writes.baseline = {
-            name: updates.name ?? writes.baseline.name,
-            color_index: updates.color_index ?? writes.baseline.color_index,
-        };
+      writes.baseline = {
+        name: updates.name ?? writes.baseline.name,
+        color_index: updates.color_index ?? writes.baseline.color_index,
+      };
     }
     if (writes.pending === 0 && writes.failed) {
-        writes.failed = false;
-        const seq = writes.seq;
-        const remoteSeq = writes.remoteSeq;
-        const { data, error: readError } = await supabase.from('folders').select('name, color_index').eq('id', folderId).maybeSingle();
-        const fresh = !readError && data
-            ? (data as unknown as FolderValues)
-            : (writes.remoteSeq === writes.batchRemoteSeq ? writes.baseline : null);
-        if (fresh && writes.seq === seq && writes.remoteSeq === remoteSeq) {
-            setFolders(currentFolders =>
-                currentFolders.map(f =>
-                    f.id === folderId ? { ...f, name: fresh.name, color_index: fresh.color_index } : f
-                )
-            );
-        }
+      writes.failed = false;
+      const seq = writes.seq;
+      const remoteSeq = writes.remoteSeq;
+      const { data, error: readError } = await supabase.from('folders').select('name, color_index').eq('id', folderId).maybeSingle();
+      const fresh = !readError && data
+        ? (data as unknown as FolderValues)
+        : (writes.remoteSeq === writes.batchRemoteSeq ? writes.baseline : null);
+      if (fresh && writes.seq === seq && writes.remoteSeq === remoteSeq) {
+        setFolders(currentFolders =>
+          currentFolders.map(f =>
+            f.id === folderId ? { ...f, name: fresh.name, color_index: fresh.color_index } : f
+          )
+        );
+      }
     }
 
     if (!error) return null;
     return error.code === UNIQUE_VIOLATION && updates.name
-        ? `You already have a folder named "${updates.name}".`
-        : `Could not update folder: ${error.message}`;
+      ? `You already have a folder named "${updates.name}".`
+      : `Could not update folder: ${error.message}`;
   }, []);
 
   const reorderFolders = useCallback((reorderedFolders: Folder[]) => {
-      setFolders(reorderedFolders);
-      const newOrder = reorderedFolders.map(f => f.id);
+    setFolders(reorderedFolders);
+    const newOrder = reorderedFolders.map(f => f.id);
+    try {
       localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(newOrder));
+    } catch {}
   }, []);
 
-  const addNote = useCallback(async (folderId?: string): Promise<{note: Note, folderId: string} | null> => {
+  const addNote = useCallback(async (folderId?: string): Promise<{ note: Note; folderId: string } | null> => {
     if (!user) return null;
     const targetFolderId = folderId || (folders.length > 0 ? folders[0].id : null);
 
     if (!targetFolderId) {
-      console.error("No folder available to add a note to.");
-      console.error("Could not find a folder to add the note to. Please create a folder first.");
+      console.error('No folder available to add a note to.');
       return null;
     }
 
-    // Create new notes with canvas block format
     const defaultWidth = typeof window !== 'undefined' ? Math.min(window.innerWidth * 1.5, 1600) : 1600;
     const newNotePartial = {
       folder_id: targetFolderId,
@@ -942,45 +1069,45 @@ export const useNoteTaker = (session: Session | null) => {
         x: 0,
         y: 0,
         width: defaultWidth,
-        height: 800, // Increased initial height for visibility
+        height: 800,
         zIndex: 10,
         content: '',
-        style: { bold: false, italic: false }
+        style: { bold: false, italic: false },
       } as CanvasTextBlock],
       paper_style: PaperStyle.Blank,
       paper_color: 'white' as const,
       font_size: 'medium' as const,
       is_pinned: false,
     };
-    
+
     const { data, error } = await supabase.from('notes').insert(newNotePartial).select().single();
-    if(error) {
-        console.error("Error adding note:", error.message);
-        console.error(`Failed to create note: ${error.message}`);
-        return null;
+    if (error) {
+      console.error('Error adding note:', error.message);
+      return null;
     }
 
     const newNote = normalizeNote(data as unknown as Note);
     const w = getNoteWrite(newNote.id);
     w.serverUpdatedAt = newNote.updated_at;
     w.baseRow = newNote;
-    
-    setFolders(currentFolders => {
-        return currentFolders.map(folder => {
-            if (folder.id === targetFolderId) {
-                if (folder.notes.some(n => n.id === newNote.id)) return folder;
-                const updatedNotes = [newNote, ...folder.notes]
-                  .sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
-                return { ...folder, notes: updatedNotes };
-            }
-            return folder;
-        });
-    });
-    
+
+    setFolders(currentFolders =>
+      currentFolders.map(folder => {
+        if (folder.id === targetFolderId) {
+          if (folder.notes.some(n => n.id === newNote.id)) return folder;
+          const updatedNotes = [newNote, ...folder.notes]
+            .sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
+          return { ...folder, notes: updatedNotes };
+        }
+        return folder;
+      })
+    );
+
     return { note: newNote, folderId: targetFolderId };
   }, [user, folders, getNoteWrite]);
 
   const deleteNote = useCallback(async (folderId: string, noteId: string): Promise<string | null> => {
+    const expectedUserId = activeUserIdRef.current;
     const existingEntry = foldersRef.current
       .map(f => ({ folderId: f.id, note: f.notes.find(n => n.id === noteId) }))
       .find(entry => entry.note);
@@ -990,13 +1117,11 @@ export const useNoteTaker = (session: Session | null) => {
     const w = getNoteWrite(noteId);
     w.deleted = true;
     w.queued = null;
+    w.draftBaseRow = null;
     w.bufferedPatches = [];
-    w.bufferedOverflow = false;
-    w.pendingMetaOps = 0;
-    w.metaFailed = false;
-    w.metaBaseline = null;
-    w.hasUnappliedCommit = false;
+    w.needsFullHydration = false;
     w.waiters.splice(0).forEach(fn => fn(false));
+    w.queuedMeta.splice(0).forEach(op => op.resolve(null));
 
     setFolders(currentFolders =>
       currentFolders.map(f => ({
@@ -1015,25 +1140,61 @@ export const useNoteTaker = (session: Session | null) => {
 
     if (deleteError) {
       console.error('Error deleting note:', deleteError.message);
-      w.deleted = false;
-      if (deletedNote) {
-        setFolders(currentFolders =>
-          currentFolders.map(f => {
-            if (f.id !== actualFolderId) return f;
-            if (f.notes.some(n => n.id === noteId)) return f;
-            return {
-              ...f,
-              notes: [deletedNote, ...f.notes].sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at)),
-            };
-          })
-        );
+      if (w.confirmedDeleted || activeUserIdRef.current !== expectedUserId) {
+        return null;
+      }
+
+      // Reconcile against Postgres before restoring so a transport error after commit never resurrects a deleted note.
+      try {
+        const { data: liveRow, error: readErr } = await supabase
+          .from('notes')
+          .select('*')
+          .eq('id', noteId)
+          .maybeSingle();
+        if (w.confirmedDeleted || activeUserIdRef.current !== expectedUserId) {
+          return null;
+        }
+        if (!readErr) {
+          if (!liveRow) {
+            w.confirmedDeleted = true;
+            return null;
+          }
+          const restored = normalizeNote(liveRow as unknown as Note);
+          w.deleted = false;
+          w.serverUpdatedAt = restored.updated_at;
+          w.baseRow = restored;
+          applyServerNote(restored, { allowInsert: true, force: true });
+          return "Couldn't delete that note right now. Please try again.";
+        }
+      } catch (reconcileErr) {
+        console.error('Failed to reconcile deleted note:', reconcileErr);
+      }
+
+      if (!w.confirmedDeleted && activeUserIdRef.current === expectedUserId) {
+        w.deleted = false;
+        if (deletedNote) {
+          setFolders(currentFolders =>
+            currentFolders.map(f => {
+              if (f.id !== actualFolderId) return f;
+              if (f.notes.some(n => n.id === noteId)) return f;
+              return {
+                ...f,
+                notes: [deletedNote, ...f.notes].sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at)),
+              };
+            })
+          );
+        }
       }
       return "Couldn't delete that note right now. Please try again.";
     }
+
+    w.confirmedDeleted = true;
     return null;
-  }, [getNoteWrite]);
+  }, [getNoteWrite, applyServerNote]);
 
   const updateNote = useCallback(async (_folderId: string, updatedNote: Note): Promise<boolean> => {
+    const currentUserId = activeUserIdRef.current;
+    if (!currentUserId) return false;
     const noteId = updatedNote.id;
     const w = getNoteWrite(noteId);
     const existingLocal = foldersRef.current.flatMap(f => f.notes).find(n => n.id === noteId);
@@ -1041,14 +1202,17 @@ export const useNoteTaker = (session: Session | null) => {
       return false;
     }
     if (!w.baseRow) {
-      w.baseRow = existingLocal;
+      w.baseRow = normalizeNote(existingLocal);
       w.serverUpdatedAt = existingLocal.updated_at;
     }
+    if (!w.draftBaseRow) {
+      w.draftBaseRow = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : normalizeNote(existingLocal);
+    }
 
-    const optimisticNote: Note = {
+    const optimisticNote: Note = normalizeNote({
       ...updatedNote,
       updated_at: new Date().toISOString(),
-    };
+    });
     const noteFolderId = optimisticNote.folder_id;
 
     setFolders(currentFolders => {
@@ -1070,189 +1234,13 @@ export const useNoteTaker = (session: Session | null) => {
       });
     });
 
-    const buildUpdates = (n: Note) => ({
-      folder_id: n.folder_id,
-      title: n.title,
-      content: n.content,
-      paper_style: n.paper_style,
-      paper_color: n.paper_color,
-      font_size: n.font_size,
-      is_pinned: n.is_pinned,
-    });
-
     return new Promise<boolean>((resolve) => {
       w.queued = optimisticNote;
       w.waiters.push(resolve);
-      if (w.inFlight) return;
-
-      const drain = async () => {
-        w.inFlight = true;
-        let lastCommittedRow: Note | null = null;
-        let lastBatchSucceeded = false;
-        try {
-          while (w.queued && !w.deleted) {
-            const noteToWrite = w.queued;
-            w.queued = null;
-            const batchWaiters = w.waiters.splice(0);
-            lastBatchSucceeded = false;
-
-            let settled = false;
-            try {
-              const attemptWrite = async (candidate: Note, expectedUpdatedAt: string) => {
-                let query = supabase
-                  .from('notes')
-                  .update(buildUpdates(candidate))
-                  .eq('id', candidate.id);
-                if (expectedUpdatedAt) {
-                  query = query.eq('updated_at', expectedUpdatedAt);
-                }
-                return query.select('*');
-              };
-
-              let { data, error } = await attemptWrite(noteToWrite, w.serverUpdatedAt);
-
-              // If 0 rows matched our base revision, check whether the note was deleted or edited remotely.
-              if (!error && (!data || data.length === 0)) {
-                const { data: freshRow, error: fetchError } = await supabase
-                  .from('notes')
-                  .select('*')
-                  .eq('id', noteToWrite.id)
-                  .maybeSingle();
-
-                if (fetchError) {
-                  error = fetchError;
-                } else if (!freshRow) {
-                  w.deleted = true;
-                  w.queued = null;
-                  w.bufferedPatches = [];
-                  w.bufferedOverflow = false;
-                  w.metaBaseline = null;
-                  w.hasUnappliedCommit = false;
-                  setFolders(curr => curr.map(f => ({
-                    ...f,
-                    notes: f.notes.filter(n => n.id !== noteToWrite.id),
-                  })));
-                  settled = true;
-                  batchWaiters.forEach(fn => fn(false));
-                  continue;
-                } else {
-                  const remoteNote = normalizeNote(freshRow as unknown as Note);
-                  const merged = mergeNoteConflicts(w.baseRow, noteToWrite, remoteNote);
-                  w.baseRow = remoteNote;
-                  w.serverUpdatedAt = remoteNote.updated_at;
-                  const retryRes = await attemptWrite(merged, remoteNote.updated_at);
-                  data = retryRes.data;
-                  error = retryRes.error;
-                }
-              }
-
-              if (error || !data || data.length === 0) {
-                if (error) console.error('Error updating note:', error.message);
-                settled = true;
-                batchWaiters.forEach(fn => fn(false));
-              } else {
-                const committed = normalizeNote(data[0] as unknown as Note);
-                lastCommittedRow = committed;
-                lastBatchSucceeded = true;
-                w.serverUpdatedAt = committed.updated_at;
-                w.baseRow = committed;
-                settled = true;
-                batchWaiters.forEach(fn => fn(true));
-              }
-            } catch (err) {
-              console.error('Unexpected error updating note:', err);
-              if (!settled) {
-                batchWaiters.forEach(fn => fn(false));
-              }
-            }
-          }
-        } finally {
-          w.inFlight = false;
-          const expectedUserId = activeUserIdRef.current;
-          if (!w.deleted && expectedUserId) {
-            if (lastBatchSucceeded) {
-              w.hasFailedDraft = false;
-            } else {
-              w.hasFailedDraft = true;
-            }
-            if (w.pendingMetaOps > 0) {
-              // Keep optimistic move/pin UI visible until the metadata write settles,
-              // and advance metaBaseline to our committed save so a failed move/pin won't revert saved edits.
-              if (lastBatchSucceeded && lastCommittedRow) {
-                if (!w.serverUpdatedAt || compareNoteRevision(lastCommittedRow.updated_at, w.serverUpdatedAt) >= 0) {
-                  w.serverUpdatedAt = lastCommittedRow.updated_at;
-                  w.baseRow = lastCommittedRow;
-                  w.metaBaseline = lastCommittedRow;
-                  w.hasUnappliedCommit = true;
-                }
-              }
-            } else {
-              if (lastBatchSucceeded && lastCommittedRow && w.hydrating) {
-                w.hydrationSeq += 1;
-                w.hydrating = false;
-              }
-              const hadMetaFailure = w.metaFailed;
-              w.metaFailed = false;
-              w.hasUnappliedCommit = false;
-              const baseline = w.metaBaseline;
-              w.metaBaseline = null;
-              const hadOverflow = w.bufferedOverflow;
-              w.bufferedOverflow = false;
-              const patches = w.bufferedPatches;
-              w.bufferedPatches = [];
-
-              if (hadOverflow) {
-                void hydrateNoteFromServer(noteId, expectedUserId);
-              } else if (lastBatchSucceeded) {
-                const refRev = lastCommittedRow ? lastCommittedRow.updated_at : w.serverUpdatedAt;
-                const base = lastCommittedRow ?? w.baseRow ?? foldersRef.current.flatMap(f => f.notes).find(n => n.id === noteId) ?? null;
-                const merged = applyPatchesAfterRevision(base, patches, refRev);
-                if (merged) {
-                  if (isCompleteNote(merged)) {
-                    const complete = normalizeNote(merged);
-                    w.serverUpdatedAt = complete.updated_at;
-                    w.baseRow = complete;
-                    applyServerNote(complete, { allowInsert: true, force: true });
-                    if (!foldersRef.current.some(f => f.id === complete.folder_id)) {
-                      void hydrateFolderFromServer(complete.folder_id, expectedUserId);
-                    }
-                  } else {
-                    void hydrateNoteFromServer(noteId, expectedUserId);
-                  }
-                } else if (lastCommittedRow && !w.queued) {
-                  applyServerNote(lastCommittedRow, { force: true });
-                }
-              } else {
-                // Keep the failed local optimistic draft in UI for retry, while advancing server base revision.
-                const base = w.baseRow ?? foldersRef.current.flatMap(f => f.notes).find(n => n.id === noteId) ?? null;
-                const merged = applyPatchesAfterRevision(base, patches, w.serverUpdatedAt);
-                if (merged && isCompleteNote(merged)) {
-                  const complete = normalizeNote(merged);
-                  w.serverUpdatedAt = complete.updated_at;
-                  w.baseRow = complete;
-                  if (hadMetaFailure) {
-                    restoreConfirmedMetadata(noteId, complete);
-                  }
-                } else if (hadMetaFailure) {
-                  const confirmed = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : baseline;
-                  if (confirmed) {
-                    restoreConfirmedMetadata(noteId, confirmed);
-                  }
-                  void hydrateNoteFromServer(noteId, expectedUserId);
-                }
-              }
-            }
-          }
-          if (w.deleted && w.waiters.length > 0) {
-            w.waiters.splice(0).forEach(fn => fn(false));
-          }
-        }
-      };
-
-      void drain();
+      drainNoteWrites(noteId, currentUserId);
     });
-  }, [getNoteWrite, applyServerNote, restoreConfirmedMetadata, hydrateNoteFromServer, hydrateFolderFromServer]);
-  
+  }, [getNoteWrite, drainNoteWrites]);
+
   const togglePinNote = useCallback(async (_folderId: string, noteId: string): Promise<string | null> => {
     const currentUserId = activeUserIdRef.current;
     if (!currentUserId) return null;
@@ -1260,15 +1248,12 @@ export const useNoteTaker = (session: Session | null) => {
     if (!note) return null;
     const w = getNoteWrite(noteId);
     if (w.deleted) return null;
+    if (!w.baseRow) {
+      w.baseRow = normalizeNote(note);
+      w.serverUpdatedAt = note.updated_at;
+    }
 
-    if (w.pendingMetaOps === 0) {
-      w.metaBaseline = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : normalizeNote(note);
-    }
     const newPinStatus = !note.is_pinned;
-    w.pendingMetaOps += 1;
-    if (w.queued) {
-      w.queued = { ...w.queued, is_pinned: newPinStatus };
-    }
 
     setFolders(currentFolders =>
       currentFolders.map(folder => ({
@@ -1279,31 +1264,15 @@ export const useNoteTaker = (session: Session | null) => {
       }))
     );
 
-    let committedNote: Note | null = null;
-    let failed = false;
-    try {
-      const { data, error } = await supabase
-        .from('notes')
-        .update({ is_pinned: newPinStatus })
-        .eq('id', noteId)
-        .select('*')
-        .maybeSingle();
-
-      if (error || !data) {
-        if (error) console.error('Error toggling pin status:', error.message);
-        failed = true;
-      } else {
-        committedNote = normalizeNote(data as unknown as Note);
-      }
-    } catch (err) {
-      console.error('Error toggling pin status:', err);
-      failed = true;
-    }
-
-    finishMetaOp(noteId, currentUserId, committedNote, failed);
-
-    return failed ? "Couldn't update pin right now. Please try again." : null;
-  }, [getNoteWrite, finishMetaOp]);
+    return new Promise<string | null>((resolve) => {
+      w.queuedMeta.push({
+        updates: { is_pinned: newPinStatus },
+        resolve,
+        errorMessage: "Couldn't update pin right now. Please try again.",
+      });
+      drainNoteWrites(noteId, currentUserId);
+    });
+  }, [getNoteWrite, drainNoteWrites]);
 
   const moveNote = useCallback(async (noteId: string, sourceFolderId: string | null, destinationFolderId: string): Promise<string | null> => {
     const currentUserId = activeUserIdRef.current;
@@ -1326,15 +1295,11 @@ export const useNoteTaker = (session: Session | null) => {
 
     const w = getNoteWrite(noteId);
     if (w.deleted) return null;
-    if (w.pendingMetaOps === 0) {
-      w.metaBaseline = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : normalizeNote(currentNote);
-    }
-    w.pendingMetaOps += 1;
-    if (w.queued) {
-      w.queued = { ...w.queued, folder_id: destinationFolderId };
+    if (!w.baseRow) {
+      w.baseRow = normalizeNote(currentNote);
+      w.serverUpdatedAt = currentNote.updated_at;
     }
 
-    // Optimistic update
     setFolders(currentFolders => {
       let noteToMove: Note | undefined;
 
@@ -1360,31 +1325,15 @@ export const useNoteTaker = (session: Session | null) => {
       });
     });
 
-    let committedNote: Note | null = null;
-    let failed = false;
-    try {
-      const { data, error } = await supabase
-        .from('notes')
-        .update({ folder_id: destinationFolderId })
-        .eq('id', noteId)
-        .select('*')
-        .maybeSingle();
-
-      if (error || !data) {
-        if (error) console.error('Error moving note:', error.message);
-        failed = true;
-      } else {
-        committedNote = normalizeNote(data as unknown as Note);
-      }
-    } catch (err) {
-      console.error('Error moving note:', err);
-      failed = true;
-    }
-
-    finishMetaOp(noteId, currentUserId, committedNote, failed);
-
-    return failed ? "Couldn't move that note right now. Please try again." : null;
-  }, [getNoteWrite, finishMetaOp]);
+    return new Promise<string | null>((resolve) => {
+      w.queuedMeta.push({
+        updates: { folder_id: destinationFolderId },
+        resolve,
+        errorMessage: "Couldn't move that note right now. Please try again.",
+      });
+      drainNoteWrites(noteId, currentUserId);
+    });
+  }, [getNoteWrite, drainNoteWrites]);
 
   return {
     folders,
