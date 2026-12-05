@@ -202,6 +202,29 @@ export const useNoteTaker = (session: Session | null) => {
       });
     });
   }, []);
+  const applyDirtyNoteMetadata = useCallback((remoteNote: Note) => {
+    setFolders(currentFolders => {
+      if (!currentFolders.some(f => f.id === remoteNote.folder_id)) return currentFolders;
+      const existing = currentFolders.flatMap(f => f.notes).find(n => n.id === remoteNote.id);
+      if (!existing || (existing.folder_id === remoteNote.folder_id && existing.is_pinned === remoteNote.is_pinned)) {
+        return currentFolders;
+      }
+      const updatedMeta: Note = {
+        ...existing,
+        folder_id: remoteNote.folder_id,
+        is_pinned: remoteNote.is_pinned,
+      };
+      const without = currentFolders.map(f => ({
+        ...f,
+        notes: f.notes.filter(n => n.id !== remoteNote.id),
+      }));
+      return without.map(f =>
+        f.id === remoteNote.folder_id
+          ? { ...f, notes: [updatedMeta, ...f.notes].sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at)) }
+          : f
+      );
+    });
+  }, []);
   const foldersRef = useRef(folders);
   const pendingFolderNotesRef = useRef(new Map<string, Note>());
   const retryFailedNoteRef = useRef<((noteId: string) => void) | null>(null);
@@ -221,8 +244,14 @@ export const useNoteTaker = (session: Session | null) => {
       const w = getNoteWrite(noteId);
       if (w.deleted) continue;
       if (w.inFlight || w.queued || w.dirtyLocal) {
-        if (!w.bufferedRemote || compareNoteRevision(parkedNote.updated_at, w.bufferedRemote.updated_at) >= 0) {
+        const isNewerBuffered =
+          (!w.serverUpdatedAt || compareNoteRevision(parkedNote.updated_at, w.serverUpdatedAt) >= 0) &&
+          (!w.bufferedRemote || compareNoteRevision(parkedNote.updated_at, w.bufferedRemote.updated_at) >= 0);
+        if (isNewerBuffered) {
           w.bufferedRemote = parkedNote;
+          if (w.dirtyLocal && !w.inFlight && !w.queued) {
+            applyDirtyNoteMetadata(parkedNote);
+          }
         }
         continue;
       }
@@ -233,7 +262,7 @@ export const useNoteTaker = (session: Session | null) => {
       w.baseRow = parkedNote;
       applyServerNote(parkedNote, { allowInsert: true });
     }
-  }, [folders, getNoteWrite, applyServerNote]);
+  }, [folders, getNoteWrite, applyServerNote, applyDirtyNoteMetadata]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -389,7 +418,8 @@ export const useNoteTaker = (session: Session | null) => {
       if (w.deleted) return;
       if (w.inFlight || w.queued || w.dirtyLocal) {
         const isNewerBuffered =
-          !w.bufferedRemote || compareNoteRevision(incomingNote.updated_at, w.bufferedRemote.updated_at) >= 0;
+          (!w.serverUpdatedAt || compareNoteRevision(incomingNote.updated_at, w.serverUpdatedAt) >= 0) &&
+          (!w.bufferedRemote || compareNoteRevision(incomingNote.updated_at, w.bufferedRemote.updated_at) >= 0);
         if (isNewerBuffered) {
           w.bufferedRemote = incomingNote;
         }
@@ -399,26 +429,7 @@ export const useNoteTaker = (session: Session | null) => {
           if (!foldersRef.current.some(f => f.id === incomingNote.folder_id)) {
             parkNoteForUnseenFolder(incomingNote);
           } else {
-            setFolders(currentFolders => {
-              const existing = currentFolders.flatMap(f => f.notes).find(n => n.id === incomingNote.id);
-              if (!existing || (existing.folder_id === incomingNote.folder_id && existing.is_pinned === incomingNote.is_pinned)) {
-                return currentFolders;
-              }
-              const updatedMeta: Note = {
-                ...existing,
-                folder_id: incomingNote.folder_id,
-                is_pinned: incomingNote.is_pinned,
-              };
-              const without = currentFolders.map(f => ({
-                ...f,
-                notes: f.notes.filter(n => n.id !== incomingNote.id),
-              }));
-              return without.map(f =>
-                f.id === incomingNote.folder_id
-                  ? { ...f, notes: [updatedMeta, ...f.notes].sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at)) }
-                  : f
-              );
-            });
+            applyDirtyNoteMetadata(incomingNote);
           }
         }
         return;
@@ -1219,7 +1230,7 @@ export const useNoteTaker = (session: Session | null) => {
         void supabase.removeChannel(ch).catch(() => {});
       }
     };
-  }, [userId, authSessionKey, getNoteWrite, applyServerNote, parkNoteForUnseenFolder]); 
+  }, [userId, authSessionKey, getNoteWrite, applyServerNote, applyDirtyNoteMetadata, parkNoteForUnseenFolder]); 
 
 
   const addFolder = useCallback(async (name: string): Promise<string | null> => {
