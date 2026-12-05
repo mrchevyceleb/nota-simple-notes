@@ -212,6 +212,51 @@ const NoteStream: React.FC<NoteStreamProps> = ({
 
     const pinnedNotes = notes.filter(n => n.is_pinned);
     const otherNotes = notes.filter(n => !n.is_pinned);
+    const orderedNotesRef = useRef<NoteWithFolder[]>([]);
+    orderedNotesRef.current = [...pinnedNotes, ...otherNotes];
+
+    const handleMoveNoteFromCard = useCallback(
+        (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => {
+            const leavesCurrentView = activeFolderId !== 'all' && destinationFolderId !== activeFolderId;
+            const orderedNotes = orderedNotesRef.current;
+            const idx = orderedNotes.findIndex(n => n.id === noteId);
+            const nextNote = idx >= 0 ? (orderedNotes[idx + 1] ?? orderedNotes[idx - 1] ?? null) : null;
+
+            const result = onMoveNote(noteId, sourceFolderId, destinationFolderId);
+
+            window.requestAnimationFrame(() => {
+                const isVisibleTrigger = (el: HTMLElement | null): el is HTMLElement =>
+                    Boolean(el && el.isConnected && el.offsetParent !== null);
+
+                if (!leavesCurrentView) {
+                    const sameCard = document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(noteId)}"]`);
+                    if (isVisibleTrigger(sameCard)) {
+                        sameCard.focus();
+                    }
+                    return;
+                }
+
+                const preferredTrigger = nextNote
+                    ? document.querySelector<HTMLElement>(`[data-note-card-trigger="${CSS.escape(nextNote.id)}"]`)
+                    : null;
+                const fallbackTrigger =
+                    (isVisibleTrigger(preferredTrigger) ? preferredTrigger : null) ||
+                    Array.from(document.querySelectorAll<HTMLElement>('[data-note-card-trigger]')).find(
+                        el => isVisibleTrigger(el) && el.dataset.noteCardTrigger !== noteId
+                    ) ||
+                    null;
+
+                if (fallbackTrigger) {
+                    fallbackTrigger.focus();
+                } else {
+                    notesHeadingRef.current?.focus();
+                }
+            });
+
+            return result;
+        },
+        [activeFolderId, onMoveNote]
+    );
 
     const activeFolderIndex = folders.findIndex(f => f.id === activeFolderId);
     const activeFolder = activeFolderIndex >= 0 ? folders[activeFolderIndex] : null;
@@ -249,7 +294,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                         onSelect={onSelectNote}
                         onTogglePin={onTogglePin}
                         onDelete={handleRequestDelete}
-                        onMoveNote={onMoveNote}
+                        onMoveNote={handleMoveNoteFromCard}
                         showNoteColorLabels={showNoteColorLabels}
                         showFolderPill={showFolderPills}
                         relativeDate={formatRelativeDate(note.updated_at, nowMs)}

@@ -452,9 +452,12 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
   };
 
   const handleMoveToFolder = (destinationFolderId: string) => {
-    setMenu(null);
     if (destinationFolderId !== note.folderId) {
+      skipMenuFocusRestoreRef.current = true;
+      setMenu(null);
       void onMoveNote(note.id, note.folderId, destinationFolderId);
+    } else {
+      setMenu(null);
     }
   };
 

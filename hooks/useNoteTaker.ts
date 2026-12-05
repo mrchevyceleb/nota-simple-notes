@@ -124,8 +124,11 @@ const buildConflictMergedPatch = (
   const merged: NotePatch = {};
   const keys = Object.keys(patch) as EditableNoteField[];
   for (const field of keys) {
-    const localChanged = JSON.stringify(patch[field]) !== JSON.stringify(base[field]);
-    if (localChanged && JSON.stringify(patch[field]) !== JSON.stringify(remote[field])) {
+    const isExplicitMetadataCommand = field === 'folder_id' || field === 'is_pinned';
+    const shouldApply =
+      isExplicitMetadataCommand ||
+      JSON.stringify(patch[field]) !== JSON.stringify(base[field]);
+    if (shouldApply && JSON.stringify(patch[field]) !== JSON.stringify(remote[field])) {
       (merged as Record<string, unknown>)[field] = patch[field];
     }
   }
@@ -162,6 +165,8 @@ export const useNoteTaker = (session: Session | null) => {
   const noteWrites = useRef(new Map<string, NoteWriteState>());
   const hydratingNotesRef = useRef(new Set<string>());
   const hydratingFoldersRef = useRef(new Set<string>());
+  const deletedFoldersRef = useRef(new Set<string>());
+  const folderEventSeqRef = useRef(new Map<string, number>());
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -210,8 +215,9 @@ export const useNoteTaker = (session: Session | null) => {
   );
 
   const hydrateFolderFromServer = useCallback(async (folderId: string) => {
-    if (!folderId || hydratingFoldersRef.current.has(folderId)) return;
+    if (!folderId || hydratingFoldersRef.current.has(folderId) || deletedFoldersRef.current.has(folderId)) return;
     const gen = sessionGenRef.current;
+    const startSeq = folderEventSeqRef.current.get(folderId) ?? 0;
     hydratingFoldersRef.current.add(folderId);
     try {
       const { data, error: fetchError } = await supabase
@@ -219,7 +225,15 @@ export const useNoteTaker = (session: Session | null) => {
         .select('*')
         .eq('id', folderId)
         .maybeSingle();
-      if (sessionGenRef.current !== gen || fetchError || !data) return;
+      if (
+        sessionGenRef.current !== gen ||
+        deletedFoldersRef.current.has(folderId) ||
+        (folderEventSeqRef.current.get(folderId) ?? 0) !== startSeq ||
+        fetchError ||
+        !data
+      ) {
+        return;
+      }
       const existing = storeRef.current.foldersById[folderId];
       const normalized = normalizeFolderRow(data, existing);
       if (!normalized || normalized.needsHydration) return;
@@ -551,7 +565,7 @@ export const useNoteTaker = (session: Session | null) => {
                           })
                         );
                       } else {
-                        applyServerNote(mergedBuffered, { allowInsert: false, enforceRevision: false });
+                        applyServerNote(mergedBuffered, { allowInsert: true, enforceRevision: false });
                       }
                     }
                     if (!storeRef.current.foldersById[mergedBuffered.folder_id]) {
@@ -566,7 +580,7 @@ export const useNoteTaker = (session: Session | null) => {
                         })
                       );
                     } else {
-                      applyServerNote(lastCommittedRow, { allowInsert: false, enforceRevision: false });
+                      applyServerNote(lastCommittedRow, { allowInsert: true, enforceRevision: false });
                     }
                   }
                 } else if (
@@ -609,6 +623,8 @@ export const useNoteTaker = (session: Session | null) => {
     noteWrites.current.clear();
     hydratingNotesRef.current.clear();
     hydratingFoldersRef.current.clear();
+    deletedFoldersRef.current.clear();
+    folderEventSeqRef.current.clear();
 
     if (!user) {
       setStore(EMPTY_NOTE_STORE);
@@ -701,15 +717,13 @@ export const useNoteTaker = (session: Session | null) => {
 
     const applyFolderDeletion = (deletedId: string | undefined) => {
       if (!deletedId) return;
-      for (const note of Object.values(storeRef.current.notesById)) {
-        if (note.folder_id === deletedId) {
-          const w = getNoteWrite(note.id);
-          w.deleted = true;
-          w.queuedPatch = null;
-          w.bufferedRemote = null;
-          w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'This notebook was deleted.' }));
-        }
-      }
+      deletedFoldersRef.current.add(deletedId);
+      folderEventSeqRef.current.set(deletedId, (folderEventSeqRef.current.get(deletedId) ?? 0) + 1);
+
+      // Do NOT tombstone notes solely from stale UI folder_id: a note with an in-flight save or
+      // buffered move to another folder may have survived on the server. Postgres emits individual
+      // `delete_events` rows (`entity_type: 'note'`) for every cascaded note deletion, and any
+      // in-flight write resolves its own survival/deletion authoritatively against the server.
       setStore(curr => removeFolderFromStore(curr, deletedId));
     };
 
@@ -918,14 +932,24 @@ export const useNoteTaker = (session: Session | null) => {
     const gen = sessionGenRef.current;
     const originalFolder = storeRef.current.foldersById[folderId];
     const originalNotes = Object.values(storeRef.current.notesById).filter(n => n.folder_id === folderId);
-    const folderNoteIds = originalNotes.map(n => n.id);
+    const affectedNoteIds = originalNotes.map(n => n.id);
+    const tombstonedIds: string[] = [];
 
-    folderNoteIds.forEach(id => {
+    deletedFoldersRef.current.add(folderId);
+    folderEventSeqRef.current.set(folderId, (folderEventSeqRef.current.get(folderId) ?? 0) + 1);
+
+    affectedNoteIds.forEach(id => {
       const w = getNoteWrite(id);
+      // Do not tombstone notes actively moving to or buffered in another folder — let the server decide survival.
+      const movedElsewhere =
+        (w.bufferedRemote && w.bufferedRemote.note.folder_id !== folderId) ||
+        (w.queuedPatch?.folder_id && w.queuedPatch.folder_id !== folderId);
+      if (movedElsewhere) return;
       w.deleted = true;
       w.queuedPatch = null;
       w.bufferedRemote = null;
       w.waiters.splice(0).forEach(fn => fn({ ok: false, error: 'This notebook was deleted.' }));
+      tombstonedIds.push(id);
     });
 
     setStore(curr => removeFolderFromStore(curr, folderId));
@@ -945,12 +969,13 @@ export const useNoteTaker = (session: Session | null) => {
         if (sessionGenRef.current !== gen) return null;
         if (!folderRes.error && !notesRes.error) {
           if (folderRes.data) {
+            deletedFoldersRef.current.delete(folderId);
             const normalizedFolder = normalizeFolderRow(folderRes.data, originalFolder);
             const liveNotes = (Array.isArray(notesRes.data) ? notesRes.data : [])
               .map(raw => normalizeNoteRow(raw)?.note)
               .filter((n): n is Note => Boolean(n));
             const liveIds = new Set(liveNotes.map(n => n.id));
-            folderNoteIds.forEach(id => {
+            tombstonedIds.forEach(id => {
               if (liveIds.has(id)) getNoteWrite(id).deleted = false;
             });
             if (normalizedFolder) {
@@ -972,7 +997,8 @@ export const useNoteTaker = (session: Session | null) => {
 
       if (sessionGenRef.current !== gen) return null;
       if (originalFolder) {
-        folderNoteIds.forEach(id => {
+        deletedFoldersRef.current.delete(folderId);
+        tombstonedIds.forEach(id => {
           getNoteWrite(id).deleted = false;
         });
         setStore(curr => {
@@ -988,7 +1014,8 @@ export const useNoteTaker = (session: Session | null) => {
       if (sessionGenRef.current !== gen) return null;
       console.error('Unexpected error deleting folder:', err);
       if (originalFolder) {
-        folderNoteIds.forEach(id => {
+        deletedFoldersRef.current.delete(folderId);
+        tombstonedIds.forEach(id => {
           getNoteWrite(id).deleted = false;
         });
         setStore(curr => {
