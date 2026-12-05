@@ -5,7 +5,7 @@ import Sidebar from './components/Sidebar';
 import NoteStream from './components/NoteStream';
 import NoteEditor from './components/NoteEditor';
 import ErrorBoundary from './components/ErrorBoundary';
-import { supabase, supabaseInitError } from './supabaseClient';
+import { supabase, supabaseInitError, setRealtimeAuthIfFresh } from './supabaseClient';
 import { Session } from '@supabase/supabase-js';
 import Auth from './components/Auth';
 import MfaChallenge from './components/MfaChallenge';
@@ -147,7 +147,7 @@ const App: React.FC = () => {
 
     const token = activeSession.access_token;
     const claims = readJwtClaims(token);
-    supabase.realtime.setAuth(token);
+    setRealtimeAuthIfFresh(token);
 
     try {
       // Check BOTH current JWT AAL AND live GoTrue factors (never trust stale cached factors).
@@ -204,7 +204,7 @@ const App: React.FC = () => {
 
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (session?.access_token) {
-        supabase.realtime.setAuth(session.access_token);
+        setRealtimeAuthIfFresh(session.access_token);
       }
       setSession(session);
       setAuthLoading(false);
@@ -222,7 +222,7 @@ const App: React.FC = () => {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session?.access_token) {
-        supabase.realtime.setAuth(session.access_token);
+        setRealtimeAuthIfFresh(session.access_token);
       }
       setSession(session);
       if (session) setNetworkError(null);
@@ -240,15 +240,19 @@ const App: React.FC = () => {
   useEffect(() => {
     if (authLoading || !session) return;
     const revalidate = () => {
-      if (document.visibilityState === 'visible' && sessionRef.current) {
+      if (document.visibilityState === 'visible' && sessionRef.current && navigator.onLine !== false) {
         void checkMfaAssurance(sessionRef.current);
       }
     };
     document.addEventListener('visibilitychange', revalidate);
     window.addEventListener('focus', revalidate);
+    window.addEventListener('online', revalidate);
+    window.addEventListener('pageshow', revalidate);
     return () => {
       document.removeEventListener('visibilitychange', revalidate);
       window.removeEventListener('focus', revalidate);
+      window.removeEventListener('online', revalidate);
+      window.removeEventListener('pageshow', revalidate);
     };
   }, [authLoading, session, checkMfaAssurance]);
 
@@ -256,7 +260,7 @@ const App: React.FC = () => {
     const { data } = await supabase.auth.getSession();
     const nextSession = data.session || session;
     if (nextSession?.access_token) {
-      supabase.realtime.setAuth(nextSession.access_token);
+      setRealtimeAuthIfFresh(nextSession.access_token);
     }
     setSession(nextSession);
     await checkMfaAssurance(nextSession);
@@ -266,7 +270,7 @@ const App: React.FC = () => {
     const { data } = await supabase.auth.getSession();
     const nextSession = data.session || session;
     if (nextSession?.access_token) {
-      supabase.realtime.setAuth(nextSession.access_token);
+      setRealtimeAuthIfFresh(nextSession.access_token);
     }
     setSession(nextSession);
     setRecoveredState(nextSession?.user?.id ?? null, true);

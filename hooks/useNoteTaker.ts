@@ -1,9 +1,23 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Folder, Note, PaperStyle, CanvasTextBlock } from '../types';
-import { supabase } from '../supabaseClient';
-import { Session, User, RealtimePostgresChangesPayload } from '@supabase/supabase-js';
+import { supabase, readJwtTiming, isJwtValidFor, setRealtimeAuthIfFresh } from '../supabaseClient';
+import { Session, User, RealtimeChannel, RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 
 const FOLDER_ORDER_KEY = 'nota-folder-order';
+const PROACTIVE_REFRESH_SEC = 180;
+const MIN_TOKEN_VALID_SEC = 2;
+const HIDDEN_RECONNECT_MS = 5_000;
+const SLEEP_JUMP_MS = 90_000;
+const RECONNECT_BACKOFF_MS = [1_000, 3_000, 6_000, 15_000];
+const REFRESH_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000, 60_000];
+
+const refreshMarginSec = (token: string | null | undefined, baseSec = PROACTIVE_REFRESH_SEC): number => {
+  const { iat, exp } = readJwtTiming(token);
+  if (iat !== null && exp !== null && exp > iat) {
+    return Math.min(baseSec, Math.max(3, Math.floor((exp - iat) * 0.25)));
+  }
+  return baseSec;
+};
 
 type FolderRow = Omit<Folder, 'notes'>;
 type FolderValues = Pick<FolderRow, 'name' | 'color_index'>;
@@ -183,11 +197,26 @@ export const useNoteTaker = (session: Session | null) => {
 
   const user = session?.user;
   const userId = user?.id;
+  const accessToken = session?.access_token ?? null;
+  const authSessionKey = userId ? `${userId}:${readJwtTiming(accessToken).sessionId ?? ''}` : undefined;
+  const userRef = useRef<User | undefined>(user);
+  userRef.current = user;
+  const accessTokenRef = useRef<string | null>(accessToken);
+  accessTokenRef.current = accessToken;
+  const initialLoadDoneRef = useRef(false);
+  const initialLoadFailedRef = useRef(false);
+  const initialLoadPromiseRef = useRef<Promise<void> | null>(null);
+  const tokenNotifyRef = useRef<((token: string) => void) | null>(null);
 
   useEffect(() => {
+    initialLoadDoneRef.current = false;
+    initialLoadFailedRef.current = false;
+    initialLoadPromiseRef.current = null;
+    folderWrites.current.clear();
     noteWrites.current.clear();
     pendingFolderNotesRef.current.clear();
-    if (!user) {
+    const currentUser = userRef.current;
+    if (!authSessionKey || !currentUser) {
       setFolders([]);
       setLoading(false);
       return;
@@ -198,7 +227,7 @@ export const useNoteTaker = (session: Session | null) => {
       try {
         setError(null);
         setLoading(true);
-        const data = await getFoldersWithNotes(user);
+        const data = await getFoldersWithNotes(currentUser);
         if (cancelled) return;
         const seedNoteState = (loaded: Folder[]) => {
           for (const f of loaded) {
@@ -212,9 +241,9 @@ export const useNoteTaker = (session: Session | null) => {
           }
         };
         if (data.length === 0) {
-          await createQuickNotesFolder(user.id);
+          await createQuickNotesFolder(currentUser.id);
           if (cancelled) return;
-          const reloaded = await getFoldersWithNotes(user);
+          const reloaded = await getFoldersWithNotes(currentUser);
           if (!cancelled) {
             seedNoteState(reloaded);
             setFolders(reloaded);
@@ -223,8 +252,11 @@ export const useNoteTaker = (session: Session | null) => {
           seedNoteState(data);
           setFolders(data);
         }
+        initialLoadDoneRef.current = true;
+        initialLoadFailedRef.current = false;
       } catch (error) {
         if (cancelled) return;
+        initialLoadFailedRef.current = true;
         const errorMessage = error && typeof error === 'object' && 'message' in error
           ? (error as { message: string }).message
           : String(error);
@@ -242,34 +274,55 @@ export const useNoteTaker = (session: Session | null) => {
       }
     };
 
-    fetchData();
+    const loadPromise = fetchData();
+    initialLoadPromiseRef.current = loadPromise;
     return () => {
       cancelled = true;
+      if (initialLoadPromiseRef.current === loadPromise) {
+        initialLoadPromiseRef.current = null;
+      }
     };
-  }, [userId]);
-  
-
-  const accessToken = session?.access_token ?? null;
-  const accessTokenRef = useRef<string | null>(accessToken);
-  accessTokenRef.current = accessToken;
+  }, [authSessionKey]);
 
   useEffect(() => {
-    if (accessToken) {
-      supabase.realtime.setAuth(accessToken);
-    }
+    if (!accessToken) return;
+    setRealtimeAuthIfFresh(accessToken);
+    tokenNotifyRef.current?.(accessToken);
   }, [accessToken]);
 
   useEffect(() => {
-    if (!userId) return;
-    if (accessTokenRef.current) {
-      supabase.realtime.setAuth(accessTokenRef.current);
-    }
+    if (!userId || !authSessionKey) return;
+    setRealtimeAuthIfFresh(accessTokenRef.current);
 
     let disposed = false;
+    let channelGen = 0;
+    let activeChannel: RealtimeChannel | null = null;
+    let subscribed = false;
+    let offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    let hiddenAt: number | null = document.visibilityState === 'hidden' ? Date.now() : null;
+    let reconnectAttempt = 0;
+    let reconnectTimer: number | null = null;
+    let refreshTimer: number | null = null;
+    let refreshFailures = 0;
+    let nextRefreshRetryAt = 0;
+    let lastKnownExp = readJwtTiming(accessTokenRef.current).exp;
+    let refreshInFlight: Promise<string | null> | null = null;
+    let realtimeEventSeq = 0;
+    let catchUpInFlight = false;
+    let catchUpQueued = false;
+    let catchUpStaleRetries = 0;
+    let lastCatchUpAt = 0;
+
     const pendingFetches = new Map<string, boolean>();
     const failedFetchIds = new Set<string>();
     const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const RETRY_DELAYS_MS = [1000, 3000, 10000, 15000];
+
+    const isOnline = () => !offline && (typeof navigator === 'undefined' || navigator.onLine !== false);
+    const clearWinTimer = (id: number | null): null => {
+      if (id !== null) window.clearTimeout(id);
+      return null;
+    };
 
     const clearRetryTimer = (noteId: string) => {
       const existing = retryTimers.get(noteId);
@@ -357,7 +410,7 @@ export const useNoteTaker = (session: Session | null) => {
     };
 
     const retryFailedFetches = () => {
-      if (disposed || failedFetchIds.size === 0) return;
+      if (disposed || !isOnline() || failedFetchIds.size === 0) return;
       for (const id of Array.from(failedFetchIds)) {
         if (getNoteWrite(id).deleted) {
           failedFetchIds.delete(id);
@@ -374,9 +427,270 @@ export const useNoteTaker = (session: Session | null) => {
       }
     };
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        retryFailedFetches();
+    // Keep JWTs fresh even while hidden/backgrounded (GoTrue pauses its ticker when hidden).
+    const scheduleProactiveRefresh = (token: string | null | undefined, delayOverrideMs?: number) => {
+      refreshTimer = clearWinTimer(refreshTimer);
+      if (disposed || !isOnline()) return;
+      let delayMs = delayOverrideMs;
+      if (delayMs === undefined) {
+        const { exp } = readJwtTiming(token);
+        if (exp === null) return;
+        delayMs = Math.min(2_147_483_000, Math.max(1_000, (exp - refreshMarginSec(token)) * 1000 - Date.now()));
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        if (!disposed && isOnline()) void ensureFreshToken();
+      }, delayMs);
+    };
+
+    const recordRefreshFailure = () => {
+      refreshFailures += 1;
+      const delayMs = REFRESH_BACKOFF_MS[Math.min(refreshFailures - 1, REFRESH_BACKOFF_MS.length - 1)];
+      nextRefreshRetryAt = Date.now() + delayMs;
+      scheduleProactiveRefresh(null, delayMs);
+    };
+
+    const acceptToken = (token: string) => {
+      const { exp } = readJwtTiming(token);
+      if (exp !== null && (lastKnownExp === null || exp > lastKnownExp)) {
+        lastKnownExp = exp;
+        refreshFailures = 0;
+        nextRefreshRetryAt = 0;
+      }
+      accessTokenRef.current = token;
+      setRealtimeAuthIfFresh(token);
+      if (Date.now() >= nextRefreshRetryAt) scheduleProactiveRefresh(token);
+    };
+
+    const ensureFreshToken = async (): Promise<string | null> => {
+      if (disposed) return null;
+      if (refreshInFlight) return refreshInFlight;
+
+      const run = (async (): Promise<string | null> => {
+        try {
+          const { data: sessData } = await supabase.auth.getSession();
+          const cur = sessData.session;
+          if (disposed || !cur?.access_token || cur.user.id !== userId) return null;
+          if (isJwtValidFor(cur.access_token, refreshMarginSec(cur.access_token))) {
+            acceptToken(cur.access_token);
+            return cur.access_token;
+          }
+          if (!isOnline()) {
+            return isJwtValidFor(cur.access_token, MIN_TOKEN_VALID_SEC) ? cur.access_token : null;
+          }
+          if (Date.now() < nextRefreshRetryAt) {
+            if (refreshTimer === null) scheduleProactiveRefresh(null, Math.max(250, nextRefreshRetryAt - Date.now()));
+            return isJwtValidFor(cur.access_token, MIN_TOKEN_VALID_SEC) ? cur.access_token : null;
+          }
+
+          const prevToken = cur.access_token;
+          const prevExp = readJwtTiming(prevToken).exp;
+          const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+          if (disposed) return null;
+
+          const nextSess = !refreshErr ? refreshed.session : (await supabase.auth.getSession()).data.session;
+          if (disposed) return null;
+
+          if (nextSess?.access_token && nextSess.user.id === userId && isJwtValidFor(nextSess.access_token, MIN_TOKEN_VALID_SEC)) {
+            const nextExp = readJwtTiming(nextSess.access_token).exp;
+            const advanced = nextSess.access_token !== prevToken && (prevExp === null || nextExp === null || nextExp > prevExp);
+            accessTokenRef.current = nextSess.access_token;
+            setRealtimeAuthIfFresh(nextSess.access_token);
+            if (advanced) {
+              lastKnownExp = nextExp;
+              refreshFailures = 0;
+              nextRefreshRetryAt = 0;
+              scheduleProactiveRefresh(nextSess.access_token);
+            } else {
+              recordRefreshFailure();
+            }
+            return nextSess.access_token;
+          }
+
+          recordRefreshFailure();
+          return null;
+        } catch (err) {
+          console.warn('[nota-realtime] token refresh failed:', err);
+          recordRefreshFailure();
+          return isJwtValidFor(accessTokenRef.current, MIN_TOKEN_VALID_SEC) ? accessTokenRef.current : null;
+        }
+      })();
+
+      refreshInFlight = run;
+      try {
+        return await run;
+      } finally {
+        if (refreshInFlight === run) refreshInFlight = null;
+      }
+    };
+
+    // Simple catch-up refetch when reconnecting, returning online, or returning into view.
+    const catchUpRefetch = async (force = false) => {
+      if (disposed || !isOnline()) return;
+      const now = Date.now();
+      if (!force && !catchUpInFlight && now - lastCatchUpAt < 1_500) return;
+      if (catchUpInFlight) {
+        catchUpQueued = true;
+        return;
+      }
+      const currentUser = userRef.current;
+      if (!currentUser || currentUser.id !== userId) return;
+
+      catchUpInFlight = true;
+      lastCatchUpAt = now;
+      try {
+        if (!initialLoadDoneRef.current && initialLoadPromiseRef.current) {
+          await initialLoadPromiseRef.current;
+          if (disposed) return;
+        }
+        if (!initialLoadDoneRef.current && !initialLoadFailedRef.current) return;
+        if (!isJwtValidFor(accessTokenRef.current, MIN_TOKEN_VALID_SEC)) {
+          const fresh = await ensureFreshToken();
+          if (disposed || !fresh) return;
+        }
+
+        const seqBefore = realtimeEventSeq;
+        let freshFolders = await getFoldersWithNotes(currentUser);
+        if (disposed) return;
+        if (initialLoadFailedRef.current && freshFolders.length === 0) {
+          await createQuickNotesFolder(currentUser.id);
+          if (disposed) return;
+          freshFolders = await getFoldersWithNotes(currentUser);
+          if (disposed) return;
+        }
+
+        // If a realtime event arrived mid-read, skip applying a potentially stale snapshot and re-read cleanly.
+        const cleanRead = realtimeEventSeq === seqBefore;
+        if (!cleanRead && catchUpStaleRetries < 3) {
+          catchUpStaleRetries += 1;
+          catchUpQueued = true;
+          return;
+        }
+        catchUpStaleRetries = 0;
+        if (!cleanRead) catchUpQueued = true;
+
+        const serverNoteIds = new Set<string>();
+        for (const sf of freshFolders) {
+          for (const sn of sf.notes) {
+            serverNoteIds.add(sn.id);
+            const w = getNoteWrite(sn.id);
+            if (w.deleted) continue;
+            if (cleanRead) {
+              failedFetchIds.delete(sn.id);
+              clearRetryTimer(sn.id);
+            }
+            const parked = pendingFolderNotesRef.current.get(sn.id);
+            if (parked && compareNoteRevision(sn.updated_at, parked.updated_at) >= 0) {
+              pendingFolderNotesRef.current.delete(sn.id);
+            }
+            if (w.inFlight || w.queued) {
+              if (
+                Array.isArray(sn.content) &&
+                (!w.serverUpdatedAt || compareNoteRevision(sn.updated_at, w.serverUpdatedAt) > 0) &&
+                (!w.bufferedRemote || compareNoteRevision(sn.updated_at, w.bufferedRemote.updated_at) >= 0)
+              ) {
+                w.bufferedRemote = sn;
+              }
+            } else if (!w.serverUpdatedAt || compareNoteRevision(sn.updated_at, w.serverUpdatedAt) >= 0) {
+              w.serverUpdatedAt = sn.updated_at;
+              w.baseRow = sn;
+            }
+          }
+        }
+        if (cleanRead) {
+          for (const [parkedId] of Array.from(pendingFolderNotesRef.current.entries())) {
+            if (!serverNoteIds.has(parkedId) && !noteWrites.current.get(parkedId)?.inFlight && !noteWrites.current.get(parkedId)?.queued) {
+              pendingFolderNotesRef.current.delete(parkedId);
+            }
+          }
+        }
+
+        if (initialLoadFailedRef.current) {
+          initialLoadDoneRef.current = true;
+          initialLoadFailedRef.current = false;
+          setError(null);
+          setLoading(false);
+        }
+
+        setFolders(currentFolders => {
+          if (disposed) return currentFolders;
+          const existingFolders = new Map(currentFolders.map(f => [f.id, f]));
+          const existingNotes = new Map<string, Note>();
+          for (const f of currentFolders) {
+            for (const n of f.notes) existingNotes.set(n.id, n);
+          }
+
+          const nextFolders = freshFolders.map(sf => {
+            const ef = existingFolders.get(sf.id);
+            const fw = folderWrites.current.get(sf.id);
+            const meta = ef && fw && fw.pending > 0
+              ? { id: sf.id, name: ef.name, created_at: ef.created_at, color_index: ef.color_index }
+              : { id: sf.id, name: sf.name, created_at: sf.created_at, color_index: sf.color_index };
+
+            const notes: Note[] = [];
+            for (const sn of sf.notes) {
+              const w = noteWrites.current.get(sn.id);
+              if (w?.deleted) continue;
+              const existing = existingNotes.get(sn.id);
+              let chosen: Note;
+              if (existing && (w?.inFlight || w?.queued)) {
+                chosen =
+                  existing.folder_id === sn.folder_id && existing.is_pinned === sn.is_pinned
+                    ? existing
+                    : { ...existing, folder_id: sn.folder_id, is_pinned: sn.is_pinned };
+              } else if (existing && compareNoteRevision(sn.updated_at, existing.updated_at) < 0) {
+                chosen = existing;
+              } else if (
+                existing &&
+                existing.updated_at === sn.updated_at &&
+                existing.folder_id === sn.folder_id &&
+                existing.title === sn.title &&
+                existing.is_pinned === sn.is_pinned &&
+                existing.paper_style === sn.paper_style &&
+                existing.paper_color === sn.paper_color &&
+                existing.font_size === sn.font_size &&
+                JSON.stringify(existing.content) === JSON.stringify(sn.content)
+              ) {
+                chosen = existing;
+              } else {
+                chosen = sn;
+              }
+              notes.push(chosen);
+            }
+            if (ef) {
+              for (const localNote of ef.notes) {
+                const w = noteWrites.current.get(localNote.id);
+                if (!serverNoteIds.has(localNote.id) && !w?.deleted && (w?.inFlight || w?.queued)) {
+                  notes.push(localNote);
+                }
+              }
+            }
+            notes.sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
+            const unchanged =
+              ef &&
+              ef.name === meta.name &&
+              ef.color_index === meta.color_index &&
+              ef.notes.length === notes.length &&
+              ef.notes.every((n, i) => n === notes[i]);
+            return unchanged ? ef : { ...meta, notes };
+          });
+
+          if (
+            nextFolders.length === currentFolders.length &&
+            nextFolders.every((f, i) => f === currentFolders[i])
+          ) {
+            return currentFolders;
+          }
+          return nextFolders;
+        });
+      } catch (err) {
+        console.warn('[nota-realtime] catch-up refetch failed:', err);
+      } finally {
+        catchUpInFlight = false;
+        if (!disposed && catchUpQueued) {
+          catchUpQueued = false;
+          void catchUpRefetch(true);
+        }
       }
     };
 
@@ -411,6 +725,7 @@ export const useNoteTaker = (session: Session | null) => {
     };
 
     const handleDbChange = (payload: RealtimePostgresChangesPayload<Record<string, unknown>>) => {
+      realtimeEventSeq += 1;
       const { eventType, table } = payload;
       const newRecord = 'new' in payload ? payload.new as unknown as Record<string, unknown> : undefined;
       const oldRecord = 'old' in payload ? payload.old as unknown as Record<string, unknown> : undefined;
@@ -494,33 +809,225 @@ export const useNoteTaker = (session: Session | null) => {
       });
     };
 
-    const userFilter = `user_id=eq.${userId}`;
-    const channel = supabase.channel(`public-changes-${userId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notes', filter: userFilter }, handleDbChange)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notes', filter: userFilter }, handleDbChange)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'folders', filter: userFilter }, handleDbChange)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'folders', filter: userFilter }, handleDbChange)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'delete_events', filter: userFilter }, handleDbChange)
-      .subscribe((status) => {
+    const resetRealtimeSocket = () => {
+      supabase.realtime.disconnect();
+      // @supabase/realtime-js 2.10.2 leaves pendingHeartbeatRef/sendBuffer populated on disconnect().
+      supabase.realtime.pendingHeartbeatRef = null;
+      supabase.realtime.sendBuffer = [];
+    };
+
+    const detachChannel = async (ch: RealtimeChannel, disconnectFirst: boolean) => {
+      if (disconnectFirst || (supabase.realtime.conn !== null && !supabase.realtime.isConnected())) {
+        resetRealtimeSocket();
+      }
+      await Promise.race([
+        supabase.removeChannel(ch).catch(() => {}),
+        new Promise<void>(resolve => window.setTimeout(resolve, 400)),
+      ]);
+      if (disconnectFirst || !supabase.realtime.isConnected()) {
+        // Drop stale heartbeat state and any phx_leave queued by unsubscribe() on a closed socket.
+        supabase.realtime.pendingHeartbeatRef = null;
+        supabase.realtime.sendBuffer = [];
+      }
+    };
+
+    const scheduleReconnect = (forceFreshSocket = false) => {
+      if (disposed || reconnectTimer !== null || !isOnline()) return;
+      const delay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
+      const attemptIdx = reconnectAttempt;
+      reconnectAttempt += 1;
+      const refreshWait =
+        nextRefreshRetryAt > Date.now() && !isJwtValidFor(accessTokenRef.current, MIN_TOKEN_VALID_SEC)
+          ? nextRefreshRetryAt - Date.now()
+          : 0;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!disposed) void subscribeChannel(forceFreshSocket || attemptIdx >= 2);
+      }, Math.max(delay, refreshWait));
+    };
+
+    const subscribeChannel = async (forceFreshSocket = false) => {
+      if (disposed) return;
+      const myGen = ++channelGen;
+      reconnectTimer = clearWinTimer(reconnectTimer);
+      subscribed = false;
+
+      const prev = activeChannel;
+      activeChannel = null;
+      if (prev) {
+        await detachChannel(prev, forceFreshSocket);
+        if (disposed || myGen !== channelGen) return;
+      } else if (forceFreshSocket || (supabase.realtime.conn !== null && !supabase.realtime.isConnected())) {
+        resetRealtimeSocket();
+      }
+      if (!isOnline()) return;
+
+      let token = accessTokenRef.current;
+      if (!token || !isJwtValidFor(token, MIN_TOKEN_VALID_SEC)) {
+        token = await ensureFreshToken();
+        if (disposed || myGen !== channelGen) return;
+      } else if (!isJwtValidFor(token, refreshMarginSec(token))) {
+        void ensureFreshToken();
+      }
+      if (!token) {
+        scheduleReconnect(false);
+        return;
+      }
+
+      setRealtimeAuthIfFresh(token);
+      const dispatch = (payload: RealtimePostgresChangesPayload<Record<string, unknown>>) => {
+        if (!disposed && myGen === channelGen) handleDbChange(payload);
+      };
+
+      const userFilter = `user_id=eq.${userId}`;
+      const ch = supabase
+        .channel(`public-changes-${userId}-${myGen}`)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notes', filter: userFilter }, dispatch)
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notes', filter: userFilter }, dispatch)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'folders', filter: userFilter }, dispatch)
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'folders', filter: userFilter }, dispatch)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'delete_events', filter: userFilter }, dispatch);
+
+      activeChannel = ch;
+      ch.subscribe((status, err) => {
+        if (disposed || myGen !== channelGen) return;
         if (status === 'SUBSCRIBED') {
+          subscribed = true;
+          reconnectAttempt = 0;
           retryFailedFetches();
+          void catchUpRefetch(true);
+          return;
+        }
+        if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn(`[nota-realtime] channel ${status}`, err?.message ?? '');
+          const faultGen = ++channelGen;
+          subscribed = false;
+          if (activeChannel === ch) activeChannel = null;
+          void detachChannel(ch, status === 'TIMED_OUT').finally(() => {
+            if (!disposed && channelGen === faultGen) scheduleReconnect(status === 'TIMED_OUT');
+          });
         }
       });
+    };
 
-    window.addEventListener('online', retryFailedFetches);
+    const isHealthy = () =>
+      activeChannel !== null &&
+      subscribed &&
+      supabase.realtime.isConnected() &&
+      supabase.realtime.getChannels().includes(activeChannel);
+
+    tokenNotifyRef.current = (token: string) => {
+      if (disposed || !isJwtValidFor(token, MIN_TOKEN_VALID_SEC)) return;
+      const { exp } = readJwtTiming(token);
+      const advanced = exp !== null && (lastKnownExp === null || exp > lastKnownExp);
+      acceptToken(token);
+      if (advanced && !isHealthy() && isOnline()) {
+        reconnectAttempt = 0;
+        reconnectTimer = clearWinTimer(reconnectTimer);
+        void subscribeChannel(!supabase.realtime.isConnected());
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+        return;
+      }
+      const hiddenMs = hiddenAt !== null ? Date.now() - hiddenAt : 0;
+      hiddenAt = null;
+      if (!isOnline()) return;
+      retryFailedFetches();
+      void catchUpRefetch(hiddenMs >= 1_000 || !isHealthy());
+      if (hiddenMs >= HIDDEN_RECONNECT_MS || !isHealthy()) {
+        reconnectAttempt = 0;
+        void subscribeChannel(true);
+      } else if (!isJwtValidFor(accessTokenRef.current, refreshMarginSec(accessTokenRef.current))) {
+        void ensureFreshToken();
+      }
+    };
+
+    const handleOnline = () => {
+      offline = false;
+      reconnectAttempt = 0;
+      refreshFailures = 0;
+      nextRefreshRetryAt = 0;
+      retryFailedFetches();
+      void catchUpRefetch(true);
+      void subscribeChannel(true);
+    };
+
+    const handleOffline = () => {
+      offline = true;
+      reconnectTimer = clearWinTimer(reconnectTimer);
+      refreshTimer = clearWinTimer(refreshTimer);
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (!isOnline()) return;
+      reconnectAttempt = 0;
+      refreshFailures = 0;
+      nextRefreshRetryAt = 0;
+      retryFailedFetches();
+      void catchUpRefetch(true);
+      void subscribeChannel(true);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('pageshow', handlePageShow);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    // Lightweight 30s check for OS sleep-while-visible, background token expiry, or stalled channels.
+    let lastTickAt = Date.now();
+    const healthTimer = window.setInterval(() => {
+      if (disposed || !isOnline()) return;
+      const now = Date.now();
+      const slept = now - lastTickAt > SLEEP_JUMP_MS;
+      lastTickAt = now;
+      if (slept) {
+        reconnectAttempt = 0;
+        void catchUpRefetch(true);
+        void subscribeChannel(true);
+        return;
+      }
+      if (initialLoadFailedRef.current) {
+        void catchUpRefetch(true);
+      }
+      if (!isJwtValidFor(accessTokenRef.current, refreshMarginSec(accessTokenRef.current))) {
+        void ensureFreshToken();
+      }
+      if (!isHealthy() && reconnectTimer === null) {
+        void subscribeChannel(!supabase.realtime.isConnected());
+      }
+    }, 30_000);
+
+    scheduleProactiveRefresh(accessTokenRef.current);
+    void subscribeChannel(false);
 
     return () => {
       disposed = true;
+      channelGen += 1;
+      tokenNotifyRef.current = null;
       retryFailedNoteRef.current = null;
-      window.removeEventListener('online', retryFailedFetches);
+      reconnectTimer = clearWinTimer(reconnectTimer);
+      refreshTimer = clearWinTimer(refreshTimer);
+      window.clearInterval(healthTimer);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       retryTimers.forEach(clearTimeout);
       retryTimers.clear();
       failedFetchIds.clear();
-      supabase.removeChannel(channel);
+      if (activeChannel) {
+        const ch = activeChannel;
+        activeChannel = null;
+        void supabase.removeChannel(ch).catch(() => {});
+      }
     };
-  }, [userId, getNoteWrite, applyServerNote, parkNoteForUnseenFolder]); 
+  }, [userId, authSessionKey, getNoteWrite, applyServerNote, parkNoteForUnseenFolder]); 
 
 
   const addFolder = useCallback(async (name: string): Promise<string | null> => {
