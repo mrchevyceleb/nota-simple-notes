@@ -20,6 +20,7 @@ type NoteWriteState = {
   pendingMetaOps: number;
   metaFailed: boolean;
   metaBaseline: Note | null;
+  hasUnappliedCommit: boolean;
   hydrationSeq: number;
   waiters: Array<(ok: boolean) => void>;
 };
@@ -226,6 +227,7 @@ export const useNoteTaker = (session: Session | null) => {
         pendingMetaOps: 0,
         metaFailed: false,
         metaBaseline: null,
+        hasUnappliedCommit: false,
         hydrationSeq: 0,
         waiters: [],
       };
@@ -234,12 +236,12 @@ export const useNoteTaker = (session: Session | null) => {
     return state;
   }, []);
 
-  const applyServerNote = useCallback((serverNote: Note, opts?: { allowInsert?: boolean }) => {
+  const applyServerNote = useCallback((serverNote: Note, opts?: { allowInsert?: boolean; force?: boolean }) => {
     const safeNote = normalizeNote(serverNote);
     setFolders(currentFolders => {
       const existing = currentFolders.flatMap(f => f.notes).find(n => n.id === safeNote.id);
       if (!existing && !opts?.allowInsert) return currentFolders;
-      if (existing && compareNoteRevision(safeNote.updated_at, existing.updated_at) < 0) {
+      if (!opts?.force && existing && compareNoteRevision(safeNote.updated_at, existing.updated_at) < 0) {
         return currentFolders;
       }
       const withoutNote = currentFolders.map(f => ({
@@ -374,6 +376,35 @@ export const useNoteTaker = (session: Session | null) => {
     }
   }, [getNoteWrite, applyServerNote, hydrateNoteFromServer, hydrateFolderFromServer]);
 
+  const restoreConfirmedMetadata = useCallback((noteId: string, confirmed: Note) => {
+    setFolders(currentFolders => {
+      let targetNote: Note | undefined;
+      const withoutNote = currentFolders.map(f => {
+        const found = f.notes.find(n => n.id === noteId);
+        if (found) {
+          targetNote = {
+            ...found,
+            folder_id: confirmed.folder_id,
+            is_pinned: confirmed.is_pinned,
+          };
+          return { ...f, notes: f.notes.filter(n => n.id !== noteId) };
+        }
+        return f;
+      });
+      if (!targetNote) return currentFolders;
+      if (!withoutNote.some(f => f.id === confirmed.folder_id)) return currentFolders;
+      return withoutNote.map(f => {
+        if (f.id === confirmed.folder_id) {
+          return {
+            ...f,
+            notes: [targetNote!, ...f.notes].sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at)),
+          };
+        }
+        return f;
+      });
+    });
+  }, []);
+
   const finishMetaOp = useCallback((
     noteId: string,
     expectedUserId: string,
@@ -395,6 +426,8 @@ export const useNoteTaker = (session: Session | null) => {
     w.metaFailed = false;
     const hadOverflow = w.bufferedOverflow;
     w.bufferedOverflow = false;
+    const hadUnappliedCommit = w.hasUnappliedCommit;
+    w.hasUnappliedCommit = false;
     const baseline = w.metaBaseline;
     w.metaBaseline = null;
     const patches = w.bufferedPatches;
@@ -413,7 +446,7 @@ export const useNoteTaker = (session: Session | null) => {
         const complete = normalizeNote(merged);
         w.serverUpdatedAt = complete.updated_at;
         w.baseRow = complete;
-        applyServerNote(complete, { allowInsert: true });
+        applyServerNote(complete, { allowInsert: true, force: hadUnappliedCommit });
         if (!foldersRef.current.some(f => f.id === complete.folder_id)) {
           void hydrateFolderFromServer(complete.folder_id, expectedUserId);
         }
@@ -426,13 +459,21 @@ export const useNoteTaker = (session: Session | null) => {
       return;
     }
 
+    if (hadUnappliedCommit && w.baseRow && isCompleteNote(w.baseRow)) {
+      applyServerNote(w.baseRow, { allowInsert: true, force: true });
+      if (!foldersRef.current.some(f => f.id === w.baseRow!.folder_id)) {
+        void hydrateFolderFromServer(w.baseRow.folder_id, expectedUserId);
+      }
+    }
+
     if (hadFailure) {
-      if (baseline) {
-        applyServerNote(baseline, { allowInsert: true });
+      const confirmed = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : baseline;
+      if (confirmed) {
+        restoreConfirmedMetadata(noteId, confirmed);
       }
       void hydrateNoteFromServer(noteId, expectedUserId);
     }
-  }, [getNoteWrite, applyServerNote, hydrateNoteFromServer, hydrateFolderFromServer]);
+  }, [getNoteWrite, applyServerNote, restoreConfirmedMetadata, hydrateNoteFromServer, hydrateFolderFromServer]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -531,6 +572,7 @@ export const useNoteTaker = (session: Session | null) => {
       w.pendingMetaOps = 0;
       w.metaFailed = false;
       w.metaBaseline = null;
+      w.hasUnappliedCommit = false;
       w.waiters.splice(0).forEach(fn => fn(false));
       setFolders(currentFolders =>
         currentFolders.map(folder => ({
@@ -696,6 +738,7 @@ export const useNoteTaker = (session: Session | null) => {
       w.pendingMetaOps = 0;
       w.metaFailed = false;
       w.metaBaseline = null;
+      w.hasUnappliedCommit = false;
       w.waiters.splice(0).forEach(fn => fn(false));
     });
     
@@ -899,6 +942,7 @@ export const useNoteTaker = (session: Session | null) => {
     w.pendingMetaOps = 0;
     w.metaFailed = false;
     w.metaBaseline = null;
+    w.hasUnappliedCommit = false;
     w.waiters.splice(0).forEach(fn => fn(false));
 
     setFolders(currentFolders =>
@@ -1030,6 +1074,7 @@ export const useNoteTaker = (session: Session | null) => {
                   w.bufferedPatches = [];
                   w.bufferedOverflow = false;
                   w.metaBaseline = null;
+                  w.hasUnappliedCommit = false;
                   setFolders(curr => curr.map(f => ({
                     ...f,
                     notes: f.notes.filter(n => n.id !== noteToWrite.id),
@@ -1080,11 +1125,14 @@ export const useNoteTaker = (session: Session | null) => {
                   w.serverUpdatedAt = lastCommittedRow.updated_at;
                   w.baseRow = lastCommittedRow;
                   w.metaBaseline = lastCommittedRow;
+                  w.hasUnappliedCommit = true;
                 }
               }
             } else {
               const hadMetaFailure = w.metaFailed;
               w.metaFailed = false;
+              w.hasUnappliedCommit = false;
+              const baseline = w.metaBaseline;
               w.metaBaseline = null;
               const hadOverflow = w.bufferedOverflow;
               w.bufferedOverflow = false;
@@ -1120,7 +1168,14 @@ export const useNoteTaker = (session: Session | null) => {
                   const complete = normalizeNote(merged);
                   w.serverUpdatedAt = complete.updated_at;
                   w.baseRow = complete;
+                  if (hadMetaFailure) {
+                    restoreConfirmedMetadata(noteId, complete);
+                  }
                 } else if (hadMetaFailure) {
+                  const confirmed = (w.baseRow && isCompleteNote(w.baseRow)) ? w.baseRow : baseline;
+                  if (confirmed) {
+                    restoreConfirmedMetadata(noteId, confirmed);
+                  }
                   void hydrateNoteFromServer(noteId, expectedUserId);
                 }
               }
@@ -1134,7 +1189,7 @@ export const useNoteTaker = (session: Session | null) => {
 
       void drain();
     });
-  }, [getNoteWrite, applyServerNote, hydrateNoteFromServer, hydrateFolderFromServer]);
+  }, [getNoteWrite, applyServerNote, restoreConfirmedMetadata, hydrateNoteFromServer, hydrateFolderFromServer]);
   
   const togglePinNote = useCallback(async (_folderId: string, noteId: string): Promise<string | null> => {
     const currentUserId = activeUserIdRef.current;
