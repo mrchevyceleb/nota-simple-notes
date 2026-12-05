@@ -10,6 +10,8 @@ const HIDDEN_RECONNECT_MS = 5_000;
 const SLEEP_JUMP_MS = 90_000;
 const RECONNECT_BACKOFF_MS = [1_000, 3_000, 6_000, 15_000];
 const REFRESH_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000, 60_000];
+const CATCHUP_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000];
+const PAGE_SIZE = 1_000;
 
 const refreshMarginSec = (token: string | null | undefined, baseSec = PROACTIVE_REFRESH_SEC): number => {
   const { iat, exp } = readJwtTiming(token);
@@ -25,6 +27,7 @@ type FolderWrites = { pending: number; failed: boolean; seq: number; remoteSeq: 
 type NoteWriteState = {
   inFlight: boolean;
   queued: Note | null;
+  dirtyLocal: boolean;
   deleted: boolean;
   serverUpdatedAt: string;
   baseRow: Note | null;
@@ -81,21 +84,48 @@ const createQuickNotesFolder = async (userId: string) => {
     if (error && error.code !== UNIQUE_VIOLATION) throw error;
 };
 
+const fetchAllRows = async <T,>(
+    fetchPage: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: unknown }>
+): Promise<T[]> => {
+    const rows: T[] = [];
+    for (let from = 0; ; from += PAGE_SIZE) {
+        const { data, error } = await fetchPage(from, from + PAGE_SIZE - 1);
+        if (error) throw error;
+        const page = (data ?? []) as T[];
+        rows.push(...page);
+        if (page.length < PAGE_SIZE) break;
+    }
+    return rows;
+};
+
 const getFoldersWithNotes = async (user: User): Promise<Folder[]> => {
-    // Parallelize fetching for performance
-    const [foldersResult, notesResult] = await Promise.all([
-        supabase.from('folders').select('*').eq('user_id', user.id),
-        supabase.from('notes').select('*').eq('user_id', user.id).order('updated_at', { ascending: false })
+    // Parallelize fetching for performance; paginate past PostgREST's 1,000-row default cap.
+    const [foldersList, rawNotes] = await Promise.all([
+        fetchAllRows<FolderRow>((from, to) =>
+            supabase.from('folders').select('*').eq('user_id', user.id).order('id', { ascending: true }).range(from, to)
+        ),
+        fetchAllRows<Note>((from, to) =>
+            supabase
+                .from('notes')
+                .select('*')
+                .eq('user_id', user.id)
+                .order('updated_at', { ascending: false })
+                .order('id', { ascending: false })
+                .range(from, to)
+        ),
     ]);
 
-    const { data: foldersData, error: foldersError } = foldersResult;
-    const { data: notesData, error: notesError } = notesResult;
-
-    if (foldersError) throw foldersError;
-    if (notesError) throw notesError;
-
-    const notes = notesData as unknown as Note[];
-    const folders: Folder[] = (foldersData as unknown as FolderRow[]).map(f => ({
+    const foldersById = new Map<string, FolderRow>();
+    for (const f of foldersList) foldersById.set(f.id, f);
+    const notesById = new Map<string, Note>();
+    for (const n of rawNotes) {
+        const existing = notesById.get(n.id);
+        if (!existing || compareNoteRevision(n.updated_at, existing.updated_at) >= 0) {
+            notesById.set(n.id, n);
+        }
+    }
+    const notes = Array.from(notesById.values()).sort((a, b) => compareNoteRevision(b.updated_at, a.updated_at));
+    const folders: Folder[] = Array.from(foldersById.values()).map(f => ({
         ...f,
         notes: notes.filter(n => n.folder_id === f.id),
     }));
@@ -129,7 +159,7 @@ export const useNoteTaker = (session: Session | null) => {
   const getNoteWrite = useCallback((noteId: string): NoteWriteState => {
     let state = noteWrites.current.get(noteId);
     if (!state) {
-      state = { inFlight: false, queued: null, deleted: false, serverUpdatedAt: '', baseRow: null, bufferedRemote: null, waiters: [] };
+      state = { inFlight: false, queued: null, dirtyLocal: false, deleted: false, serverUpdatedAt: '', baseRow: null, bufferedRemote: null, waiters: [] };
       noteWrites.current.set(noteId, state);
     }
     return state;
@@ -178,7 +208,7 @@ export const useNoteTaker = (session: Session | null) => {
       pendingFolderNotesRef.current.delete(noteId);
       const w = getNoteWrite(noteId);
       if (w.deleted) continue;
-      if (w.inFlight || w.queued) {
+      if (w.inFlight || w.queued || w.dirtyLocal) {
         if (!w.bufferedRemote || compareNoteRevision(parkedNote.updated_at, w.bufferedRemote.updated_at) >= 0) {
           w.bufferedRemote = parkedNote;
         }
@@ -308,10 +338,16 @@ export const useNoteTaker = (session: Session | null) => {
     let lastKnownExp = readJwtTiming(accessTokenRef.current).exp;
     let refreshInFlight: Promise<string | null> | null = null;
     let realtimeEventSeq = 0;
+    let fetchEpoch = 0;
+    let lastAppliedCatchUpEpoch = 0;
     let catchUpInFlight = false;
     let catchUpQueued = false;
+    let catchUpPending = false;
+    let catchUpFailures = 0;
+    let catchUpRetryTimer: number | null = null;
     let catchUpStaleRetries = 0;
     let lastCatchUpAt = 0;
+    const realtimeInsertedFolderIds = new Set<string>();
 
     const pendingFetches = new Map<string, boolean>();
     const failedFetchIds = new Set<string>();
@@ -336,7 +372,7 @@ export const useNoteTaker = (session: Session | null) => {
       if (!Array.isArray(incomingNote.content)) return;
       const w = getNoteWrite(incomingNote.id);
       if (w.deleted) return;
-      if (w.inFlight || w.queued) {
+      if (w.inFlight || w.queued || w.dirtyLocal) {
         if (!w.bufferedRemote || compareNoteRevision(incomingNote.updated_at, w.bufferedRemote.updated_at) >= 0) {
           w.bufferedRemote = incomingNote;
         }
@@ -368,6 +404,7 @@ export const useNoteTaker = (session: Session | null) => {
         return;
       }
       pendingFetches.set(noteId, false);
+      const startedEpoch = fetchEpoch;
       let shouldRetry = false;
       try {
         const { data, error: fetchError } = await supabase
@@ -375,7 +412,7 @@ export const useNoteTaker = (session: Session | null) => {
           .select('*')
           .eq('id', noteId)
           .maybeSingle();
-        if (disposed) return;
+        if (disposed || startedEpoch < lastAppliedCatchUpEpoch) return;
         if (fetchError) {
           failedFetchIds.add(noteId);
           shouldRetry = true;
@@ -385,6 +422,7 @@ export const useNoteTaker = (session: Session | null) => {
         if (!data) return;
         applyIncomingNote(data as unknown as Note);
       } catch (err) {
+        if (disposed || startedEpoch < lastAppliedCatchUpEpoch) return;
         console.error('Error fetching full note for realtime update:', err);
         failedFetchIds.add(noteId);
         shouldRetry = true;
@@ -394,7 +432,7 @@ export const useNoteTaker = (session: Session | null) => {
         if (!disposed && !getNoteWrite(noteId).deleted) {
           if (needsRefetch) {
             void fetchFullNote(noteId, 0);
-          } else if (shouldRetry && failedFetchIds.has(noteId)) {
+          } else if (shouldRetry && failedFetchIds.has(noteId) && startedEpoch >= lastAppliedCatchUpEpoch) {
             const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
             clearRetryTimer(noteId);
             const timer = setTimeout(() => {
@@ -466,21 +504,36 @@ export const useNoteTaker = (session: Session | null) => {
       if (disposed) return null;
       if (refreshInFlight) return refreshInFlight;
 
+      const cached = accessTokenRef.current;
+      if (cached && isJwtValidFor(cached, refreshMarginSec(cached))) {
+        acceptToken(cached);
+        return cached;
+      }
+      if (!isOnline()) {
+        return isJwtValidFor(cached, MIN_TOKEN_VALID_SEC) ? cached : null;
+      }
+      if (Date.now() < nextRefreshRetryAt) {
+        if (refreshTimer === null) scheduleProactiveRefresh(null, Math.max(250, nextRefreshRetryAt - Date.now()));
+        return isJwtValidFor(cached, MIN_TOKEN_VALID_SEC) ? cached : null;
+      }
+
       const run = (async (): Promise<string | null> => {
         try {
-          const { data: sessData } = await supabase.auth.getSession();
+          const { data: sessData, error: sessErr } = await supabase.auth.getSession();
+          if (disposed) return null;
+          if (sessErr) {
+            recordRefreshFailure();
+            return isJwtValidFor(accessTokenRef.current, MIN_TOKEN_VALID_SEC) ? accessTokenRef.current : null;
+          }
           const cur = sessData.session;
-          if (disposed || !cur?.access_token || cur.user.id !== userId) return null;
+          if (!cur?.access_token) {
+            recordRefreshFailure();
+            return null;
+          }
+          if (cur.user.id !== userId) return null;
           if (isJwtValidFor(cur.access_token, refreshMarginSec(cur.access_token))) {
             acceptToken(cur.access_token);
             return cur.access_token;
-          }
-          if (!isOnline()) {
-            return isJwtValidFor(cur.access_token, MIN_TOKEN_VALID_SEC) ? cur.access_token : null;
-          }
-          if (Date.now() < nextRefreshRetryAt) {
-            if (refreshTimer === null) scheduleProactiveRefresh(null, Math.max(250, nextRefreshRetryAt - Date.now()));
-            return isJwtValidFor(cur.access_token, MIN_TOKEN_VALID_SEC) ? cur.access_token : null;
           }
 
           const prevToken = cur.access_token;
@@ -488,9 +541,7 @@ export const useNoteTaker = (session: Session | null) => {
           const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
           if (disposed) return null;
 
-          const nextSess = !refreshErr ? refreshed.session : (await supabase.auth.getSession()).data.session;
-          if (disposed) return null;
-
+          const nextSess = !refreshErr ? refreshed.session : null;
           if (nextSess?.access_token && nextSess.user.id === userId && isJwtValidFor(nextSess.access_token, MIN_TOKEN_VALID_SEC)) {
             const nextExp = readJwtTiming(nextSess.access_token).exp;
             const advanced = nextSess.access_token !== prevToken && (prevExp === null || nextExp === null || nextExp > prevExp);
@@ -507,8 +558,15 @@ export const useNoteTaker = (session: Session | null) => {
             return nextSess.access_token;
           }
 
+          // Another tab may have already rotated and pushed a fresher session via onAuthStateChange.
+          const latestCached = accessTokenRef.current;
+          if (latestCached && latestCached !== prevToken && isJwtValidFor(latestCached, MIN_TOKEN_VALID_SEC)) {
+            acceptToken(latestCached);
+            return latestCached;
+          }
+
           recordRefreshFailure();
-          return null;
+          return isJwtValidFor(prevToken, MIN_TOKEN_VALID_SEC) ? prevToken : null;
         } catch (err) {
           console.warn('[nota-realtime] token refresh failed:', err);
           recordRefreshFailure();
@@ -524,9 +582,25 @@ export const useNoteTaker = (session: Session | null) => {
       }
     };
 
+    const scheduleCatchUpRetry = () => {
+      if (disposed || !isOnline() || catchUpRetryTimer !== null) return;
+      const delay = CATCHUP_BACKOFF_MS[Math.min(catchUpFailures, CATCHUP_BACKOFF_MS.length - 1)];
+      catchUpFailures += 1;
+      catchUpRetryTimer = window.setTimeout(() => {
+        catchUpRetryTimer = null;
+        if (!disposed && isOnline() && (catchUpPending || initialLoadFailedRef.current)) {
+          void catchUpRefetch(true);
+        }
+      }, delay);
+    };
+
     // Simple catch-up refetch when reconnecting, returning online, or returning into view.
     const catchUpRefetch = async (force = false) => {
-      if (disposed || !isOnline()) return;
+      if (disposed) return;
+      if (!isOnline()) {
+        catchUpPending = true;
+        return;
+      }
       const now = Date.now();
       if (!force && !catchUpInFlight && now - lastCatchUpAt < 1_500) return;
       if (catchUpInFlight) {
@@ -537,6 +611,8 @@ export const useNoteTaker = (session: Session | null) => {
       if (!currentUser || currentUser.id !== userId) return;
 
       catchUpInFlight = true;
+      catchUpPending = true;
+      catchUpRetryTimer = clearWinTimer(catchUpRetryTimer);
       lastCatchUpAt = now;
       try {
         if (!initialLoadDoneRef.current && initialLoadPromiseRef.current) {
@@ -546,10 +622,16 @@ export const useNoteTaker = (session: Session | null) => {
         if (!initialLoadDoneRef.current && !initialLoadFailedRef.current) return;
         if (!isJwtValidFor(accessTokenRef.current, MIN_TOKEN_VALID_SEC)) {
           const fresh = await ensureFreshToken();
-          if (disposed || !fresh) return;
+          if (disposed) return;
+          if (!fresh) {
+            scheduleCatchUpRetry();
+            return;
+          }
         }
 
         const seqBefore = realtimeEventSeq;
+        const readEpoch = ++fetchEpoch;
+        realtimeInsertedFolderIds.clear();
         let freshFolders = await getFoldersWithNotes(currentUser);
         if (disposed) return;
         if (initialLoadFailedRef.current && freshFolders.length === 0) {
@@ -559,15 +641,14 @@ export const useNoteTaker = (session: Session | null) => {
           if (disposed) return;
         }
 
-        // If a realtime event arrived mid-read, skip applying a potentially stale snapshot and re-read cleanly.
+        // If a realtime event arrived mid-read, retry up to twice before applying without looping forever.
         const cleanRead = realtimeEventSeq === seqBefore;
-        if (!cleanRead && catchUpStaleRetries < 3) {
+        if (!cleanRead && catchUpStaleRetries < 2) {
           catchUpStaleRetries += 1;
           catchUpQueued = true;
           return;
         }
         catchUpStaleRetries = 0;
-        if (!cleanRead) catchUpQueued = true;
 
         const serverNoteIds = new Set<string>();
         for (const sf of freshFolders) {
@@ -583,7 +664,7 @@ export const useNoteTaker = (session: Session | null) => {
             if (parked && compareNoteRevision(sn.updated_at, parked.updated_at) >= 0) {
               pendingFolderNotesRef.current.delete(sn.id);
             }
-            if (w.inFlight || w.queued) {
+            if (w.inFlight || w.queued || w.dirtyLocal) {
               if (
                 Array.isArray(sn.content) &&
                 (!w.serverUpdatedAt || compareNoteRevision(sn.updated_at, w.serverUpdatedAt) > 0) &&
@@ -597,9 +678,17 @@ export const useNoteTaker = (session: Session | null) => {
             }
           }
         }
+        lastAppliedCatchUpEpoch = Math.max(lastAppliedCatchUpEpoch, readEpoch);
         if (cleanRead) {
+          for (const id of Array.from(failedFetchIds)) {
+            if (!serverNoteIds.has(id)) {
+              failedFetchIds.delete(id);
+              clearRetryTimer(id);
+            }
+          }
           for (const [parkedId] of Array.from(pendingFolderNotesRef.current.entries())) {
-            if (!serverNoteIds.has(parkedId) && !noteWrites.current.get(parkedId)?.inFlight && !noteWrites.current.get(parkedId)?.queued) {
+            const pw = noteWrites.current.get(parkedId);
+            if (!serverNoteIds.has(parkedId) && !pw?.inFlight && !pw?.queued && !pw?.dirtyLocal) {
               pendingFolderNotesRef.current.delete(parkedId);
             }
           }
@@ -612,6 +701,7 @@ export const useNoteTaker = (session: Session | null) => {
           setLoading(false);
         }
 
+        const midReadAddedFolders = cleanRead ? null : new Set(realtimeInsertedFolderIds);
         setFolders(currentFolders => {
           if (disposed) return currentFolders;
           const existingFolders = new Map(currentFolders.map(f => [f.id, f]));
@@ -620,6 +710,7 @@ export const useNoteTaker = (session: Session | null) => {
             for (const n of f.notes) existingNotes.set(n.id, n);
           }
 
+          const freshFolderIds = new Set(freshFolders.map(f => f.id));
           const nextFolders = freshFolders.map(sf => {
             const ef = existingFolders.get(sf.id);
             const fw = folderWrites.current.get(sf.id);
@@ -633,7 +724,7 @@ export const useNoteTaker = (session: Session | null) => {
               if (w?.deleted) continue;
               const existing = existingNotes.get(sn.id);
               let chosen: Note;
-              if (existing && (w?.inFlight || w?.queued)) {
+              if (existing && (w?.inFlight || w?.queued || w?.dirtyLocal)) {
                 chosen =
                   existing.folder_id === sn.folder_id && existing.is_pinned === sn.is_pinned
                     ? existing
@@ -660,7 +751,7 @@ export const useNoteTaker = (session: Session | null) => {
             if (ef) {
               for (const localNote of ef.notes) {
                 const w = noteWrites.current.get(localNote.id);
-                if (!serverNoteIds.has(localNote.id) && !w?.deleted && (w?.inFlight || w?.queued)) {
+                if (!serverNoteIds.has(localNote.id) && !w?.deleted && (w?.inFlight || w?.queued || w?.dirtyLocal)) {
                   notes.push(localNote);
                 }
               }
@@ -675,6 +766,14 @@ export const useNoteTaker = (session: Session | null) => {
             return unchanged ? ef : { ...meta, notes };
           });
 
+          if (midReadAddedFolders && midReadAddedFolders.size > 0) {
+            for (const ef of currentFolders) {
+              if (midReadAddedFolders.has(ef.id) && !freshFolderIds.has(ef.id)) {
+                nextFolders.unshift(ef);
+              }
+            }
+          }
+
           if (
             nextFolders.length === currentFolders.length &&
             nextFolders.every((f, i) => f === currentFolders[i])
@@ -683,8 +782,13 @@ export const useNoteTaker = (session: Session | null) => {
           }
           return nextFolders;
         });
+
+        catchUpPending = false;
+        catchUpFailures = 0;
       } catch (err) {
         console.warn('[nota-realtime] catch-up refetch failed:', err);
+        catchUpStaleRetries = 0;
+        scheduleCatchUpRetry();
       } finally {
         catchUpInFlight = false;
         if (!disposed && catchUpQueued) {
@@ -701,6 +805,7 @@ export const useNoteTaker = (session: Session | null) => {
       pendingFolderNotesRef.current.delete(deletedId);
       const w = getNoteWrite(deletedId);
       w.deleted = true;
+      w.dirtyLocal = false;
       w.queued = null;
       w.bufferedRemote = null;
       w.waiters.splice(0).forEach(fn => fn(false));
@@ -742,6 +847,9 @@ export const useNoteTaker = (session: Session | null) => {
         return;
       }
 
+      if (table === 'folders' && eventType === 'INSERT' && newRecord && typeof newRecord.id === 'string') {
+        realtimeInsertedFolderIds.add(newRecord.id);
+      }
       if (table === 'folders' && eventType === 'UPDATE' && newRecord) {
         const writes = folderWrites.current.get((newRecord as unknown as Folder).id);
         if (writes) writes.remoteSeq += 1;
@@ -810,6 +918,14 @@ export const useNoteTaker = (session: Session | null) => {
     };
 
     const resetRealtimeSocket = () => {
+      const conn = supabase.realtime.conn;
+      if (conn) {
+        // @supabase/realtime-js 2.10.2 clears onclose in disconnect() but leaves onerror/onmessage/onopen attached.
+        conn.onopen = null;
+        conn.onmessage = null;
+        conn.onerror = null;
+        conn.onclose = null;
+      }
       supabase.realtime.disconnect();
       // @supabase/realtime-js 2.10.2 leaves pendingHeartbeatRef/sendBuffer populated on disconnect().
       supabase.realtime.pendingHeartbeatRef = null;
@@ -903,6 +1019,9 @@ export const useNoteTaker = (session: Session | null) => {
           const faultGen = ++channelGen;
           subscribed = false;
           if (activeChannel === ch) activeChannel = null;
+          if (catchUpPending && isOnline()) {
+            void catchUpRefetch(false);
+          }
           void detachChannel(ch, status === 'TIMED_OUT').finally(() => {
             if (!disposed && channelGen === faultGen) scheduleReconnect(status === 'TIMED_OUT');
           });
@@ -937,12 +1056,15 @@ export const useNoteTaker = (session: Session | null) => {
       hiddenAt = null;
       if (!isOnline()) return;
       retryFailedFetches();
-      void catchUpRefetch(hiddenMs >= 1_000 || !isHealthy());
       if (hiddenMs >= HIDDEN_RECONNECT_MS || !isHealthy()) {
+        catchUpPending = true;
         reconnectAttempt = 0;
         void subscribeChannel(true);
-      } else if (!isJwtValidFor(accessTokenRef.current, refreshMarginSec(accessTokenRef.current))) {
-        void ensureFreshToken();
+      } else {
+        void catchUpRefetch(hiddenMs >= 1_000);
+        if (!isJwtValidFor(accessTokenRef.current, refreshMarginSec(accessTokenRef.current))) {
+          void ensureFreshToken();
+        }
       }
     };
 
@@ -951,8 +1073,9 @@ export const useNoteTaker = (session: Session | null) => {
       reconnectAttempt = 0;
       refreshFailures = 0;
       nextRefreshRetryAt = 0;
+      catchUpFailures = 0;
+      catchUpPending = true;
       retryFailedFetches();
-      void catchUpRefetch(true);
       void subscribeChannel(true);
     };
 
@@ -960,6 +1083,7 @@ export const useNoteTaker = (session: Session | null) => {
       offline = true;
       reconnectTimer = clearWinTimer(reconnectTimer);
       refreshTimer = clearWinTimer(refreshTimer);
+      catchUpRetryTimer = clearWinTimer(catchUpRetryTimer);
     };
 
     const handlePageShow = (event: PageTransitionEvent) => {
@@ -969,8 +1093,9 @@ export const useNoteTaker = (session: Session | null) => {
       reconnectAttempt = 0;
       refreshFailures = 0;
       nextRefreshRetryAt = 0;
+      catchUpFailures = 0;
+      catchUpPending = true;
       retryFailedFetches();
-      void catchUpRefetch(true);
       void subscribeChannel(true);
     };
 
@@ -987,12 +1112,12 @@ export const useNoteTaker = (session: Session | null) => {
       const slept = now - lastTickAt > SLEEP_JUMP_MS;
       lastTickAt = now;
       if (slept) {
+        catchUpPending = true;
         reconnectAttempt = 0;
-        void catchUpRefetch(true);
         void subscribeChannel(true);
         return;
       }
-      if (initialLoadFailedRef.current) {
+      if (catchUpPending || initialLoadFailedRef.current) {
         void catchUpRefetch(true);
       }
       if (!isJwtValidFor(accessTokenRef.current, refreshMarginSec(accessTokenRef.current))) {
@@ -1013,6 +1138,7 @@ export const useNoteTaker = (session: Session | null) => {
       retryFailedNoteRef.current = null;
       reconnectTimer = clearWinTimer(reconnectTimer);
       refreshTimer = clearWinTimer(refreshTimer);
+      catchUpRetryTimer = clearWinTimer(catchUpRetryTimer);
       window.clearInterval(healthTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
@@ -1375,6 +1501,7 @@ export const useNoteTaker = (session: Session | null) => {
                   error = fetchError;
                 } else if (!freshRow) {
                   w.deleted = true;
+                  w.dirtyLocal = false;
                   w.queued = null;
                   w.bufferedRemote = null;
                   pendingFolderNotesRef.current.delete(noteToWrite.id);
@@ -1391,8 +1518,6 @@ export const useNoteTaker = (session: Session | null) => {
                     parkNoteForUnseenFolder(remoteNote);
                   }
                   const merged = mergeNoteConflicts(w.baseRow, noteToWrite, remoteNote);
-                  w.baseRow = remoteNote;
-                  w.serverUpdatedAt = remoteNote.updated_at;
                   const retryRes = await attemptWrite(merged, remoteNote.updated_at);
                   data = retryRes.data;
                   error = retryRes.error;
@@ -1401,12 +1526,14 @@ export const useNoteTaker = (session: Session | null) => {
 
               if (error || !data || data.length === 0) {
                 if (error) console.error('Error updating note:', error.message);
+                w.dirtyLocal = true;
                 settled = true;
                 batchWaiters.forEach(fn => fn(false));
               } else {
                 const committed = data[0] as unknown as Note;
                 lastCommittedRow = committed;
                 lastBatchSucceeded = true;
+                w.dirtyLocal = false;
                 w.serverUpdatedAt = committed.updated_at;
                 w.baseRow = committed;
                 settled = true;
@@ -1414,6 +1541,7 @@ export const useNoteTaker = (session: Session | null) => {
               }
             } catch (err) {
               console.error('Unexpected error updating note:', err);
+              w.dirtyLocal = true;
               if (!settled) {
                 batchWaiters.forEach(fn => fn(false));
               }
@@ -1425,6 +1553,7 @@ export const useNoteTaker = (session: Session | null) => {
             const buffered = w.bufferedRemote;
             w.bufferedRemote = null;
             if (lastBatchSucceeded) {
+              w.dirtyLocal = false;
               const refRev = lastCommittedRow ? lastCommittedRow.updated_at : w.serverUpdatedAt;
               if (buffered && (!refRev || compareNoteRevision(buffered.updated_at, refRev) > 0)) {
                 if (!foldersRef.current.some(f => f.id === buffered.folder_id)) {
@@ -1449,13 +1578,11 @@ export const useNoteTaker = (session: Session | null) => {
                   parkNoteForUnseenFolder(lastCommittedRow);
                 }
               }
-            } else if (buffered && (!w.serverUpdatedAt || compareNoteRevision(buffered.updated_at, w.serverUpdatedAt) >= 0)) {
-              if (!foldersRef.current.some(f => f.id === buffered.folder_id)) {
+            } else {
+              // Keep baseRow/serverUpdatedAt anchored at the last committed server revision so retry merges conflicts cleanly.
+              w.dirtyLocal = true;
+              if (buffered && !foldersRef.current.some(f => f.id === buffered.folder_id)) {
                 parkNoteForUnseenFolder(buffered);
-              } else if (!w.serverUpdatedAt || compareNoteRevision(buffered.updated_at, w.serverUpdatedAt) > 0) {
-                // Keep the failed local optimistic draft in UI for retry, while advancing server base revision.
-                w.serverUpdatedAt = buffered.updated_at;
-                w.baseRow = buffered;
               }
             }
           }
