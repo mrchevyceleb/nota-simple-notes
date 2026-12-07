@@ -415,12 +415,12 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
                                     }}
                                     aria-hidden="true"
                                 />
-                                <span className="text-[13px] font-semibold text-charcoal dark:text-text-dark truncate">
-                                    Theme Studio
+                                <span className="text-[13px] font-semibold text-charcoal dark:text-text-dark shrink-0">
+                                    Themes
                                 </span>
                             </span>
                             {activeLookName && (
-                                <span className="shrink-0 max-w-[104px] truncate text-[11px] font-medium text-charcoal/60 dark:text-text-dark/60">
+                                <span className="shrink min-w-0 max-w-[132px] truncate text-[11px] font-medium text-charcoal/60 dark:text-text-dark/60">
                                     {activeLookName}
                                 </span>
                             )}

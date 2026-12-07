@@ -46,8 +46,15 @@ const ThemeStudioSheet: React.FC = () => {
   const [diceSpinning, setDiceSpinning] = useState(false);
   const [shuffleNotice, setShuffleNotice] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const diceTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (bodyScrollRef.current) {
+      bodyScrollRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!isStudioOpen) {
@@ -73,6 +80,14 @@ const ThemeStudioSheet: React.FC = () => {
   }, []);
 
   if (!isStudioOpen) return null;
+
+  const clearShuffleNotice = () => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setShuffleNotice(null);
+  };
 
   const handleShuffle = () => {
     const picked = shuffleLook();
@@ -144,7 +159,10 @@ const ThemeStudioSheet: React.FC = () => {
               {canUndo && (
                 <button
                   type="button"
-                  onClick={undoChange}
+                  onClick={() => {
+                    clearShuffleNotice();
+                    undoChange();
+                  }}
                   className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl nota-keycap-secondary cursor-pointer"
                   aria-label="Undo last theme change"
                   title="Undo"
@@ -228,7 +246,10 @@ const ThemeStudioSheet: React.FC = () => {
         </div>
 
         {/* Scrollable tab body */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3.5">
+        <div
+          ref={bodyScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3.5"
+        >
           {activeTab === 'looks' && (
             <div className="grid grid-cols-2 gap-2.5">
               {LOOKS.map((look) => (
@@ -236,7 +257,10 @@ const ThemeStudioSheet: React.FC = () => {
                   key={look.id}
                   look={look}
                   isSelected={resolved.look.id === look.id}
-                  onSelect={selectLook}
+                  onSelect={(id) => {
+                    clearShuffleNotice();
+                    selectLook(id);
+                  }}
                 />
               ))}
             </div>
@@ -248,8 +272,14 @@ const ThemeStudioSheet: React.FC = () => {
               activeBodyFontId={resolved.bodyFont.id}
               lookTitleFontId={resolved.look.titleFontId}
               lookBodyFontId={resolved.look.bodyFontId}
-              onSelectTitleFont={setTitleFont}
-              onSelectBodyFont={setBodyFont}
+              onSelectTitleFont={(id) => {
+                clearShuffleNotice();
+                setTitleFont(id);
+              }}
+              onSelectBodyFont={(id) => {
+                clearShuffleNotice();
+                setBodyFont(id);
+              }}
             />
           )}
 
@@ -259,7 +289,10 @@ const ThemeStudioSheet: React.FC = () => {
               mode={mode}
               animationsEnabled={config.animationsEnabled}
               motionPauseReason={motionPauseReason}
-              onSelectBackground={setBackground}
+              onSelectBackground={(id) => {
+                clearShuffleNotice();
+                setBackground(id);
+              }}
               onToggleAnimations={setAnimationsEnabled}
             />
           )}
@@ -275,11 +308,26 @@ const ThemeStudioSheet: React.FC = () => {
               isCustomized={resolved.isCustomized}
               isDefaultLook={resolved.look.id === 'pocket-press'}
               syncStatus={syncStatus}
-              onSetMode={setMode}
-              onSetAccent={setAccent}
-              onSetSurface={setSurfaceOverride}
-              onResetLookTweaks={resetLookTweaks}
-              onResetToDefault={resetToDefault}
+              onSetMode={(m) => {
+                clearShuffleNotice();
+                setMode(m);
+              }}
+              onSetAccent={(id) => {
+                clearShuffleNotice();
+                setAccent(id);
+              }}
+              onSetSurface={(s) => {
+                clearShuffleNotice();
+                setSurfaceOverride(s);
+              }}
+              onResetLookTweaks={() => {
+                clearShuffleNotice();
+                resetLookTweaks();
+              }}
+              onResetToDefault={() => {
+                clearShuffleNotice();
+                resetToDefault();
+              }}
             />
           )}
         </div>

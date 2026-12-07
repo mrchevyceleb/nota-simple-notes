@@ -9,9 +9,17 @@ interface ThemeBackdropProps {
   animationsEnabled: boolean;
 }
 
-const TARGET_FPS = 28;
+const TARGET_FPS = 24;
 const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
 const STATIC_PREVIEW_TIME_SEC = 14.5;
+
+const SOFT_ATMOSPHERIC_EFFECTS = new Set([
+  'aurora',
+  'neon-mesh',
+  'fireflies',
+  'sunbeams',
+  'waves',
+]);
 
 const ThemeBackdrop: React.FC<ThemeBackdropProps> = React.memo(
   ({ background, mode, animationsEnabled }) => {
@@ -30,15 +38,16 @@ const ThemeBackdrop: React.FC<ThemeBackdropProps> = React.memo(
 
       let width = window.innerWidth;
       let height = window.innerHeight;
-      let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const maxBufferDim = SOFT_ATMOSPHERIC_EFFECTS.has(animatedEffect) ? 680 : 1080;
 
       const resize = () => {
-        width = window.innerWidth;
-        height = window.innerHeight;
-        dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-        canvas.width = Math.max(1, Math.floor(width * dpr));
-        canvas.height = Math.max(1, Math.floor(height * dpr));
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        width = Math.max(1, window.innerWidth);
+        height = Math.max(1, window.innerHeight);
+        // Scale down internal canvas buffer for soft atmospheric effects (~10x less fill work, silky bilinear upscale)
+        const scale = Math.min(1, maxBufferDim / Math.max(width, height));
+        canvas.width = Math.max(1, Math.floor(width * scale));
+        canvas.height = Math.max(1, Math.floor(height * scale));
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
         if (!shouldAnimate) {
           drawAnimatedEffect(ctx, width, height, STATIC_PREVIEW_TIME_SEC, animatedEffect, mode);
         }

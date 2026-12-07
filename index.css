@@ -297,7 +297,8 @@ input,
 
 /* Warm butter-cream legal pad card surface (preserved across looks when a note explicitly uses Legal Pad) */
 .nota-legal-card {
-  background: linear-gradient(180deg, #FDF5D4 0%, #FAF0C2 100%);
+  background-color: #FAF0C6;
+  background-image: linear-gradient(180deg, #FDF5D4 0%, #FAF0C2 100%);
   border: 1px solid rgba(180, 134, 38, 0.28);
   border-radius: var(--nota-radius-card);
   box-shadow:
@@ -307,7 +308,8 @@ input,
 }
 
 .nota-legal-card:hover {
-  background: linear-gradient(180deg, #FEF7DB 0%, #FBF2C8 100%);
+  background-color: #FBF3CC;
+  background-image: linear-gradient(180deg, #FEF7DB 0%, #FBF2C8 100%);
   border-color: rgba(180, 134, 38, 0.42);
   box-shadow:
     inset 0 1px 0 rgba(255, 253, 240, 0.95),
@@ -316,7 +318,8 @@ input,
 }
 
 .dark .nota-legal-card {
-  background: linear-gradient(180deg, #2C2519 0%, #241F15 100%);
+  background-color: #272116;
+  background-image: linear-gradient(180deg, #2C2519 0%, #241F15 100%);
   border: 1px solid rgba(234, 186, 84, 0.24);
   box-shadow:
     inset 0 1px 0 rgba(255, 232, 175, 0.11),
@@ -325,7 +328,8 @@ input,
 }
 
 .dark .nota-legal-card:hover {
-  background: linear-gradient(180deg, #332B1D 0%, #2A2418 100%);
+  background-color: #2E271A;
+  background-image: linear-gradient(180deg, #332B1D 0%, #2A2418 100%);
   border-color: rgba(234, 186, 84, 0.36);
 }
 
@@ -487,14 +491,9 @@ input,
     0 4px 16px -4px rgba(0, 0, 0, 0.55);
 }
 
-/* Editor sheet translucency support for glass looks */
+/* Editor sheet color transition (keeps typing latency zero by avoiding full-canvas backdrop-filter) */
 .nota-editor-paper {
   transition: background-color 220ms ease;
-}
-
-[data-nota-surface="glass"] .nota-editor-paper:not([data-paper-color="yellow"]) {
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
 }
 
 /* Refined scrollbar */

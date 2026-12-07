@@ -126,7 +126,9 @@ function drawNeonMesh(
     grad.addColorStop(0.55, o.c.replace(/[\d.]+\)$/, '0.06)'));
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.restore();
 }
