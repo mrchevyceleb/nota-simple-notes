@@ -262,8 +262,13 @@ input,
 
 /* Surface personalities driven by [data-nota-surface] */
 [data-nota-surface="glass"] .nota-card-surface {
+  background-color: color-mix(in srgb, var(--nota-card-bg) 78%, transparent);
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
+}
+
+[data-nota-surface="glass"] .nota-card-surface:hover {
+  background-color: color-mix(in srgb, var(--nota-card-hover-bg) 88%, transparent);
 }
 
 [data-nota-surface="minimal"] .nota-card-surface {
@@ -984,68 +989,37 @@ input,
 
 /* Yellow Legal Pad overrides (paper remains bright yellow #FBF1C7 in BOTH light & dark mode) */
 .nota-prose[data-paper-surface="yellow"] {
+  --nota-ink: #2B2010;
+  --nota-ink-muted: #5A4624;
+  --nota-border: rgba(148, 108, 28, 0.24);
+  --nota-border-strong: rgba(148, 108, 28, 0.34);
+  --nota-rim: rgba(255, 253, 240, 0.85);
+  --nota-card-bg: rgba(255, 251, 228, 0.85);
+  --nota-table-head-bg: rgba(217, 175, 76, 0.28);
+  --nota-prose-link: #982E0D;
+  --nota-prose-link-hover: #7A2208;
+  --nota-prose-code-bg: rgba(148, 108, 28, 0.14);
+  --nota-prose-code-fg: #7A2910;
+  --nota-prose-pre-bg: rgba(148, 108, 28, 0.11);
+  --nota-prose-pre-fg: #2B2010;
+  --nota-accent: #C2431C;
+  --tw-prose-body: #2B2010;
+  --tw-prose-headings: #231A0C;
+  --tw-prose-bold: #231A0C;
+  --tw-prose-counters: #5A4624;
+  --tw-prose-bullets: #7A5C28;
+  --tw-prose-quotes: #4D3B1D;
+  --tw-prose-hr: rgba(148, 108, 28, 0.24);
   color: #2B2010;
-}
-
-.nota-prose[data-paper-surface="yellow"] h1,
-.nota-prose[data-paper-surface="yellow"] h2,
-.nota-prose[data-paper-surface="yellow"] h3,
-.nota-prose[data-paper-surface="yellow"] h4,
-.nota-prose[data-paper-surface="yellow"] h5,
-.nota-prose[data-paper-surface="yellow"] h6,
-.nota-prose[data-paper-surface="yellow"] strong,
-.nota-prose[data-paper-surface="yellow"] b {
-  color: #231A0C;
-}
-
-.nota-prose[data-paper-surface="yellow"] h2 {
-  border-bottom-color: rgba(148, 108, 28, 0.24);
-}
-
-.nota-prose[data-paper-surface="yellow"] a {
-  color: #982E0D;
-  text-decoration-color: rgba(152, 46, 13, 0.48);
-}
-
-.nota-prose[data-paper-surface="yellow"] :not(pre) > code {
-  color: #7A2910;
-  background-color: rgba(148, 108, 28, 0.14);
-  border-color: rgba(148, 108, 28, 0.25);
-}
-
-.nota-prose[data-paper-surface="yellow"] pre {
-  background-color: rgba(148, 108, 28, 0.11);
-  color: #2B2010;
-  border-color: rgba(148, 108, 28, 0.26);
 }
 
 .nota-prose[data-paper-surface="yellow"] blockquote {
   color: #4D3B1D;
   background-color: rgba(180, 134, 38, 0.12);
-  border-left-color: #C2431C;
 }
 
 .nota-prose[data-paper-surface="yellow"] .checklist-item::before {
   border-color: #9A7B3D;
-}
-
-.nota-prose[data-paper-surface="yellow"] .nota-table-wrap {
-  background-color: rgba(255, 251, 228, 0.85);
-  border-color: rgba(148, 108, 28, 0.30);
-  box-shadow: 0 1px 3px rgba(96, 68, 18, 0.09);
-}
-
-.nota-prose[data-paper-surface="yellow"] table thead th {
-  background-color: rgba(217, 175, 76, 0.28);
-  color: #231A0C;
-  border-bottom-color: rgba(148, 108, 28, 0.30);
-  border-right-color: rgba(148, 108, 28, 0.14);
-}
-
-.nota-prose[data-paper-surface="yellow"] table tbody td,
-.nota-prose[data-paper-surface="yellow"] table tbody th {
-  border-bottom-color: rgba(148, 108, 28, 0.18);
-  border-right-color: rgba(148, 108, 28, 0.12);
 }
 
 .nota-prose[data-paper-surface="yellow"] table tbody tr:nth-child(even) {

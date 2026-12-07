@@ -16,6 +16,15 @@ const TABS: Array<{ id: StudioTab; label: string }> = [
   { id: 'tune', label: 'Tune' },
 ];
 
+const FOCUSABLE_SELECTOR = [
+  'button:not([disabled])',
+  'a[href]',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
 const ThemeStudioSheet: React.FC = () => {
   const {
     resolved,
@@ -47,6 +56,7 @@ const ThemeStudioSheet: React.FC = () => {
   const [shuffleNotice, setShuffleNotice] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const diceTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -62,14 +72,58 @@ const ThemeStudioSheet: React.FC = () => {
       setShuffleNotice(null);
       return;
     }
+
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const firstFocusable = panelRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      (firstFocusable || panelRef.current)?.focus();
+    });
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         closeStudio();
+        return;
+      }
+      if (e.key !== 'Tab' || !panelRef.current) return;
+
+      const focusables = Array.from(
+        panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+      ).filter((el) => el.offsetParent !== null);
+
+      if (focusables.length === 0) {
+        e.preventDefault();
+        panelRef.current.focus();
+        return;
+      }
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+
+      if (e.shiftKey) {
+        if (!active || active === first || !panelRef.current.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !panelRef.current.contains(active)) {
+        e.preventDefault();
+        first.focus();
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKeyDown);
+      const returnTarget = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (returnTarget && returnTarget.isConnected && returnTarget.offsetParent !== null) {
+        returnTarget.focus();
+      }
+    };
   }, [isStudioOpen, closeStudio]);
 
   useEffect(() => {
@@ -119,11 +173,12 @@ const ThemeStudioSheet: React.FC = () => {
 
       <aside
         ref={panelRef}
+        tabIndex={-1}
         role="dialog"
-        aria-modal="false"
+        aria-modal="true"
         aria-label="Theme Studio"
         data-theme-studio="true"
-        className={`fixed z-50 nota-sheet-surface flex flex-col overflow-hidden transition-[height] duration-200 ease-out
+        className={`fixed z-50 nota-sheet-surface flex flex-col overflow-hidden transition-[height] duration-200 ease-out focus:outline-none
           inset-x-0 bottom-0 rounded-t-3xl ${mobileExpanded ? 'h-[86dvh]' : 'h-[60dvh]'}
           md:inset-x-auto md:top-3 md:right-3 md:bottom-3 md:h-auto md:w-[408px] md:max-w-[calc(100vw-1.5rem)] md:rounded-3xl
           animate-slide-in-up md:animate-slide-in-right`}

@@ -127,18 +127,33 @@ export function applyAccentOverride(
   mode: ColorMode
 ): ThemePalette {
   const baseHex = mode === 'dark' ? swatch.darkHex : swatch.lightHex;
-  // Choose a primary button fill that guarantees crisp >= 4.5:1 contrast with white or near-black label
+  // Calibrate primary button fill so top, mid, bot, AND hover (+4% brightness) all clear WCAG AA >= 4.5:1
   let btnMid = baseHex;
   const btnFg = pickReadableForeground(btnMid);
-  // Nudge luminance slightly if the chosen midpoint sits right in the awkward mid-contrast zone
+
+  const buildStops = (mid: string) => {
+    const top = btnFg === '#FFFFFF' ? mixHex(mid, '#FFFFFF', 0.07) : mixHex(mid, '#FFFFFF', 0.11);
+    const bot = mixHex(mid, '#000000', 0.14);
+    const hoverTop = mixHex(top, '#FFFFFF', 0.05);
+    return { top, bot, hoverTop };
+  };
+
+  let stops = buildStops(btnMid);
   let guard = 0;
-  while (contrastRatio(btnFg, btnMid) < 4.8 && guard < 8) {
-    btnMid = btnFg === '#FFFFFF' ? mixHex(btnMid, '#000000', 0.14) : mixHex(btnMid, '#FFFFFF', 0.14);
+  while (
+    (contrastRatio(btnFg, stops.hoverTop) < 4.55 ||
+      contrastRatio(btnFg, stops.top) < 4.65 ||
+      contrastRatio(btnFg, btnMid) < 4.75 ||
+      contrastRatio(btnFg, stops.bot) < 4.65) &&
+    guard < 12
+  ) {
+    btnMid = btnFg === '#FFFFFF' ? mixHex(btnMid, '#000000', 0.1) : mixHex(btnMid, '#FFFFFF', 0.1);
+    stops = buildStops(btnMid);
     guard += 1;
   }
 
-  const btnTop = btnFg === '#FFFFFF' ? mixHex(btnMid, '#FFFFFF', 0.08) : mixHex(btnMid, '#FFFFFF', 0.12);
-  const btnBot = mixHex(btnMid, '#000000', 0.14);
+  const btnTop = stops.top;
+  const btnBot = stops.bot;
   const btnLip = mixHex(btnMid, '#000000', 0.34);
 
   // Calibrate prose link color against editorSheetBg

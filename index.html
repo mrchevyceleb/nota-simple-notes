@@ -27,7 +27,9 @@
           var bootRaw = localStorage.getItem('nota_theme_boot_v1');
           if (bootRaw) {
             var boot = JSON.parse(bootRaw);
-            if (boot && (boot.mode === 'dark' || boot.mode === 'light')) {
+            var sysDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+            var useBoot = boot && (boot.mode === 'dark' || boot.mode === 'light') && (boot.explicitMode || (boot.mode === (sysDark ? 'dark' : 'light')));
+            if (useBoot) {
               if (boot.mode === 'dark') {
                 root.classList.add('dark');
                 root.style.colorScheme = 'dark';
@@ -38,6 +40,30 @@
               if (typeof boot.deskBg === 'string') root.style.setProperty('--nota-desk-bg', boot.deskBg);
               if (typeof boot.ink === 'string') root.style.setProperty('--nota-ink', boot.ink);
               if (typeof boot.surface === 'string') root.dataset.notaSurface = boot.surface;
+              if (typeof boot.titleFontFamily === 'string') root.style.setProperty('--font-display', boot.titleFontFamily);
+              if (typeof boot.bodyFontFamily === 'string') {
+                root.style.setProperty('--font-body', boot.bodyFontFamily);
+                root.style.setProperty('--font-sans', boot.bodyFontFamily);
+              }
+              if (typeof boot.fontHref === 'string' && boot.fontHref.indexOf('https://fonts.googleapis.com/') === 0) {
+                var fl = document.createElement('link');
+                fl.rel = 'stylesheet';
+                fl.href = boot.fontHref;
+                document.head.appendChild(fl);
+              }
+              if (typeof boot.bgColor === 'string') root.style.backgroundColor = boot.bgColor;
+              if (typeof boot.sceneImage === 'string' && boot.sceneImage.indexOf('/') === 0) {
+                var layers = [];
+                if (typeof boot.sceneScrim === 'string') layers.push(boot.sceneScrim);
+                layers.push('url("' + boot.sceneImage.replace(/"/g, '') + '")');
+                root.style.backgroundImage = layers.join(', ');
+                root.style.backgroundSize = 'cover';
+                root.style.backgroundPosition = 'center';
+                root.style.backgroundAttachment = 'fixed';
+              } else if (typeof boot.bgImage === 'string') {
+                root.style.backgroundImage = boot.bgImage;
+                if (typeof boot.bgSize === 'string') root.style.backgroundSize = boot.bgSize;
+              }
               if (meta && typeof boot.metaThemeColor === 'string') meta.setAttribute('content', boot.metaThemeColor);
               return;
             }

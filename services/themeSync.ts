@@ -7,10 +7,15 @@ export interface RemoteThemePreference {
   updatedAt: string;
 }
 
+export type FetchRemoteThemeResult =
+  | { status: 'ok'; pref: RemoteThemePreference }
+  | { status: 'missing' }
+  | { status: 'error' };
+
 export async function fetchRemoteThemeConfig(
   userId: string
-): Promise<RemoteThemePreference | null> {
-  if (!supabase || !userId) return null;
+): Promise<FetchRemoteThemeResult> {
+  if (!supabase || !userId) return { status: 'error' };
   try {
     const { data, error } = await supabase
       .from('user_preferences')
@@ -18,21 +23,27 @@ export async function fetchRemoteThemeConfig(
       .eq('user_id', userId)
       .maybeSingle();
 
-    if (error || !data) {
-      return null;
+    if (error) {
+      return { status: 'error' };
+    }
+    if (!data) {
+      return { status: 'missing' };
     }
 
     const row = data as { theme_config?: unknown; updated_at?: string };
     const sanitized = sanitizeThemeConfig(row.theme_config);
-    if (!sanitized) return null;
+    if (!sanitized) return { status: 'missing' };
 
     const updatedAt = typeof row.updated_at === 'string' ? row.updated_at : sanitized.updatedAt;
     return {
-      config: { ...sanitized, updatedAt },
-      updatedAt,
+      status: 'ok',
+      pref: {
+        config: { ...sanitized, updatedAt },
+        updatedAt,
+      },
     };
   } catch {
-    return null;
+    return { status: 'error' };
   }
 }
 

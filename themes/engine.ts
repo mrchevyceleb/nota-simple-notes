@@ -17,10 +17,19 @@ export const LEGACY_THEME_STORAGE_KEY = 'theme';
 
 export interface ThemeBootSnapshot {
   mode: ColorMode;
+  explicitMode: boolean;
   deskBg: string;
   ink: string;
   metaThemeColor: string;
   surface: SurfaceStyle;
+  titleFontFamily: string;
+  bodyFontFamily: string;
+  fontHref?: string;
+  bgColor: string;
+  bgImage?: string;
+  bgSize?: string;
+  sceneImage?: string;
+  sceneScrim?: string;
 }
 
 const VALID_SURFACES = new Set<SurfaceStyle>([
@@ -287,13 +296,38 @@ export function persistLocalThemeConfig(resolved: ResolvedTheme): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(THEME_CONFIG_STORAGE_KEY, JSON.stringify(resolved.config));
-    window.localStorage.setItem(LEGACY_THEME_STORAGE_KEY, resolved.mode);
+    if (resolved.config.updatedAt) {
+      window.localStorage.setItem(LEGACY_THEME_STORAGE_KEY, resolved.mode);
+    }
+    const bgLayer = resolved.mode === 'dark' ? resolved.background.dark : resolved.background.light;
+    const specs = Array.from(
+      new Set(
+        [resolved.titleFont, resolved.bodyFont]
+          .filter((f) => !f.preloaded && f.googleSpec)
+          .map((f) => f.googleSpec as string)
+      )
+    );
     const boot: ThemeBootSnapshot = {
       mode: resolved.mode,
+      explicitMode: Boolean(resolved.config.updatedAt),
       deskBg: resolved.palette.deskBg,
       ink: resolved.palette.ink,
       metaThemeColor: resolved.palette.metaThemeColor,
       surface: resolved.surface,
+      titleFontFamily: resolved.titleFont.family,
+      bodyFontFamily: resolved.bodyFont.family,
+      fontHref:
+        specs.length > 0
+          ? `https://fonts.googleapis.com/css2?${specs.map((s) => `family=${s}`).join('&')}&display=swap`
+          : undefined,
+      bgColor: bgLayer.backgroundColor,
+      bgImage: bgLayer.backgroundImage,
+      bgSize: bgLayer.backgroundSize,
+      sceneImage: resolved.background.sceneImage,
+      sceneScrim:
+        resolved.mode === 'dark'
+          ? resolved.background.sceneScrimDark
+          : resolved.background.sceneScrimLight,
     };
     window.localStorage.setItem(THEME_BOOT_STORAGE_KEY, JSON.stringify(boot));
   } catch {
