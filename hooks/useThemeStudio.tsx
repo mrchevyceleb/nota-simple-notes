@@ -75,13 +75,18 @@ function compareServerTs(a?: string, b?: string): number {
   if (!a) return -1;
   if (!b) return 1;
   const parseMicros = (ts: string): bigint | null => {
-    const m = ts.match(/^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$/);
+    const m = ts.match(/^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$/);
     if (!m) {
       const ms = Date.parse(ts);
       return Number.isNaN(ms) ? null : BigInt(ms) * 1000n;
     }
     const [, base, frac = '', tz = 'Z'] = m;
-    const normTz = tz === 'Z' || tz.includes(':') ? tz : `${tz.slice(0, 3)}:${tz.slice(3)}`;
+    const normTz =
+      tz === 'Z' || tz.includes(':')
+        ? tz
+        : tz.length === 3
+          ? `${tz}:00`
+          : `${tz.slice(0, 3)}:${tz.slice(3)}`;
     const ms = Date.parse(`${base.replace(' ', 'T')}${normTz}`);
     if (Number.isNaN(ms)) return null;
     return BigInt(ms) * 1000n + BigInt(frac.padEnd(6, '0').slice(0, 6));
@@ -548,7 +553,7 @@ export const ThemeStudioProvider: React.FC<ThemeStudioProviderProps> = ({
       // Confirmed missing row on server: push unsaved local edits or one-time legacy upgrade
       if (isDirty()) {
         enqueueCloudSave(userId, editSeqRef.current, configRef.current);
-      } else if (upgradeCandidate) {
+      } else if (upgradeCandidate && !serverUpdatedAtRef.current) {
         editSeqRef.current += 1;
         enqueueCloudSave(userId, editSeqRef.current, upgradeCandidate);
       } else {
