@@ -22,15 +22,34 @@
     <script>
       (function () {
         try {
+          var root = document.documentElement;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          var bootRaw = localStorage.getItem('nota_theme_boot_v1');
+          if (bootRaw) {
+            var boot = JSON.parse(bootRaw);
+            if (boot && (boot.mode === 'dark' || boot.mode === 'light')) {
+              if (boot.mode === 'dark') {
+                root.classList.add('dark');
+                root.style.colorScheme = 'dark';
+              } else {
+                root.classList.remove('dark');
+                root.style.colorScheme = 'light';
+              }
+              if (typeof boot.deskBg === 'string') root.style.setProperty('--nota-desk-bg', boot.deskBg);
+              if (typeof boot.ink === 'string') root.style.setProperty('--nota-ink', boot.ink);
+              if (typeof boot.surface === 'string') root.dataset.notaSurface = boot.surface;
+              if (meta && typeof boot.metaThemeColor === 'string') meta.setAttribute('content', boot.metaThemeColor);
+              return;
+            }
+          }
           var stored = localStorage.getItem('theme');
           var dark = stored === 'dark' || (!stored && window.matchMedia('(prefers-color-scheme: dark)').matches);
           if (dark) {
-            document.documentElement.classList.add('dark');
-            document.documentElement.style.colorScheme = 'dark';
-            var meta = document.querySelector('meta[name="theme-color"]');
+            root.classList.add('dark');
+            root.style.colorScheme = 'dark';
             if (meta) meta.setAttribute('content', '#171412');
           } else {
-            document.documentElement.style.colorScheme = 'light';
+            root.style.colorScheme = 'light';
           }
         } catch (e) {}
       })();

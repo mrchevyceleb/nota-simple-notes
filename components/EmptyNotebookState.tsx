@@ -33,11 +33,11 @@ export const EmptyNotebookState: React.FC<EmptyNotebookStateProps> = ({
         aria-label="Play with notebook stack preview"
         className="relative w-56 h-44 mb-8 group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-3xl flex items-center justify-center"
       >
-        {/* Warm studio ambient glow behind stack */}
+        {/* Studio ambient glow behind stack */}
         <div
           className="absolute inset-3 rounded-full blur-2xl opacity-55 dark:opacity-45 pointer-events-none motion-safe:transition-transform motion-safe:duration-500 motion-safe:group-hover:scale-110"
           style={{
-            background: 'radial-gradient(circle, rgba(217,85,45,0.28) 0%, rgba(217,138,22,0.18) 55%, transparent 75%)',
+            background: 'radial-gradient(circle, var(--nota-accent-glow) 0%, transparent 72%)',
           }}
           aria-hidden="true"
         />
@@ -104,12 +104,13 @@ export const EmptyNotebookState: React.FC<EmptyNotebookStateProps> = ({
               <div className="h-1.5 w-3/4 rounded-full bg-charcoal/8 dark:bg-text-dark/10" />
             </div>
 
-            {/* Tactile floating vermilion nib charm */}
+            {/* Tactile floating nib charm */}
             <div
-              className="absolute -bottom-3 -right-3 w-10 h-10 rounded-2xl flex items-center justify-center text-[#FFFDF8] motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:rotate-12 motion-safe:group-hover:scale-110"
+              className="absolute -bottom-3 -right-3 w-10 h-10 rounded-2xl flex items-center justify-center motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:rotate-12 motion-safe:group-hover:scale-110"
               style={{
-                background: 'linear-gradient(145deg, #F07B52 0%, #D9552D 65%, #B93E19 100%)',
-                boxShadow: 'inset 0 1px 0 rgba(255,240,224,0.45), 0 3px 0 #8F2E10, 0 8px 16px -4px rgba(217,85,45,0.48)',
+                background: 'linear-gradient(145deg, var(--nota-logo-top) 0%, var(--nota-logo-mid) 65%, var(--nota-logo-bot) 100%)',
+                color: 'var(--nota-logo-fg)',
+                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.34), 0 3px 0 var(--nota-logo-lip), 0 8px 16px -4px var(--nota-accent-glow)',
               }}
               aria-hidden="true"
             >

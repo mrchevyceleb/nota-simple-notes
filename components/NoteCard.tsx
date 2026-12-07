@@ -465,7 +465,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
 
   return (
     <article
-      className="relative group rounded-2xl animate-card-enter"
+      className="relative group rounded-[var(--nota-radius-card)] animate-card-enter"
       style={{
         WebkitTouchCallout: 'none',
         animationDelay: `${Math.min(index * 35, 240)}ms`,
@@ -479,11 +479,11 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
       onContextMenu={handleContextMenu}
     >
       <div
-        className={`nota-card-motion w-full h-full text-left rounded-2xl motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-safe:md:group-hover:-translate-y-1 ${hoverTiltClass} motion-safe:group-active:scale-[0.985]`}
+        className={`nota-card-motion w-full h-full text-left rounded-[var(--nota-radius-card)] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-safe:md:group-hover:-translate-y-1 ${hoverTiltClass} motion-safe:group-active:scale-[0.985]`}
       >
         {viewMode === 'grid' ? (
           <div
-            className={`${surfaceClass} relative rounded-2xl overflow-hidden h-[204px] sm:h-[220px] flex flex-col`}
+            className={`${surfaceClass} relative rounded-[var(--nota-radius-card)] overflow-hidden h-[204px] sm:h-[220px] flex flex-col`}
             style={paperWhisper}
           >
             {/* Crafted folder color ribbon across the top edge */}
@@ -505,7 +505,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
                     data-note-card-trigger={note.id}
                     type="button"
                     onClick={handleClick}
-                    className="block w-full text-left line-clamp-2 cursor-pointer md:cursor-grab active:md:cursor-grabbing focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
+                    className="block w-full text-left line-clamp-2 cursor-pointer md:cursor-grab active:md:cursor-grabbing focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-[var(--nota-radius-card)] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
                   >
                     {note.is_pinned && (
                       <span
@@ -596,7 +596,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
         ) : (
           /* List view — crafted tactile horizontal index slip */
           <div
-            className={`${surfaceClass} relative rounded-2xl flex items-stretch overflow-hidden`}
+            className={`${surfaceClass} relative rounded-[var(--nota-radius-card)] flex items-stretch overflow-hidden`}
             style={paperWhisper}
           >
             {showNoteColorLabels && (
@@ -616,7 +616,7 @@ const NoteCard: React.FC<NoteCardProps> = React.memo(({
                       data-note-card-trigger={note.id}
                       type="button"
                       onClick={handleClick}
-                      className="text-left max-w-full truncate cursor-pointer md:cursor-grab active:md:cursor-grabbing focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
+                      className="text-left max-w-full truncate cursor-pointer md:cursor-grab active:md:cursor-grabbing focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-[var(--nota-radius-card)] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
                     >
                       {note.title || 'Untitled Note'}
                     </button>

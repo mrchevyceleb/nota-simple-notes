@@ -4,6 +4,7 @@ import { getPaperPatternStyles, LINE_COLOR_ON_LIGHT, LINE_COLOR_ON_DARK } from '
 import DrawingCanvas from './DrawingCanvas';
 import EditableTextBlock from './editor/EditableTextBlock';
 import { useTheme } from '../hooks/useTheme';
+import { useOptionalThemeStudio } from '../hooks/useThemeStudio';
 import { scrollCaretIntoView } from '../hooks/useVisualViewport';
 import { formatShortcut } from '../utils/platform';
 
@@ -78,6 +79,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   className = '',
 }) => {
   const [theme] = useTheme();
+  const studio = useOptionalThemeStudio();
   const [editorWidth, setEditorWidth] = useState(0);
   const [viewportSize, setViewportSize] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 390,
@@ -203,18 +205,20 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
     const isWhitePaper = paperColor === 'white';
 
     const backgroundColor = isWhitePaper
-      ? (theme === 'dark' ? '#1C1916' : '#FFFDF8')
+      ? (studio?.resolved.palette.editorSheetBg ?? (theme === 'dark' ? '#1C1916' : '#FFFDF8'))
       : '#FBF1C7';
 
     const isEffectivelyDarkBackground = theme === 'dark' && isWhitePaper;
-    const lineColor = isEffectivelyDarkBackground ? LINE_COLOR_ON_DARK : LINE_COLOR_ON_LIGHT;
+    const lineColor = isWhitePaper
+      ? (studio?.resolved.palette.paperLine ?? (isEffectivelyDarkBackground ? LINE_COLOR_ON_DARK : LINE_COLOR_ON_LIGHT))
+      : LINE_COLOR_ON_LIGHT;
     const patternStyles = getPaperPatternStyles(lineColor)[paperStyle];
 
     return {
       ...patternStyles,
       backgroundColor,
     };
-  }, [paperStyle, paperColor, theme]);
+  }, [paperStyle, paperColor, theme, studio?.resolved.palette.editorSheetBg, studio?.resolved.palette.paperLine]);
 
   // Keep mobile text >= 16px even on Small so iOS Safari never auto-zooms on focus
   const fontSizeClass = useMemo(() => {
@@ -580,7 +584,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   return (
     <div
       ref={mainRef}
-      className={`relative flex-1 min-h-0 overflow-hidden flex flex-col bg-paper dark:bg-paper-dark ${className}`}
+      className={`relative flex-1 min-h-0 overflow-hidden flex flex-col bg-transparent ${className}`}
       onMouseMove={handleBlockDrag}
       onMouseUp={handleBlockDragEnd}
       onMouseLeave={handleBlockDragEnd}
@@ -645,6 +649,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
         >
           <div
             ref={paperRef}
+            data-paper-color={paperColor}
             style={{
               ...paperStyleProps,
               width: `${canvasBounds.width}px`,
@@ -652,7 +657,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
               transform: `scale(${scale})`,
               transformOrigin: 'top left',
             }}
-            className={`relative ${isHandToolActive ? 'cursor-grab' : ''} ${dragState.blockId ? 'cursor-grabbing' : ''}`}
+            className={`nota-editor-paper relative ${isHandToolActive ? 'cursor-grab' : ''} ${dragState.blockId ? 'cursor-grabbing' : ''}`}
             onClick={handleCanvasClick}
           >
             {/* Drawing canvas segments (virtualized) */}

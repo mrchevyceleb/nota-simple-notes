@@ -45,6 +45,8 @@ interface NoteStreamProps {
     onToggleViewMode: () => void;
     theme: Theme;
     onToggleTheme: () => void;
+    activeLookName?: string;
+    onOpenThemeStudio?: () => void;
     showNoteColorLabels: boolean;
     searchQuery: string;
     onSearchChange: (query: string) => void;
@@ -66,6 +68,8 @@ const NoteStream: React.FC<NoteStreamProps> = ({
     onToggleViewMode,
     theme,
     onToggleTheme,
+    activeLookName,
+    onOpenThemeStudio,
     showNoteColorLabels,
     searchQuery,
     onSearchChange,
@@ -311,13 +315,15 @@ const NoteStream: React.FC<NoteStreamProps> = ({
 
     const SectionHeader: React.FC<{ children: React.ReactNode; pinned?: boolean }> = ({ children, pinned }) => (
         <div className="flex items-center gap-2.5 mb-3.5 sm:mb-4">
-            {pinned && (
-                <span className="h-2 w-2 rounded-full bg-accent dark:bg-accent-dark shrink-0 shadow-[0_0_8px_rgba(217,85,45,0.55)]" aria-hidden="true" />
-            )}
-            <h2 className="text-[11px] font-bold font-sans uppercase tracking-[0.14em] text-charcoal/55 dark:text-text-dark/50">
-                {children}
-            </h2>
-            <div className="flex-grow h-px bg-gradient-to-r from-charcoal/14 dark:from-white/14 to-transparent" />
+            <div className="nota-desk-label inline-flex items-center gap-2 shrink-0">
+                {pinned && (
+                    <span className="h-2 w-2 rounded-full bg-accent dark:bg-accent-dark shrink-0 shadow-[0_0_8px_var(--nota-accent-glow)]" aria-hidden="true" />
+                )}
+                <h2 className="text-[11px] font-bold font-sans uppercase tracking-[0.14em] text-charcoal/65 dark:text-text-dark/65">
+                    {children}
+                </h2>
+            </div>
+            <div className="flex-grow h-px bg-gradient-to-r from-charcoal/16 dark:from-white/16 to-transparent" />
         </div>
     );
 
@@ -327,7 +333,7 @@ const NoteStream: React.FC<NoteStreamProps> = ({
         <>
             <div className="px-4 pb-[calc(7.25rem+env(safe-area-inset-bottom))] md:pb-10 sm:px-6 lg:px-9 w-full animate-slide-in-right">
                 <header
-                    className="sticky top-0 bg-paper/96 dark:bg-paper-dark/96 backdrop-blur-xl z-20 -mx-4 sm:-mx-6 lg:-mx-9 px-4 sm:px-6 lg:px-9 pb-3 sm:pb-4 mb-5 sm:mb-7 border-b border-charcoal/[0.08] dark:border-white/[0.07] shadow-[0_1px_0_rgba(65,48,33,0.04)] dark:shadow-[0_1px_0_rgba(0,0,0,0.25)] space-y-2.5 sm:space-y-0"
+                    className="sticky top-0 nota-header-surface z-20 -mx-4 sm:-mx-6 lg:-mx-9 px-4 sm:px-6 lg:px-9 pb-3 sm:pb-4 mb-5 sm:mb-7 border-b shadow-[0_1px_0_rgba(0,0,0,0.04)] dark:shadow-[0_1px_0_rgba(0,0,0,0.25)] space-y-2.5 sm:space-y-0"
                     style={{
                         paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
                         paddingLeft: 'max(1rem, env(safe-area-inset-left))',
@@ -400,6 +406,25 @@ const NoteStream: React.FC<NoteStreamProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                            {onOpenThemeStudio && (
+                                <button
+                                    type="button"
+                                    data-theme-studio-trigger="header"
+                                    onClick={onOpenThemeStudio}
+                                    className="min-h-[42px] min-w-[42px] sm:px-3 flex items-center justify-center gap-2 rounded-xl nota-keycap-secondary text-charcoal dark:text-text-dark cursor-pointer"
+                                    aria-label="Open Theme Studio"
+                                    title={activeLookName ? `Theme Studio (${activeLookName})` : 'Theme Studio'}
+                                >
+                                    <span
+                                        className="h-4 w-4 rounded-full shrink-0 border border-black/15 dark:border-white/25 shadow-xs"
+                                        style={{
+                                            background: 'conic-gradient(from 135deg, var(--nota-logo-top), var(--nota-accent), var(--nota-logo-bot), var(--nota-logo-top))',
+                                        }}
+                                        aria-hidden="true"
+                                    />
+                                    <span className="hidden lg:inline text-[13px] font-semibold">Looks</span>
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={onToggleTheme}

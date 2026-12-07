@@ -300,6 +300,7 @@ interface EditorToolbarProps extends Omit<EditorToolStripProps, 'isMobileDock' |
   onBack: () => void;
   onTitleChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onTogglePaperPopover: () => void;
+  onOpenThemeStudio?: () => void;
   paperToolsRef: React.RefObject<HTMLButtonElement | null>;
   isPaperPopoverOpen: boolean;
   paperPopoverContent: React.ReactNode;
@@ -314,6 +315,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onBack,
   onTitleChange,
   onTogglePaperPopover,
+  onOpenThemeStudio,
   paperToolsRef,
   isPaperPopoverOpen,
   paperPopoverContent,
@@ -322,7 +324,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
 }) => {
   return (
     <header
-      className="shrink-0 z-20 bg-paper/92 dark:bg-paper-dark/92 backdrop-blur-xl border-b border-charcoal/[0.09] dark:border-white/[0.08]"
+      className="shrink-0 z-20 nota-header-surface border-b"
       style={{
         paddingTop: 'env(safe-area-inset-top)',
         paddingLeft: 'env(safe-area-inset-left)',
@@ -378,6 +380,18 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
             </span>
           )}
 
+          {onOpenThemeStudio && (
+            <button
+              type="button"
+              onClick={onOpenThemeStudio}
+              className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl nota-keycap-secondary text-accent dark:text-accent-dark cursor-pointer"
+              aria-label="Open theme studio"
+              title="Themes & look"
+            >
+              {React.cloneElement(ICONS.palette, { className: 'h-5 w-5' })}
+            </button>
+          )}
+
           <div className="relative">
             <button
               type="button"
@@ -399,7 +413,7 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
       </div>
 
       {showInlineToolStrip && (
-        <div className="border-t border-charcoal/[0.07] dark:border-white/[0.06] bg-paper-sheet/45 dark:bg-charcoal-dark/35">
+        <div className="border-t border-charcoal/[0.07] dark:border-white/[0.06] bg-paper-sheet/35 dark:bg-charcoal-dark/25">
           <EditorToolStrip {...toolStripProps} />
         </div>
       )}

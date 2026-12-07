@@ -35,8 +35,8 @@ const Logo: React.FC<LogoProps> = ({ size = 'md' }) => {
       <div
         className={`${badgeSize} relative flex-shrink-0 motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-out motion-safe:group-hover:-rotate-6 motion-safe:group-hover:scale-105 ${jiggling ? 'animate-logo-jiggle' : ''}`}
         style={{
-          background: 'linear-gradient(145deg, #F07B52 0%, #D9552D 58%, #B93E19 100%)',
-          boxShadow: 'inset 0 1px 0 rgba(255,240,224,0.48), 0 3px 0 #8F2E10, 0 8px 18px -4px rgba(217, 85, 45, 0.45)',
+          background: 'linear-gradient(145deg, var(--nota-logo-top) 0%, var(--nota-logo-mid) 58%, var(--nota-logo-bot) 100%)',
+          boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.34), 0 3px 0 var(--nota-logo-lip), 0 8px 18px -4px var(--nota-accent-glow)',
         }}
       >
         {/* Subtle bound spine stitching notch */}
@@ -46,8 +46,11 @@ const Logo: React.FC<LogoProps> = ({ size = 'md' }) => {
         />
         {/* Crisp monogram N */}
         <span
-          className="absolute inset-0 flex items-center justify-center pl-0.5 text-[#FFFDF8] font-display font-bold leading-none"
-          style={{ fontSize: size === 'lg' ? '23px' : size === 'sm' ? '15px' : '19px', textShadow: '0 1px 2px rgba(96,24,6,0.35)' }}
+          className="absolute inset-0 flex items-center justify-center pl-0.5 font-display font-bold leading-none"
+          style={{
+            color: 'var(--nota-logo-fg)',
+            fontSize: size === 'lg' ? '23px' : size === 'sm' ? '15px' : '19px',
+          }}
           aria-hidden="true"
         >
           N

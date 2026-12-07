@@ -12,6 +12,9 @@ import MfaChallenge from './components/MfaChallenge';
 import SecurityModal from './components/SecurityModal';
 import Logo from './components/Logo';
 import { useTheme } from './hooks/useTheme';
+import { ThemeStudioProvider, useThemeStudio } from './hooks/useThemeStudio';
+import ThemeBackdrop from './components/ThemeBackdrop';
+import ThemeStudioSheet from './components/theme-studio/ThemeStudioSheet';
 import { useViewMode } from './hooks/useViewMode';
 import { FOLDER_COLOR_VALUES } from './constants';
 import { useNoteColorLabels } from './hooks/useNoteColorLabels';
@@ -66,6 +69,17 @@ const getPlainText = (html: string | undefined): string => {
         console.error("Error parsing HTML for plain text", e);
         return '';
     }
+};
+
+const ActiveThemeBackdrop: React.FC = () => {
+  const { resolved, config } = useThemeStudio();
+  return (
+    <ThemeBackdrop
+      background={resolved.background}
+      mode={resolved.mode}
+      animationsEnabled={config.animationsEnabled}
+    />
+  );
 };
 
 interface MfaGateState {
@@ -373,11 +387,16 @@ const App: React.FC = () => {
     );
   }
 
+  const canSyncThemeCloud = Boolean(session) && mfaGate.status === 'clear';
+
   return (
-    <>
-      {content}
+    <ThemeStudioProvider userId={session?.user?.id ?? null} canSyncCloud={canSyncThemeCloud}>
+      <ActiveThemeBackdrop />
+      <div className="relative z-10 min-h-[100dvh]">
+        {content}
+      </div>
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-    </>
+    </ThemeStudioProvider>
   );
 };
 
@@ -444,6 +463,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
 }) => {
   const { folders, loading, error: noteTakerError, addFolder, deleteFolder, updateFolder, reorderFolders, addNote, deleteNote, updateNote, togglePinNote, moveNote } = useNoteTaker(session);
   const [theme, toggleTheme] = useTheme();
+  const { resolved: activeTheme, openStudio } = useThemeStudio();
   const [viewMode, toggleViewMode] = useViewMode();
   const [showNoteColorLabels, toggleShowNoteColorLabels] = useNoteColorLabels();
   const [isSecurityOpen, setIsSecurityOpen] = useState(false);
@@ -785,6 +805,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
               autoFocusOnMount={activeNote.id === justCreatedNoteId}
               onBack={handleBackFromEditor}
               onUpdateNote={handleUpdateNote}
+              onOpenThemeStudio={openStudio}
           />
         </ErrorBoundary>
       ) : (
@@ -811,6 +832,11 @@ const NotaApp: React.FC<NotaAppProps> = ({
                 userEmail={session.user.email}
                 theme={theme}
                 onToggleTheme={toggleTheme}
+                activeLookName={activeTheme.look.name}
+                onOpenThemeStudio={() => {
+                    setIsSidebarOpen(false);
+                    openStudio();
+                }}
                 showNoteColorLabels={showNoteColorLabels}
                 onToggleNoteColorLabels={toggleShowNoteColorLabels}
                 onMoveNote={moveNote}
@@ -874,6 +900,8 @@ const NotaApp: React.FC<NotaAppProps> = ({
                     onToggleViewMode={toggleViewMode}
                     theme={theme}
                     onToggleTheme={toggleTheme}
+                    activeLookName={activeTheme.look.name}
+                    onOpenThemeStudio={openStudio}
                     showNoteColorLabels={showNoteColorLabels}
                     searchQuery={searchQuery}
                     onSearchChange={setSearchQuery}
@@ -888,6 +916,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
         onMfaChanged={onMfaChanged}
         onToast={onToast}
       />
+      <ThemeStudioSheet />
     </div>
   );
 };

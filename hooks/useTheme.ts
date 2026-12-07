@@ -1,53 +1,27 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useCallback, useState } from 'react';
+import { useOptionalThemeStudio } from './useThemeStudio';
+import { ColorMode } from '../themes/types';
 
-export type Theme = 'light' | 'dark';
+export type Theme = ColorMode;
 
-const getSystemTheme = (): Theme => {
-  if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
-  }
-  return 'light';
-};
-
+/**
+ * Backwards-compatible light/dark hook backed by ThemeStudioProvider when mounted.
+ */
 export const useTheme = (): [Theme, () => void] => {
-  const [theme, setTheme] = useState<Theme>(() => {
-    if (typeof window !== 'undefined') {
-      const storedTheme = localStorage.getItem('theme');
-      if (storedTheme === 'dark' || storedTheme === 'light') {
-        return storedTheme;
-      }
+  const studio = useOptionalThemeStudio();
+  const [fallbackTheme, setFallbackTheme] = useState<Theme>(() => {
+    if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
+      return 'dark';
     }
-    return getSystemTheme();
+    return 'light';
   });
 
-  useEffect(() => {
-    const root = window.document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-      root.style.colorScheme = 'dark';
-    } else {
-      root.classList.remove('dark');
-      root.style.colorScheme = 'light';
-    }
-    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeColorMeta) {
-      themeColorMeta.setAttribute('content', theme === 'dark' ? '#171412' : '#F2ECE1');
-    }
-    localStorage.setItem('theme', theme);
-  }, [theme]);
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleChange = (e: MediaQueryListEvent) => {
-      setTheme(e.matches ? 'dark' : 'light');
-    };
-    mediaQuery.addEventListener('change', handleChange);
-    return () => mediaQuery.removeEventListener('change', handleChange);
+  const fallbackToggle = useCallback(() => {
+    setFallbackTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  const toggleTheme = useCallback(() => {
-    setTheme((prevTheme) => (prevTheme === 'light' ? 'dark' : 'light'));
-  }, []);
-
-  return [theme, toggleTheme];
+  if (studio) {
+    return [studio.mode, studio.toggleMode];
+  }
+  return [fallbackTheme, fallbackToggle];
 };

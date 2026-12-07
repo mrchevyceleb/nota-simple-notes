@@ -28,13 +28,13 @@ export default defineConfig(() => {
             importScripts: ['/sw-purge-api-cache.js'],
             runtimeCaching: [
               {
-                // Cache Google Fonts
+                // Cache Google Fonts stylesheets for all Theme Studio fonts
                 urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
                 handler: 'CacheFirst',
                 options: {
                   cacheName: 'google-fonts-stylesheets',
                   expiration: {
-                    maxEntries: 10,
+                    maxEntries: 40,
                     maxAgeSeconds: 60 * 60 * 24 * 365 // 1 year
                   }
                 }
@@ -45,11 +45,23 @@ export default defineConfig(() => {
                 options: {
                   cacheName: 'google-fonts-webfonts',
                   expiration: {
-                    maxEntries: 20,
+                    maxEntries: 120,
                     maxAgeSeconds: 60 * 60 * 24 * 365 // 1 year
                   },
                   cacheableResponse: {
                     statuses: [0, 200]
+                  }
+                }
+              },
+              {
+                // Lazy-cache scenic Theme Studio wallpapers on demand
+                urlPattern: /\/themes\/scenes\/.*\.webp$/i,
+                handler: 'CacheFirst',
+                options: {
+                  cacheName: 'nota-theme-scenes',
+                  expiration: {
+                    maxEntries: 24,
+                    maxAgeSeconds: 60 * 60 * 24 * 365
                   }
                 }
               },

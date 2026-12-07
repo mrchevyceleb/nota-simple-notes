@@ -106,6 +106,14 @@ create table if not exists public.delete_events (
 create index if not exists delete_events_user_created_idx
   on public.delete_events (user_id, created_at desc);
 
+create table if not exists public.user_preferences (
+  user_id uuid primary key default auth.uid() references auth.users (id) on delete cascade,
+  theme_config jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  constraint user_preferences_theme_config_is_object
+    check (jsonb_typeof(theme_config) = 'object')
+);
+
 -- ---------------------------------------------------------------------------
 -- 2. Triggers & security helpers
 -- ---------------------------------------------------------------------------
@@ -415,6 +423,25 @@ create trigger folders_record_delete_event
   after delete on public.folders
   for each row execute function public.record_delete_event('folder');
 
+create or replace function public.set_user_preferences_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  if old.updated_at is not null and now() <= old.updated_at then
+    new.updated_at = old.updated_at + interval '1 microsecond';
+  else
+    new.updated_at = now();
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists user_preferences_set_updated_at on public.user_preferences;
+create trigger user_preferences_set_updated_at
+  before update on public.user_preferences
+  for each row execute function public.set_user_preferences_updated_at();
+
 -- ---------------------------------------------------------------------------
 -- 3. Row Level Security & Realtime publication
 -- ---------------------------------------------------------------------------
@@ -423,6 +450,7 @@ alter table public.notes enable row level security;
 alter table public.api_keys enable row level security;
 alter table public.mfa_recovery_codes enable row level security;
 alter table public.delete_events enable row level security;
+alter table public.user_preferences enable row level security;
 
 revoke all on table public.api_keys from anon;
 revoke all on table public.mfa_recovery_codes from public, anon, authenticated;
@@ -430,6 +458,9 @@ grant select, insert, update, delete on table public.mfa_recovery_codes to servi
 revoke all on table public.delete_events from public, anon, authenticated;
 grant select on table public.delete_events to authenticated;
 grant select, insert, delete on table public.delete_events to service_role;
+revoke all on table public.user_preferences from public, anon;
+grant select, insert, update on table public.user_preferences to authenticated;
+grant select, insert, update, delete on table public.user_preferences to service_role;
 
 drop policy if exists "own folders" on public.folders;
 create policy "own folders" on public.folders
@@ -501,6 +532,20 @@ create policy "own delete events" on public.delete_events
   for select to authenticated
   using (user_id = auth.uid() and public.mfa_satisfied());
 
+drop policy if exists "own user preferences" on public.user_preferences;
+create policy "own user preferences" on public.user_preferences
+  for all to authenticated
+  using (
+    user_id = auth.uid()
+    and public.mfa_satisfied()
+    and coalesce(auth.jwt() ->> 'iss', '') <> 'nota-api'
+  )
+  with check (
+    user_id = auth.uid()
+    and public.mfa_satisfied()
+    and coalesce(auth.jwt() ->> 'iss', '') <> 'nota-api'
+  );
+
 do $$
 begin
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'folders') then
@@ -511,6 +556,9 @@ begin
   end if;
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'delete_events') then
     alter publication supabase_realtime add table public.delete_events;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'user_preferences') then
+    alter publication supabase_realtime add table public.user_preferences;
   end if;
   alter publication supabase_realtime set (publish = 'insert, update');
 end $$;

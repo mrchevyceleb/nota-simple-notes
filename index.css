@@ -3,7 +3,7 @@
 @custom-variant dark (&:is(.dark, .dark *));
 
 @theme {
-  /* Pocket Field Press — Warm Tactile Stationery & Hardware Palette */
+  /* Pocket Field Press defaults — overridden dynamically on :root by themes/engine.ts */
   --color-paper: #F2ECE1;
   --color-paper-sheet: #FFFDF8;
   --color-paper-rail: #EAE2D3;
@@ -14,7 +14,7 @@
   --color-text-dark: #F5EFE7;
   --color-border-dark: #38302A;
   --color-legal-yellow: #FBF1C7;
-  --color-accent: #D9552D;
+  --color-accent: #B83B15;
   --color-accent-dark: #EA683D;
   --color-coral: #D63E3E;
   --color-charcoal: #231B15;
@@ -30,7 +30,7 @@
   --color-pastel-pink-bg: #FCE7EE;
   --color-pastel-pink-icon: #C8436B;
 
-  /* Characterful Typography */
+  /* Typography */
   --font-display: 'Fraunces', Georgia, serif;
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -49,36 +49,102 @@
 
 :root {
   --nota-desk-bg: #F2ECE1;
-  --nota-rail-bg: #EAE1D2;
+  --nota-rail-top: #EEE6D8;
+  --nota-rail-bot: #E7DEC9;
+  --nota-header-bg: rgba(242, 236, 225, 0.94);
   --nota-card-bg: #FFFDF8;
   --nota-card-hover-bg: #FFFEFB;
+  --nota-editor-sheet-bg: #FFFDF8;
+  --nota-sheet-bg: #FFFDF8;
+  --nota-dock-bg: rgba(255, 253, 248, 0.92);
   --nota-well-bg: rgba(58, 43, 28, 0.065);
-  --nota-border: rgba(65, 48, 33, 0.11);
-  --nota-border-strong: rgba(65, 48, 33, 0.18);
+  --nota-border: rgba(65, 48, 33, 0.12);
+  --nota-border-strong: rgba(65, 48, 33, 0.20);
   --nota-rim: rgba(255, 255, 255, 0.92);
   --nota-ink: #231B15;
-  --nota-ink-muted: #6C5D50;
-  --nota-accent: #D9552D;
-  --nota-accent-hover: #C4461F;
-  --nota-accent-lip: #9F3514;
+  --nota-ink-muted: #635447;
+  --nota-accent: #B83B15;
+  --nota-accent-hover: #A33210;
+  --nota-accent-lip: #7E260A;
   --nota-accent-glow: rgba(217, 85, 45, 0.34);
+
+  --nota-btn-primary-top: #C7441B;
+  --nota-btn-primary-mid: #B83B15;
+  --nota-btn-primary-bot: #A5320F;
+  --nota-btn-primary-lip: #7E260A;
+  --nota-btn-primary-fg: #FFFFFF;
+  --nota-btn-sec-top: #FFFDF9;
+  --nota-btn-sec-bot: #F5EEE2;
+  --nota-btn-sec-fg: #231B15;
+  --nota-kbd-top: #FFFDF9;
+  --nota-kbd-bot: #EFE6D8;
+  --nota-kbd-fg: #5E4F43;
+
+  --nota-prose-link: #AE3813;
+  --nota-prose-link-hover: #8D2A0C;
+  --nota-prose-code-bg: rgba(58, 43, 28, 0.075);
+  --nota-prose-code-fg: #7D2A12;
+  --nota-prose-pre-bg: #F4EDE2;
+  --nota-prose-pre-fg: #261E18;
+  --nota-table-head-bg: #F3ECE0;
+  --nota-paper-line: #9C8D7E;
+  --nota-desk-chip-bg: rgba(255, 255, 255, 0.76);
+
+  --nota-logo-top: #DF643B;
+  --nota-logo-mid: #C3421A;
+  --nota-logo-bot: #A33310;
+  --nota-logo-lip: #8F2E10;
+  --nota-logo-fg: #FFFDF8;
+
+  --nota-radius-card: 1rem;
+  --nota-radius-btn: 0.75rem;
+  --nota-display-tracking: -0.02em;
+  --nota-display-variation: "SOFT" 50, "opsz" 36;
+  --nota-body-leading: 1.62;
 }
 
 .dark {
   --nota-desk-bg: #171412;
-  --nota-rail-bg: #120F0D;
+  --nota-rail-top: #14110F;
+  --nota-rail-bot: #100D0B;
+  --nota-header-bg: rgba(23, 20, 18, 0.94);
   --nota-card-bg: #221E1B;
   --nota-card-hover-bg: #2A2521;
+  --nota-editor-sheet-bg: #1C1916;
+  --nota-sheet-bg: #231F1C;
+  --nota-dock-bg: rgba(34, 30, 27, 0.92);
   --nota-well-bg: rgba(8, 6, 5, 0.56);
-  --nota-border: rgba(255, 232, 208, 0.085);
-  --nota-border-strong: rgba(255, 232, 208, 0.14);
+  --nota-border: rgba(255, 232, 208, 0.10);
+  --nota-border-strong: rgba(255, 232, 208, 0.18);
   --nota-rim: rgba(255, 238, 220, 0.08);
   --nota-ink: #F5EFE7;
-  --nota-ink-muted: #AEA194;
+  --nota-ink-muted: #B2A597;
   --nota-accent: #EA683D;
   --nota-accent-hover: #F2784F;
   --nota-accent-lip: #A73C19;
   --nota-accent-glow: rgba(234, 104, 61, 0.38);
+
+  --nota-btn-primary-top: #C7441B;
+  --nota-btn-primary-mid: #B83B15;
+  --nota-btn-primary-bot: #A63310;
+  --nota-btn-primary-lip: #742108;
+  --nota-btn-primary-fg: #FFFFFF;
+  --nota-btn-sec-top: #2B2622;
+  --nota-btn-sec-bot: #221E1B;
+  --nota-btn-sec-fg: #F5EFE7;
+  --nota-kbd-top: #2C2723;
+  --nota-kbd-bot: #1F1B18;
+  --nota-kbd-fg: #BDB0A3;
+
+  --nota-prose-link: #F5885E;
+  --nota-prose-link-hover: #FFA682;
+  --nota-prose-code-bg: rgba(255, 232, 208, 0.085);
+  --nota-prose-code-fg: #F6AE8F;
+  --nota-prose-pre-bg: #14110F;
+  --nota-prose-pre-fg: #EFE7DD;
+  --nota-table-head-bg: #2B2622;
+  --nota-paper-line: #594F46;
+  --nota-desk-chip-bg: rgba(10, 12, 18, 0.56);
 }
 
 html,
@@ -93,7 +159,7 @@ body {
   font-family: var(--font-body);
   background-color: var(--nota-desk-bg);
   color: var(--nota-ink);
-  @apply transition-colors duration-300;
+  transition: background-color 220ms ease, color 180ms ease;
 }
 
 button,
@@ -107,52 +173,61 @@ input,
 /* Display typography utility */
 .font-display {
   font-family: var(--font-display);
-  font-variation-settings: "SOFT" 50, "opsz" 36;
+  font-variation-settings: var(--nota-display-variation);
+  letter-spacing: var(--nota-display-tracking);
 }
 
-/* Tactile studio desk mat surface with warm ambient light & micro-dot texture */
+/* Desk & Ambient wrappers: transparent once ThemeBackdrop is mounted so scenes & animations shine through */
 .nota-desk-surface {
-  background-color: var(--nota-desk-bg);
-  background-image:
-    radial-gradient(ellipse 68% 48% at 14% 0%, rgba(217, 85, 45, 0.065), transparent 65%),
-    radial-gradient(ellipse 56% 44% at 88% 92%, rgba(217, 138, 22, 0.065), transparent 62%),
-    radial-gradient(circle, rgba(58, 43, 28, 0.055) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 22px 22px;
+  background-color: transparent;
+  color: var(--nota-ink);
 }
 
-.dark .nota-desk-surface {
-  background-color: var(--nota-desk-bg);
-  background-image:
-    radial-gradient(ellipse 64% 48% at 16% 0%, rgba(234, 104, 61, 0.11), transparent 64%),
-    radial-gradient(ellipse 52% 45% at 90% 94%, rgba(217, 138, 22, 0.075), transparent 60%),
-    radial-gradient(circle, rgba(255, 232, 208, 0.045) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 22px 22px;
+.nota-ambient-bg {
+  background-color: transparent;
+  color: var(--nota-ink);
 }
 
-/* Leather-bound pocket binder rail (sidebar) */
+/* Sticky topbars & mobile docks powered by active theme header token */
+.nota-header-surface {
+  background-color: var(--nota-header-bg);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  border-color: var(--nota-border);
+}
+
+/* Optional subtle pill behind section headings when over vivid scenes or animated canvases */
+[data-nota-desk-chip="true"] .nota-desk-label {
+  background-color: var(--nota-desk-chip-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--nota-border);
+  color: var(--nota-ink);
+}
+
+/* Pocket binder rail (sidebar) */
 .nota-rail-surface {
-  background: linear-gradient(180deg, #EEE6D8 0%, #E7DEC9 100%);
-  border-right: 1px solid rgba(65, 48, 33, 0.11);
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.55);
+  background: linear-gradient(180deg, var(--nota-rail-top) 0%, var(--nota-rail-bot) 100%);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  border-right: 1px solid var(--nota-border);
+  box-shadow: inset -1px 0 0 var(--nota-rim);
 }
 
-.dark .nota-rail-surface {
-  background: linear-gradient(180deg, #14110F 0%, #100D0B 100%);
-  border-right: 1px solid rgba(255, 232, 208, 0.075);
-  box-shadow: inset -1px 0 0 rgba(255, 232, 208, 0.03);
-}
-
-/* Tactile paper index card */
+/* Tactile / Glass / Minimal / Terminal / Editorial Note Card */
 .nota-card-surface {
   background-color: var(--nota-card-bg);
   border: 1px solid var(--nota-border);
+  border-radius: var(--nota-radius-card);
   box-shadow:
     inset 0 1px 0 var(--nota-rim),
-    0 1px 2px rgba(35, 27, 21, 0.07),
-    0 6px 16px -6px rgba(35, 27, 21, 0.10),
-    0 14px 28px -14px rgba(35, 27, 21, 0.07);
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-              box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    0 1px 2px rgba(0, 0, 0, 0.06),
+    0 6px 16px -6px rgba(0, 0, 0, 0.10),
+    0 14px 28px -14px rgba(0, 0, 0, 0.07);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1),
               background-color 180ms ease,
               border-color 180ms ease;
 }
@@ -162,33 +237,69 @@ input,
   border-color: var(--nota-border-strong);
   box-shadow:
     inset 0 1px 0 var(--nota-rim),
-    0 3px 6px rgba(35, 27, 21, 0.09),
-    0 16px 32px -10px rgba(35, 27, 21, 0.16),
-    0 6px 14px -6px rgba(217, 85, 45, 0.09);
+    0 3px 6px rgba(0, 0, 0, 0.09),
+    0 16px 32px -10px rgba(0, 0, 0, 0.16),
+    0 6px 14px -6px var(--nota-accent-glow);
 }
 
 .dark .nota-card-surface {
   box-shadow:
-    inset 0 1px 0 rgba(255, 240, 224, 0.085),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
-    0 2px 4px rgba(0, 0, 0, 0.42),
-    0 12px 26px -10px rgba(0, 0, 0, 0.65);
+    inset 0 1px 0 var(--nota-rim),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.32),
+    0 2px 4px rgba(0, 0, 0, 0.38),
+    0 12px 26px -10px rgba(0, 0, 0, 0.58);
 }
 
 .dark .nota-card-surface:hover {
-  border-color: rgba(255, 232, 208, 0.16);
+  border-color: var(--nota-border-strong);
   box-shadow:
-    inset 0 1px 0 rgba(255, 240, 224, 0.13),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
-    0 6px 12px rgba(0, 0, 0, 0.5),
-    0 20px 38px -10px rgba(0, 0, 0, 0.78),
-    0 0 24px -10px rgba(234, 104, 61, 0.18);
+    inset 0 1px 0 var(--nota-rim),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.38),
+    0 6px 12px rgba(0, 0, 0, 0.48),
+    0 20px 38px -10px rgba(0, 0, 0, 0.72),
+    0 0 24px -10px var(--nota-accent-glow);
 }
 
-/* Warm butter-cream legal pad card surface */
+/* Surface personalities driven by [data-nota-surface] */
+[data-nota-surface="glass"] .nota-card-surface {
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+}
+
+[data-nota-surface="minimal"] .nota-card-surface {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+[data-nota-surface="minimal"] .nota-card-surface:hover {
+  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.12);
+}
+
+[data-nota-surface="terminal"] .nota-card-surface {
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-color: var(--nota-border-strong);
+  box-shadow: 0 0 0 1px var(--nota-border), 0 8px 20px -10px rgba(0, 0, 0, 0.45);
+}
+
+[data-nota-surface="terminal"] .nota-card-surface:hover {
+  border-color: var(--nota-accent);
+  box-shadow: 0 0 0 1px var(--nota-accent), 0 0 22px -8px var(--nota-accent-glow);
+}
+
+[data-nota-surface="editorial"] .nota-card-surface {
+  border-color: var(--nota-border-strong);
+  box-shadow: 0 2px 0 var(--nota-border-strong), 0 6px 14px -8px rgba(0, 0, 0, 0.12);
+}
+
+[data-nota-surface="editorial"] .nota-card-surface:hover {
+  box-shadow: 0 4px 0 var(--nota-border-strong), 0 12px 24px -10px rgba(0, 0, 0, 0.18);
+}
+
+/* Warm butter-cream legal pad card surface (preserved across looks when a note explicitly uses Legal Pad) */
 .nota-legal-card {
   background: linear-gradient(180deg, #FDF5D4 0%, #FAF0C2 100%);
   border: 1px solid rgba(180, 134, 38, 0.28);
+  border-radius: var(--nota-radius-card);
   box-shadow:
     inset 0 1px 0 rgba(255, 253, 240, 0.92),
     0 1px 2px rgba(96, 68, 18, 0.08),
@@ -223,54 +334,54 @@ input,
   background-color: var(--nota-well-bg);
   border: 1px solid var(--nota-border);
   box-shadow:
-    inset 0 1.5px 3px rgba(35, 27, 21, 0.08),
-    0 1px 0 rgba(255, 255, 255, 0.65);
+    inset 0 1.5px 3px rgba(0, 0, 0, 0.08),
+    0 1px 0 var(--nota-rim);
 }
 
 .dark .nota-well {
   box-shadow:
-    inset 0 2px 4px rgba(0, 0, 0, 0.52),
-    0 1px 0 rgba(255, 235, 215, 0.055);
+    inset 0 2px 4px rgba(0, 0, 0, 0.48),
+    0 1px 0 var(--nota-rim);
 }
 
 .nota-well:focus-within,
 .nota-well:focus {
-  border-color: color-mix(in srgb, var(--nota-accent) 62%, transparent);
+  border-color: color-mix(in srgb, var(--nota-accent) 68%, transparent);
   box-shadow:
-    inset 0 1px 2px rgba(35, 27, 21, 0.06),
-    0 0 0 3px color-mix(in srgb, var(--nota-accent) 18%, transparent);
+    inset 0 1px 2px rgba(0, 0, 0, 0.06),
+    0 0 0 3px color-mix(in srgb, var(--nota-accent) 22%, transparent);
 }
 
-/* Tactile 3D Hardware Keycap — Primary Vermilion CTA (WCAG AA >= 4.5:1 across entire surface) */
+/* Primary CTA Keycap (WCAG AA >= 4.5:1 across all looks & accent overrides) */
 .nota-keycap-primary {
-  background: linear-gradient(180deg, #C7441B 0%, #B83B15 55%, #A5320F 100%);
-  color: #FFFFFF;
-  border: 1px solid rgba(110, 30, 8, 0.42);
+  background: linear-gradient(180deg, var(--nota-btn-primary-top) 0%, var(--nota-btn-primary-mid) 55%, var(--nota-btn-primary-bot) 100%);
+  color: var(--nota-btn-primary-fg);
+  border: 1px solid color-mix(in srgb, var(--nota-btn-primary-lip) 52%, transparent);
   box-shadow:
-    inset 0 1px 0 rgba(255, 224, 204, 0.34),
-    0 3px 0 #7E260A,
-    0 8px 20px -4px rgba(184, 59, 21, 0.44);
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 3px 0 var(--nota-btn-primary-lip),
+    0 8px 20px -4px var(--nota-accent-glow);
   transform: translateY(0);
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1),
-              background 140ms ease;
+              filter 140ms ease;
 }
 
 .nota-keycap-primary:hover:not(:disabled):not(:active) {
-  background: linear-gradient(180deg, #BF3F17 0%, #AE3612 55%, #9B2E0D 100%);
+  filter: brightness(1.04);
   transform: translateY(-1px);
   box-shadow:
-    inset 0 1px 0 rgba(255, 232, 216, 0.40),
-    0 4px 0 #7E260A,
-    0 12px 26px -4px rgba(184, 59, 21, 0.52);
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 4px 0 var(--nota-btn-primary-lip),
+    0 12px 26px -4px var(--nota-accent-glow);
 }
 
 .nota-keycap-primary:active:not(:disabled) {
   transform: translateY(2px);
   box-shadow:
-    inset 0 1px 2px rgba(72, 18, 4, 0.28),
-    0 1px 0 #7E260A,
-    0 3px 8px -2px rgba(184, 59, 21, 0.36);
+    inset 0 1px 2px rgba(0, 0, 0, 0.25),
+    0 1px 0 var(--nota-btn-primary-lip),
+    0 3px 8px -2px var(--nota-accent-glow);
 }
 
 .nota-keycap-primary:disabled {
@@ -279,136 +390,111 @@ input,
   transform: none;
 }
 
-.dark .nota-keycap-primary {
-  background: linear-gradient(180deg, #C7441B 0%, #B83B15 55%, #A63310 100%);
-  color: #FFFFFF;
-  border-color: rgba(255, 196, 168, 0.24);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 226, 206, 0.32),
-    0 3px 0 #742108,
-    0 10px 24px -4px rgba(217, 85, 45, 0.46);
+[data-nota-surface="minimal"] .nota-keycap-primary {
+  box-shadow: 0 2px 8px -3px var(--nota-accent-glow);
 }
 
-.dark .nota-keycap-primary:hover:not(:disabled):not(:active) {
-  background: linear-gradient(180deg, #C04018 0%, #AF3612 55%, #9D2F0E 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 234, 218, 0.38),
-    0 4px 0 #742108,
-    0 14px 28px -4px rgba(217, 85, 45, 0.54);
+[data-nota-surface="minimal"] .nota-keycap-primary:hover:not(:disabled):not(:active) {
+  box-shadow: 0 6px 14px -4px var(--nota-accent-glow);
 }
 
-.dark .nota-keycap-primary:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow:
-    inset 0 1px 2px rgba(48, 10, 2, 0.38),
-    0 1px 0 #742108,
-    0 3px 10px -2px rgba(217, 85, 45, 0.34);
+[data-nota-surface="terminal"] .nota-keycap-primary {
+  box-shadow: 0 0 0 1px var(--nota-accent), 0 4px 16px -4px var(--nota-accent-glow);
 }
 
 /* Tactile Secondary Keycap Pill */
 .nota-keycap-secondary {
-  background: linear-gradient(180deg, #FFFDF9 0%, #F5EEE2 100%);
-  color: #231B15;
-  border: 1px solid rgba(65, 48, 33, 0.14);
+  background: linear-gradient(180deg, var(--nota-btn-sec-top) 0%, var(--nota-btn-sec-bot) 100%);
+  color: var(--nota-btn-sec-fg);
+  border: 1px solid var(--nota-border-strong);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 2px 0 rgba(65, 48, 33, 0.10),
-    0 3px 8px -3px rgba(35, 27, 21, 0.10);
+    inset 0 1px 0 var(--nota-rim),
+    0 2px 0 var(--nota-border),
+    0 3px 8px -3px rgba(0, 0, 0, 0.10);
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1),
-              background-color 140ms ease;
+              border-color 140ms ease;
 }
 
 .nota-keycap-secondary:hover:not(:disabled):not(:active) {
   transform: translateY(-1px);
+  border-color: var(--nota-border-strong);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    0 3px 0 rgba(65, 48, 33, 0.12),
-    0 6px 14px -4px rgba(35, 27, 21, 0.14);
+    inset 0 1px 0 var(--nota-rim),
+    0 3px 0 var(--nota-border-strong),
+    0 6px 14px -4px rgba(0, 0, 0, 0.14);
 }
 
 .nota-keycap-secondary:active:not(:disabled) {
   transform: translateY(1.5px);
   box-shadow:
-    inset 0 1px 2px rgba(35, 27, 21, 0.08),
-    0 0.5px 0 rgba(65, 48, 33, 0.12);
+    inset 0 1px 2px rgba(0, 0, 0, 0.10),
+    0 0.5px 0 var(--nota-border);
 }
 
-.dark .nota-keycap-secondary {
-  background: linear-gradient(180deg, #2B2622 0%, #221E1B 100%);
-  color: #F5EFE7;
-  border-color: rgba(255, 232, 208, 0.11);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 240, 224, 0.10),
-    0 2px 0 rgba(0, 0, 0, 0.55),
-    0 4px 10px -3px rgba(0, 0, 0, 0.55);
+[data-nota-surface="glass"] .nota-keycap-secondary {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
-.dark .nota-keycap-secondary:hover:not(:disabled):not(:active) {
-  background: linear-gradient(180deg, #322C27 0%, #27221E 100%);
-  border-color: rgba(255, 232, 208, 0.16);
-}
-
-.dark .nota-keycap-secondary:active:not(:disabled) {
-  transform: translateY(1.5px);
-  box-shadow:
-    inset 0 1px 2px rgba(0, 0, 0, 0.45),
-    0 0.5px 0 rgba(0, 0, 0, 0.6);
+[data-nota-surface="minimal"] .nota-keycap-secondary {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
 /* Miniature physical keyboard cap for shortcut hints */
 .nota-kbd {
   font-family: var(--font-mono);
-  background: linear-gradient(180deg, #FFFDF9 0%, #EFE6D8 100%);
-  color: #6C5D50;
-  border: 1px solid rgba(65, 48, 33, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1.5px 0 rgba(65, 48, 33, 0.14);
-}
-
-.dark .nota-kbd {
-  background: linear-gradient(180deg, #2C2723 0%, #1F1B18 100%);
-  color: #B4A698;
-  border: 1px solid rgba(255, 232, 208, 0.12);
-  box-shadow: inset 0 1px 0 rgba(255, 240, 224, 0.09), 0 1.5px 0 rgba(0, 0, 0, 0.65);
+  background: linear-gradient(180deg, var(--nota-kbd-top) 0%, var(--nota-kbd-bot) 100%);
+  color: var(--nota-kbd-fg);
+  border: 1px solid var(--nota-border-strong);
+  box-shadow: inset 0 1px 0 var(--nota-rim), 0 1.5px 0 var(--nota-border-strong);
 }
 
 /* Elevated frosted floating dock & modal sheet */
 .nota-dock-surface {
-  background: rgba(255, 253, 248, 0.90);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  border: 1px solid rgba(65, 48, 33, 0.12);
+  background: var(--nota-dock-bg);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--nota-border-strong);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 10px 28px -8px rgba(35, 27, 21, 0.22),
-    0 2px 6px rgba(35, 27, 21, 0.08);
+    inset 0 1px 0 var(--nota-rim),
+    0 10px 28px -8px rgba(0, 0, 0, 0.24),
+    0 2px 6px rgba(0, 0, 0, 0.08);
 }
 
 .dark .nota-dock-surface {
-  background: rgba(34, 30, 27, 0.90);
-  border: 1px solid rgba(255, 232, 208, 0.12);
   box-shadow:
-    inset 0 1px 0 rgba(255, 240, 224, 0.10),
-    0 14px 34px -8px rgba(0, 0, 0, 0.78),
-    0 2px 8px rgba(0, 0, 0, 0.5);
+    inset 0 1px 0 var(--nota-rim),
+    0 14px 34px -8px rgba(0, 0, 0, 0.72),
+    0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 .nota-sheet-surface {
-  background-color: #FFFDF8;
-  border: 1px solid rgba(65, 48, 33, 0.13);
+  background-color: var(--nota-sheet-bg);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid var(--nota-border-strong);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 24px 60px -16px rgba(35, 27, 21, 0.28),
-    0 4px 14px -4px rgba(35, 27, 21, 0.10);
+    inset 0 1px 0 var(--nota-rim),
+    0 24px 60px -16px rgba(0, 0, 0, 0.28),
+    0 4px 14px -4px rgba(0, 0, 0, 0.12);
 }
 
 .dark .nota-sheet-surface {
-  background-color: #231F1C;
-  border: 1px solid rgba(255, 232, 208, 0.12);
   box-shadow:
-    inset 0 1px 0 rgba(255, 240, 224, 0.10),
-    0 28px 64px -16px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 var(--nota-rim),
+    0 28px 64px -16px rgba(0, 0, 0, 0.82),
     0 4px 16px -4px rgba(0, 0, 0, 0.55);
+}
+
+/* Editor sheet translucency support for glass looks */
+.nota-editor-paper {
+  transition: background-color 220ms ease;
+}
+
+[data-nota-surface="glass"] .nota-editor-paper:not([data-paper-color="yellow"]) {
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
 }
 
 /* Refined scrollbar */
@@ -420,17 +506,11 @@ input,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(65, 48, 33, 0.18);
+  background: var(--nota-border-strong);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(65, 48, 33, 0.30);
-}
-.dark ::-webkit-scrollbar-thumb {
-  background: rgba(255, 232, 208, 0.16);
-}
-.dark ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 232, 208, 0.28);
+  background: color-mix(in srgb, var(--nota-ink) 34%, transparent);
 }
 
 /* Motion & Micro-interactions */
@@ -465,6 +545,15 @@ input,
 }
 .animate-logo-jiggle {
   animation: logo-jiggle 0.46s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes dice-spin {
+  0% { transform: rotate(0deg) scale(1); }
+  45% { transform: rotate(200deg) scale(1.16); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+.animate-dice-spin {
+  animation: dice-spin 0.44s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes pulse-rec {
@@ -562,26 +651,6 @@ input,
   animation: pulse-slow 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
-/* Warm ambient paper studio wash for Auth / MFA / Empty states */
-.nota-ambient-bg {
-  background-color: var(--nota-desk-bg);
-  background-image:
-    radial-gradient(circle at 16% 18%, rgba(217, 85, 45, 0.13), transparent 45%),
-    radial-gradient(circle at 84% 80%, rgba(217, 138, 22, 0.12), transparent 46%),
-    radial-gradient(circle at 76% 14%, rgba(31, 138, 91, 0.08), transparent 36%),
-    radial-gradient(circle, rgba(58, 43, 28, 0.055) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 22px 22px;
-}
-.dark .nota-ambient-bg {
-  background-color: var(--nota-desk-bg);
-  background-image:
-    radial-gradient(circle at 18% 18%, rgba(234, 104, 61, 0.16), transparent 46%),
-    radial-gradient(circle at 84% 80%, rgba(217, 138, 22, 0.11), transparent 48%),
-    radial-gradient(circle at 76% 14%, rgba(31, 138, 91, 0.09), transparent 38%),
-    radial-gradient(circle, rgba(255, 232, 208, 0.045) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 22px 22px;
-}
-
 /* Hide scrollbar for Chrome, Safari and Opera */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
@@ -617,14 +686,10 @@ input,
   top: 0.2em;
   width: 1.25em;
   height: 1.25em;
-  border: 2px solid #A49587;
+  border: 2px solid var(--nota-ink-muted);
   border-radius: 0.35rem;
   cursor: pointer;
-  transition: all 0.2s ease-in-out;
-}
-
-.dark .checklist-item::before {
-  border-color: #6B5F55;
+  transition: background-color 0.2s ease-in-out, border-color 0.2s ease-in-out;
 }
 
 .checklist-item[data-checked="true"] {
@@ -643,18 +708,15 @@ input,
 
 /* ============================================================================
    Rich Text & Comparison Tables (.nota-prose)
-   Crafted for Pocket Field Press across Light, Dark, and Legal Pad surfaces.
+   Tokenized across all Looks, Light/Dark modes, and Legal Pad surfaces.
    ============================================================================ */
 
 .nota-prose {
-  color: #231B15;
+  color: var(--nota-ink);
+  font-family: var(--font-body);
+  line-height: var(--nota-body-leading);
 }
 
-.dark .nota-prose:not([data-paper-surface="yellow"]) {
-  color: #F5EFE7;
-}
-
-/* Editorial Display Headings */
 .nota-prose h1,
 .nota-prose h2,
 .nota-prose h3,
@@ -662,74 +724,48 @@ input,
 .nota-prose h5,
 .nota-prose h6 {
   font-family: var(--font-display);
-  font-variation-settings: "SOFT" 45, "opsz" 32;
-  letter-spacing: -0.02em;
-  color: #231B15;
+  font-variation-settings: var(--nota-display-variation);
+  letter-spacing: var(--nota-display-tracking);
+  color: var(--nota-ink);
+}
+
+.nota-prose strong,
+.nota-prose b {
+  color: var(--nota-ink);
 }
 
 .nota-prose h2 {
   padding-bottom: 0.25em;
-  border-bottom: 1px solid rgba(65, 48, 33, 0.12);
+  border-bottom: 1px solid var(--nota-border);
 }
 
-.dark .nota-prose:not([data-paper-surface="yellow"]) h1,
-.dark .nota-prose:not([data-paper-surface="yellow"]) h2,
-.dark .nota-prose:not([data-paper-surface="yellow"]) h3,
-.dark .nota-prose:not([data-paper-surface="yellow"]) h4,
-.dark .nota-prose:not([data-paper-surface="yellow"]) h5,
-.dark .nota-prose:not([data-paper-surface="yellow"]) h6 {
-  color: #FAF4EC;
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) h2 {
-  border-bottom-color: rgba(255, 232, 208, 0.11);
-}
-
-/* Clickable Links (WCAG AA >= 4.5:1 against both paper and table headers) */
+/* Clickable Links (WCAG AA >= 4.5:1 across every look) */
 .nota-prose a {
-  color: #AE3813;
+  color: var(--nota-prose-link);
   font-weight: 500;
   text-decoration: underline;
   text-decoration-thickness: 1.5px;
   text-underline-offset: 3px;
-  text-decoration-color: rgba(174, 56, 19, 0.45);
+  text-decoration-color: color-mix(in srgb, var(--nota-prose-link) 48%, transparent);
   cursor: pointer;
   transition: color 140ms ease, text-decoration-color 140ms ease;
 }
 
 .nota-prose a:hover {
-  color: #8D2A0C;
+  color: var(--nota-prose-link-hover);
   text-decoration-color: currentColor;
 }
 
 .nota-link-pill {
-  background: rgba(255, 253, 248, 0.96);
-  border: 1px solid rgba(65, 48, 33, 0.16);
+  background: var(--nota-dock-bg);
+  border: 1px solid var(--nota-border-strong);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    0 6px 18px -6px rgba(35, 27, 21, 0.25);
+    inset 0 1px 0 var(--nota-rim),
+    0 6px 18px -6px rgba(0, 0, 0, 0.25);
   backdrop-filter: blur(12px);
 }
 
-.dark .nota-link-pill {
-  background: rgba(34, 30, 27, 0.96);
-  border-color: rgba(255, 232, 208, 0.16);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 240, 224, 0.08),
-    0 8px 22px -6px rgba(0, 0, 0, 0.72);
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) a {
-  color: #F5885E;
-  text-decoration-color: rgba(245, 136, 94, 0.48);
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) a:hover {
-  color: #FFA682;
-  text-decoration-color: currentColor;
-}
-
-/* Inline Code — strip typography plugin's raw backticks and render crisp monospace chips */
+/* Inline Code */
 .nota-prose code::before,
 .nota-prose code::after {
   content: none !important;
@@ -739,28 +775,22 @@ input,
   font-family: var(--font-mono);
   font-size: 0.84em;
   font-weight: 500;
-  color: #7D2A12;
-  background-color: rgba(58, 43, 28, 0.075);
-  border: 1px solid rgba(65, 48, 33, 0.12);
+  color: var(--nota-prose-code-fg);
+  background-color: var(--nota-prose-code-bg);
+  border: 1px solid var(--nota-border);
   border-radius: 0.375rem;
   padding: 0.12em 0.38em;
   word-break: break-word;
 }
 
-.dark .nota-prose:not([data-paper-surface="yellow"]) :not(pre) > code {
-  color: #F6AE8F;
-  background-color: rgba(255, 232, 208, 0.085);
-  border-color: rgba(255, 232, 208, 0.13);
-}
-
-/* Fenced Code Blocks — recessed stationery block with horizontal scroll on narrow screens */
+/* Fenced Code Blocks */
 .nota-prose pre {
   font-family: var(--font-mono);
   font-size: 0.82em;
   line-height: 1.62;
-  background-color: #F4EDE2;
-  color: #261E18;
-  border: 1px solid rgba(65, 48, 33, 0.14);
+  background-color: var(--nota-prose-pre-bg);
+  color: var(--nota-prose-pre-fg);
+  border: 1px solid var(--nota-border-strong);
   border-radius: 0.85rem;
   padding: 0.9em 1.1em;
   margin: 1.15em 0;
@@ -768,14 +798,7 @@ input,
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
-  box-shadow: inset 0 1px 2px rgba(35, 27, 21, 0.05);
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) pre {
-  background-color: #14110F;
-  color: #EFE7DD;
-  border-color: rgba(255, 232, 208, 0.11);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 .nota-prose pre code {
@@ -795,9 +818,9 @@ input,
 .nota-prose blockquote {
   font-style: normal;
   font-weight: 400;
-  color: #463A30;
-  background-color: rgba(217, 85, 45, 0.055);
-  border-left: 3.5px solid #D9552D;
+  color: var(--nota-ink);
+  background-color: color-mix(in srgb, var(--nota-accent) 8%, transparent);
+  border-left: 3.5px solid var(--nota-accent);
   border-radius: 0 0.75rem 0.75rem 0;
   padding: 0.65em 1.05em;
   margin: 1.15em 0;
@@ -816,21 +839,10 @@ input,
   content: none !important;
 }
 
-.dark .nota-prose:not([data-paper-surface="yellow"]) blockquote {
-  color: #D9CEC2;
-  background-color: rgba(234, 104, 61, 0.09);
-  border-left-color: #EA683D;
-}
-
 /* Lists & Markdown Checklists */
 .nota-prose ul:not(.nota-checklist) > li::marker,
 .nota-prose ol > li::marker {
-  color: rgba(108, 93, 80, 0.85);
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) ul:not(.nota-checklist) > li::marker,
-.dark .nota-prose:not([data-paper-surface="yellow"]) ol > li::marker {
-  color: rgba(174, 161, 148, 0.85);
+  color: var(--nota-ink-muted);
 }
 
 .nota-prose ul.nota-checklist {
@@ -844,12 +856,8 @@ input,
 
 /* Horizontal Rules */
 .nota-prose hr {
-  border-color: rgba(65, 48, 33, 0.14);
+  border-color: var(--nota-border);
   margin: 1.5em 0;
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) hr {
-  border-color: rgba(255, 232, 208, 0.12);
 }
 
 /* Responsive Comparison Tables */
@@ -862,12 +870,12 @@ input,
   overscroll-behavior-x: contain;
   margin: 1.25em 0;
   border-radius: 0.875rem;
-  background-color: rgba(255, 253, 248, 0.92);
-  border: 1px solid rgba(65, 48, 33, 0.16);
+  background-color: var(--nota-card-bg);
+  border: 1px solid var(--nota-border-strong);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.88),
-    0 1px 2px rgba(35, 27, 21, 0.05),
-    0 6px 16px -8px rgba(35, 27, 21, 0.10);
+    inset 0 1px 0 var(--nota-rim),
+    0 1px 2px rgba(0, 0, 0, 0.06),
+    0 6px 16px -8px rgba(0, 0, 0, 0.12);
 }
 
 .nota-prose .nota-table-wrap:not(:has(table)) {
@@ -877,26 +885,13 @@ input,
   margin: 0;
 }
 
-.dark .nota-prose:not([data-paper-surface="yellow"]) .nota-table-wrap {
-  background-color: rgba(34, 30, 27, 0.94);
-  border-color: rgba(255, 232, 208, 0.14);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 240, 224, 0.07),
-    0 2px 6px rgba(0, 0, 0, 0.38),
-    0 10px 24px -10px rgba(0, 0, 0, 0.58);
-}
-
 .nota-prose .nota-table-wrap::-webkit-scrollbar {
   height: 7px;
 }
 
 .nota-prose .nota-table-wrap::-webkit-scrollbar-thumb {
-  background: rgba(65, 48, 33, 0.22);
+  background: var(--nota-border-strong);
   border-radius: 999px;
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) .nota-table-wrap::-webkit-scrollbar-thumb {
-  background: rgba(255, 232, 208, 0.22);
 }
 
 .nota-prose .nota-table-wrap table,
@@ -913,12 +908,12 @@ input,
 }
 
 .nota-prose table thead th {
-  background-color: #F3ECE0;
-  color: #231B15;
+  background-color: var(--nota-table-head-bg);
+  color: var(--nota-ink);
   font-weight: 700;
   letter-spacing: -0.005em;
-  border-bottom: 1.5px solid rgba(65, 48, 33, 0.17);
-  border-right: 1px solid rgba(65, 48, 33, 0.08);
+  border-bottom: 1.5px solid var(--nota-border-strong);
+  border-right: 1px solid var(--nota-border);
   padding: 0.65em 0.9em !important;
   vertical-align: bottom;
 }
@@ -927,21 +922,14 @@ input,
   border-right: none;
 }
 
-.dark .nota-prose:not([data-paper-surface="yellow"]) table thead th {
-  background-color: #2B2622;
-  color: #FAF4EC;
-  border-bottom-color: rgba(255, 232, 208, 0.17);
-  border-right-color: rgba(255, 232, 208, 0.08);
-}
-
 .nota-prose table tbody td,
 .nota-prose table tbody th,
 .nota-prose table tfoot td,
 .nota-prose table tfoot th {
   padding: 0.62em 0.9em !important;
   vertical-align: top;
-  border-bottom: 1px solid rgba(65, 48, 33, 0.10);
-  border-right: 1px solid rgba(65, 48, 33, 0.07);
+  border-bottom: 1px solid var(--nota-border);
+  border-right: 1px solid var(--nota-border);
 }
 
 .nota-prose table tbody td:last-child,
@@ -957,30 +945,13 @@ input,
 }
 
 .nota-prose table tbody tr:nth-child(even) {
-  background-color: rgba(58, 43, 28, 0.032);
+  background-color: color-mix(in srgb, var(--nota-ink) 3%, transparent);
 }
 
 .nota-prose table tbody tr:hover {
-  background-color: rgba(217, 85, 45, 0.05);
+  background-color: color-mix(in srgb, var(--nota-accent) 7%, transparent);
 }
 
-.dark .nota-prose:not([data-paper-surface="yellow"]) table tbody td,
-.dark .nota-prose:not([data-paper-surface="yellow"]) table tbody th,
-.dark .nota-prose:not([data-paper-surface="yellow"]) table tfoot td,
-.dark .nota-prose:not([data-paper-surface="yellow"]) table tfoot th {
-  border-bottom-color: rgba(255, 232, 208, 0.09);
-  border-right-color: rgba(255, 232, 208, 0.065);
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) table tbody tr:nth-child(even) {
-  background-color: rgba(255, 232, 208, 0.032);
-}
-
-.dark .nota-prose:not([data-paper-surface="yellow"]) table tbody tr:hover {
-  background-color: rgba(234, 104, 61, 0.075);
-}
-
-/* Keep columns proportional and readable (short cols stay compact, wide cols wrap cleanly, long URLs never blow out width) */
 .nota-prose table th,
 .nota-prose table td {
   min-width: 3.75rem;
@@ -1090,6 +1061,7 @@ input,
   .animate-slide-in-right,
   .animate-card-enter,
   .animate-logo-jiggle,
+  .animate-dice-spin,
   .animate-slide-in-down,
   .animate-slide-in-up,
   .animate-pop-in,

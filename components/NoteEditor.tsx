@@ -18,6 +18,7 @@ interface NoteEditorProps {
   autoFocusOnMount?: boolean;
   onBack: () => void;
   onUpdateNote: (note: Note) => Promise<boolean>;
+  onOpenThemeStudio?: () => void;
 }
 
 const DRAFT_STORAGE_PREFIX = 'nota_unsaved_draft_';
@@ -216,7 +217,7 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
   };
 };
 
-const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote }) => {
+const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote, onOpenThemeStudio }) => {
   if (!Array.isArray(note.content)) {
     throw new Error('This note uses an unsupported content format.');
   }
@@ -854,8 +855,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       onTouchCancelCapture={() => { edgeSwipeRef.current = null; }}
       className={
         useFixedVisualViewport
-          ? 'fixed inset-x-0 top-0 flex flex-col w-full bg-paper dark:bg-paper-dark animate-fade-in overflow-hidden'
-          : 'relative flex flex-col h-[100dvh] w-full bg-paper dark:bg-paper-dark animate-fade-in overflow-hidden'
+          ? 'fixed inset-x-0 top-0 flex flex-col w-full bg-transparent animate-fade-in overflow-hidden'
+          : 'relative flex flex-col h-[100dvh] w-full bg-transparent animate-fade-in overflow-hidden'
       }
     >
       <EditorToolbar
@@ -869,6 +870,11 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
           if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
           paperPopover.toggle();
         }}
+        onOpenThemeStudio={onOpenThemeStudio ? () => {
+          if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
+          paperPopover.close();
+          onOpenThemeStudio();
+        } : undefined}
         paperToolsRef={paperPopover.toggleRef as React.RefObject<HTMLButtonElement | null>}
         isPaperPopoverOpen={paperPopover.isOpen}
         showInlineToolStrip={!isMobileView}
@@ -1001,7 +1007,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       {isMobileView && (
         <nav
           aria-label="Editor tools"
-          className="shrink-0 z-20 bg-paper/94 dark:bg-paper-dark/94 backdrop-blur-xl border-t border-charcoal/[0.09] dark:border-white/[0.08] shadow-[0_-6px_22px_-8px_rgba(35,27,21,0.12)] dark:shadow-[0_-6px_22px_-8px_rgba(0,0,0,0.5)]"
+          className="shrink-0 z-20 nota-header-surface border-t shadow-[0_-6px_22px_-8px_rgba(0,0,0,0.14)] dark:shadow-[0_-6px_22px_-8px_rgba(0,0,0,0.5)]"
           style={{
             paddingBottom: isKeyboardOpen ? '4px' : 'max(4px, env(safe-area-inset-bottom))',
             paddingLeft: 'env(safe-area-inset-left)',

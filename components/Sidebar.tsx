@@ -20,6 +20,8 @@ interface SidebarProps {
     userEmail?: string;
     theme: Theme;
     onToggleTheme: () => void;
+    activeLookName?: string;
+    onOpenThemeStudio?: () => void;
     showNoteColorLabels: boolean;
     onToggleNoteColorLabels: () => void;
     onMoveNote: (noteId: string, sourceFolderId: string | null, destinationFolderId: string) => void;
@@ -147,7 +149,7 @@ const NavItem: React.FC<NavItemProps> = React.memo(({ folder, index, totalFolder
     );
 });
 
-const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFolder, onAddFolder, onDeleteFolder, onUpdateFolder, onReorderFolders, isOpen, onClose, userEmail, theme, onToggleTheme, showNoteColorLabels, onToggleNoteColorLabels, onMoveNote, onToast, mfaEnabled = false, onOpenSecurity }) => {
+const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFolder, onAddFolder, onDeleteFolder, onUpdateFolder, onReorderFolders, isOpen, onClose, userEmail, theme, onToggleTheme, activeLookName, onOpenThemeStudio, showNoteColorLabels, onToggleNoteColorLabels, onMoveNote, onToast, mfaEnabled = false, onOpenSecurity }) => {
     const [newFolderName, setNewFolderName] = useState('');
     const [colorPickerState, setColorPickerState] = useState<{ folderId: string; rect: DOMRect } | null>(null);
     const [actionMenu, setActionMenu] = useState<{ folderId: string; rect: DOMRect } | null>(null);
@@ -397,6 +399,33 @@ const Sidebar: React.FC<SidebarProps> = ({ folders, activeFolderId, onSelectFold
                             </button>
                         </div>
                     </form>
+
+                    {onOpenThemeStudio && (
+                        <button
+                            type="button"
+                            data-theme-studio-trigger="sidebar"
+                            onClick={onOpenThemeStudio}
+                            className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl nota-keycap-secondary text-left cursor-pointer"
+                        >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                    className="h-4 w-4 rounded-full shrink-0 border border-black/15 dark:border-white/25 shadow-xs"
+                                    style={{
+                                        background: 'conic-gradient(from 135deg, var(--nota-logo-top), var(--nota-accent), var(--nota-logo-bot), var(--nota-logo-top))',
+                                    }}
+                                    aria-hidden="true"
+                                />
+                                <span className="text-[13px] font-semibold text-charcoal dark:text-text-dark truncate">
+                                    Theme Studio
+                                </span>
+                            </span>
+                            {activeLookName && (
+                                <span className="shrink-0 max-w-[104px] truncate text-[11px] font-medium text-charcoal/60 dark:text-text-dark/60">
+                                    {activeLookName}
+                                </span>
+                            )}
+                        </button>
+                    )}
 
                     {onOpenSecurity && (
                         <button
