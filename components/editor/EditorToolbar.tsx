@@ -383,9 +383,10 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
           {onOpenThemeStudio && (
             <button
               type="button"
+              data-theme-studio-trigger="editor"
               onClick={onOpenThemeStudio}
               className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl nota-keycap-secondary text-accent dark:text-accent-dark cursor-pointer"
-              aria-label="Open theme studio"
+              aria-label="Open Theme Studio"
               title="Themes & look"
             >
               {React.cloneElement(ICONS.palette, { className: 'h-5 w-5' })}

@@ -222,13 +222,11 @@ export const ThemeStudioProvider: React.FC<ThemeStudioProviderProps> = ({
     root.style.backgroundColor = '';
   }, []);
 
-  // Apply CSS variables, dark class, meta theme-color, font loads, and owner-scoped caches
+  // Apply CSS variables, dark class, meta theme-color, font loads, and boot snapshot once config matches current owner
   useEffect(() => {
+    if (userIdRef.current !== userId) return;
     applyResolvedThemeToDocument(resolved);
     persistBootSnapshot(resolved, userId);
-    if (!userId) {
-      persistAnonymousThemeConfig(resolved);
-    }
   }, [resolved, userId]);
 
   // Follow live OS dark/light mode changes automatically until the user explicitly chooses a theme or mode
@@ -472,6 +470,9 @@ export const ThemeStudioProvider: React.FC<ThemeStudioProviderProps> = ({
         configRef.current = anonConfig;
         setConfig(anonConfig);
       }
+      const resolvedAnon = resolveTheme(anonConfig);
+      applyResolvedThemeToDocument(resolvedAnon);
+      persistBootSnapshot(resolvedAnon, null);
       setSyncStatus('idle');
       return;
     }
@@ -510,6 +511,10 @@ export const ThemeStudioProvider: React.FC<ThemeStudioProviderProps> = ({
         setConfig(freshDefault);
       }
     }
+
+    const resolvedForUser = resolveTheme(configRef.current);
+    applyResolvedThemeToDocument(resolvedForUser);
+    persistBootSnapshot(resolvedForUser, userId);
 
     if (!canSyncCloud) {
       setSyncStatus('idle');
@@ -620,7 +625,11 @@ export const ThemeStudioProvider: React.FC<ThemeStudioProviderProps> = ({
       const seq = editSeqRef.current;
       configRef.current = next;
       setConfig(next);
-      scheduleCloudSave(next, seq);
+      if (userIdRef.current) {
+        scheduleCloudSave(next, seq);
+      } else {
+        persistAnonymousThemeConfig(resolveTheme(next));
+      }
       return next;
     },
     [scheduleCloudSave]
@@ -755,7 +764,11 @@ export const ThemeStudioProvider: React.FC<ThemeStudioProviderProps> = ({
       const seq = editSeqRef.current;
       configRef.current = next;
       setConfig(next);
-      scheduleCloudSave(next, seq);
+      if (userIdRef.current) {
+        scheduleCloudSave(next, seq);
+      } else {
+        persistAnonymousThemeConfig(resolveTheme(next));
+      }
       return stack.slice(0, -1);
     });
   }, [scheduleCloudSave]);
