@@ -121,27 +121,38 @@ export function getAccentSwatchById(id: string | null | undefined): AccentSwatch
  * Derive accessible button, link, and glow tokens when the user overrides accent ink.
  * Ensures >= 4.5:1 button text contrast and >= 4.5:1 link contrast on card/editor surfaces.
  */
+function brightenCss(hex: string, factor: number): string {
+  const c = parseColor(hex);
+  if (!c) return hex;
+  const r = Math.min(255, Math.round(c.r * factor));
+  const g = Math.min(255, Math.round(c.g * factor));
+  const b = Math.min(255, Math.round(c.b * factor));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
+}
+
 export function applyAccentOverride(
   palette: ThemePalette,
   swatch: AccentSwatch,
   mode: ColorMode
 ): ThemePalette {
   const baseHex = mode === 'dark' ? swatch.darkHex : swatch.lightHex;
-  // Calibrate primary button fill so top, mid, bot, AND hover (+4% brightness) all clear WCAG AA >= 4.5:1
+  // Calibrate primary button fill so top, mid, bot, AND exact CSS brightness(1.04) hover all clear WCAG AA >= 4.5:1
   let btnMid = baseHex;
   const btnFg = pickReadableForeground(btnMid);
 
   const buildStops = (mid: string) => {
     const top = btnFg === '#FFFFFF' ? mixHex(mid, '#FFFFFF', 0.07) : mixHex(mid, '#FFFFFF', 0.11);
     const bot = mixHex(mid, '#000000', 0.14);
-    const hoverTop = mixHex(top, '#FFFFFF', 0.05);
-    return { top, bot, hoverTop };
+    const hoverTop = brightenCss(top, 1.04);
+    const hoverBot = brightenCss(bot, 1.04);
+    return { top, bot, hoverTop, hoverBot };
   };
 
   let stops = buildStops(btnMid);
   let guard = 0;
   while (
     (contrastRatio(btnFg, stops.hoverTop) < 4.55 ||
+      contrastRatio(btnFg, stops.hoverBot) < 4.55 ||
       contrastRatio(btnFg, stops.top) < 4.65 ||
       contrastRatio(btnFg, btnMid) < 4.75 ||
       contrastRatio(btnFg, stops.bot) < 4.65) &&

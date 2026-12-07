@@ -76,6 +76,11 @@ const ThemeStudioSheet: React.FC = () => {
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
+    const appShell = document.querySelector<HTMLElement>('[data-nota-app-shell="true"]');
+    if (appShell) {
+      appShell.inert = true;
+    }
+
     const rafId = window.requestAnimationFrame(() => {
       const firstFocusable = panelRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
       (firstFocusable || panelRef.current)?.focus();
@@ -118,6 +123,9 @@ const ThemeStudioSheet: React.FC = () => {
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', onKeyDown);
+      if (appShell) {
+        appShell.inert = false;
+      }
       const returnTarget = previousFocusRef.current;
       previousFocusRef.current = null;
       if (returnTarget && returnTarget.isConnected && returnTarget.offsetParent !== null) {

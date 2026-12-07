@@ -392,9 +392,10 @@ const App: React.FC = () => {
   return (
     <ThemeStudioProvider userId={session?.user?.id ?? null} canSyncCloud={canSyncThemeCloud}>
       <ActiveThemeBackdrop />
-      <div className="relative z-10 min-h-[100dvh]">
+      <div data-nota-app-shell="true" className="relative z-10 min-h-[100dvh]">
         {content}
       </div>
+      {session && mfaGate.status === 'clear' && <ThemeStudioSheet />}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </ThemeStudioProvider>
   );
@@ -916,7 +917,6 @@ const NotaApp: React.FC<NotaAppProps> = ({
         onMfaChanged={onMfaChanged}
         onToast={onToast}
       />
-      <ThemeStudioSheet />
     </div>
   );
 };

@@ -16,6 +16,7 @@ export const THEME_BOOT_STORAGE_KEY = 'nota_theme_boot_v1';
 export const LEGACY_THEME_STORAGE_KEY = 'theme';
 
 export interface ThemeBootSnapshot {
+  ownerId: string | null;
   mode: ColorMode;
   explicitMode: boolean;
   deskBg: string;
@@ -292,13 +293,9 @@ export function applyResolvedThemeToDocument(resolved: ResolvedTheme): void {
   }
 }
 
-export function persistLocalThemeConfig(resolved: ResolvedTheme): void {
+export function persistBootSnapshot(resolved: ResolvedTheme, ownerId: string | null): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(THEME_CONFIG_STORAGE_KEY, JSON.stringify(resolved.config));
-    if (resolved.config.updatedAt) {
-      window.localStorage.setItem(LEGACY_THEME_STORAGE_KEY, resolved.mode);
-    }
     const bgLayer = resolved.mode === 'dark' ? resolved.background.dark : resolved.background.light;
     const specs = Array.from(
       new Set(
@@ -308,6 +305,7 @@ export function persistLocalThemeConfig(resolved: ResolvedTheme): void {
       )
     );
     const boot: ThemeBootSnapshot = {
+      ownerId,
       mode: resolved.mode,
       explicitMode: Boolean(resolved.config.updatedAt),
       deskBg: resolved.palette.deskBg,
@@ -330,6 +328,18 @@ export function persistLocalThemeConfig(resolved: ResolvedTheme): void {
           : resolved.background.sceneScrimLight,
     };
     window.localStorage.setItem(THEME_BOOT_STORAGE_KEY, JSON.stringify(boot));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function persistAnonymousThemeConfig(resolved: ResolvedTheme): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(THEME_CONFIG_STORAGE_KEY, JSON.stringify(resolved.config));
+    if (resolved.config.updatedAt) {
+      window.localStorage.setItem(LEGACY_THEME_STORAGE_KEY, resolved.mode);
+    }
   } catch {
     // Ignore storage write errors
   }
