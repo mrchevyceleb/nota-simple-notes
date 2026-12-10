@@ -12,6 +12,7 @@ interface EditableTextBlockProps {
   onBlur: () => void;
   onCaretActivity?: () => void;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
+  registerCommit?: (id: string, commit: (() => void) | null) => void;
 }
 
 interface ActiveLinkAction {
@@ -22,7 +23,7 @@ interface ActiveLinkAction {
   left: number;
 }
 
-const getTextOffsets = (root: HTMLElement): { start: number; end: number } | null => {
+export const getTextOffsets = (root: HTMLElement): { start: number; end: number } | null => {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
@@ -38,7 +39,7 @@ const getTextOffsets = (root: HTMLElement): { start: number; end: number } | nul
   return { start, end };
 };
 
-const restoreTextOffsets = (root: HTMLElement, offsets: { start: number; end: number }) => {
+export const restoreTextOffsets = (root: HTMLElement, offsets: { start: number; end: number }) => {
   const selection = window.getSelection();
   if (!selection) return;
 
@@ -153,6 +154,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   onBlur,
   onCaretActivity,
   registerRef,
+  registerCommit,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -179,6 +181,14 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
     pendingRemoteContentRef.current = null;
     onUpdate({ ...block, content: html });
   }, [block, onUpdate]);
+
+  useEffect(() => {
+    if (!registerCommit) return;
+    registerCommit(block.id, () => {
+      if (ref.current) commitDomHtml(ref.current);
+    });
+    return () => registerCommit(block.id, null);
+  }, [block.id, commitDomHtml, registerCommit]);
 
   const applyRemoteContent = useCallback((el: HTMLDivElement, rawContent: string) => {
     lastCommittedHtmlRef.current = rawContent;

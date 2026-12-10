@@ -1,16 +1,18 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Note, Tool, CanvasBlock, CanvasDrawingBlock, PaperStyle, FontSize, CanvasTextBlock } from '../types';
 import { ICONS, PEN_COLORS, HIGHLIGHTER_COLORS, STROKE_WIDTHS } from '../constants';
-import NoteCanvas from './NoteCanvas';
+import NoteCanvas, { type NoteCanvasHandle } from './NoteCanvas';
 import EditorToolbar, { EditorToolStrip } from './editor/EditorToolbar';
 import DrawingPopover from './editor/DrawingPopover';
 import TextColorPopover from './editor/TextColorPopover';
 import PaperOptionsPopover from './editor/PaperOptionsPopover';
+import DictationBar from './editor/DictationBar';
 import { usePopover } from '../hooks/usePopover';
-import { useAudioRecorder } from '../hooks/useAudioRecorder';
+import { useDictation } from '../hooks/useDictation';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
+import { applySmartSpacing } from '../utils/dictation/insertText';
 
 interface NoteEditorProps {
   note: Note;
@@ -295,6 +297,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const edgeSwipeRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const canvasRef = useRef<NoteCanvasHandle | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const lastFocusTargetRef = useRef<'canvas' | 'title'>('canvas');
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
   const lastSeenNotePropRef = useRef<Note>(note);
   const lastServerUpdatedAtRef = useRef<string>(note.updated_at);
@@ -731,7 +737,73 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     setShowClearConfirm(false);
   };
 
-  const { isRecording, startRecording, stopRecording } = useAudioRecorder(handleBlockAdd);
+  const handleTitleCursorUpdate = useCallback(() => {
+    const el = titleInputRef.current;
+    if (!el) return;
+    lastFocusTargetRef.current = 'title';
+    titleSelectionRef.current = {
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+    };
+  }, []);
+
+  const handleCanvasTextFocus = useCallback(() => {
+    lastFocusTargetRef.current = 'canvas';
+  }, []);
+
+  const handleDictatedText = useCallback((dictated: string) => {
+    const trimmed = dictated.trim();
+    if (!trimmed) return;
+
+    if (lastFocusTargetRef.current === 'title') {
+      const singleLine = trimmed.replace(/\s*\n+\s*/g, ' ');
+      const inputEl = titleInputRef.current;
+      const currentTitle = draftRef.current.title || '';
+      const start = Math.max(0, Math.min(titleSelectionRef.current.start, currentTitle.length));
+      const end = Math.max(start, Math.min(titleSelectionRef.current.end, currentTitle.length));
+      const before = currentTitle.slice(0, start);
+      const after = currentTitle.slice(end);
+      const inserted = applySmartSpacing(singleLine, before.slice(-1), after.slice(0, 1));
+      const nextTitle = `${before}${inserted}${after}`;
+      const nextCaret = before.length + inserted.length;
+      titleSelectionRef.current = { start: nextCaret, end: nextCaret };
+      updateNote(prev => ({ ...prev, title: nextTitle }));
+      if (inputEl && document.activeElement === inputEl) {
+        window.requestAnimationFrame(() => {
+          inputEl.setSelectionRange(nextCaret, nextCaret);
+        });
+      }
+      window.setTimeout(() => debouncedOnUpdateNote.flush(), 0);
+      return;
+    }
+
+    const inserted = canvasRef.current?.insertTextAtCursor(trimmed);
+    if (inserted) {
+      window.setTimeout(() => debouncedOnUpdateNote.flush(), 0);
+    }
+  }, [debouncedOnUpdateNote, updateNote]);
+
+  const dictation = useDictation(handleDictatedText);
+
+  const handleDictationToggle = useCallback(() => {
+    if (dictation.phase === 'recording') {
+      void dictation.stop();
+      return;
+    }
+    if (dictation.phase === 'starting' || dictation.phase === 'transcribing') {
+      return;
+    }
+    if (dictation.phase === 'error' && dictation.canRetry) {
+      void dictation.retry();
+      return;
+    }
+    if (document.activeElement === titleInputRef.current) {
+      handleTitleCursorUpdate();
+    } else {
+      canvasRef.current?.captureCursor();
+    }
+    void dictation.start();
+  }, [dictation, handleTitleCursorUpdate]);
 
   const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -830,7 +902,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     displayDrawingTool,
     drawingColor: currentDrawingColor,
     canUndoDrawing: undoDepth > 0,
-    isRecording,
+    dictationPhase: dictation.phase,
+    canRetryDictation: dictation.canRetry,
     isDrawingPopoverOpen: drawingPopover.isOpen,
     isTextColorPopoverOpen: textColorPopover.isOpen,
     onToolChange: handleSelectTool,
@@ -840,7 +913,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     onToggleTextColorPopover: textColorPopover.toggle,
     onTextCommand: handleTextCommand,
     onImageUploadClick: () => imageInputRef.current?.click(),
-    onRecordToggle: isRecording ? stopRecording : startRecording,
+    onDictationToggle: handleDictationToggle,
     drawingToolsRef: drawingPopover.toggleRef as React.RefObject<HTMLDivElement | null>,
     textColorButtonRef: textColorPopover.toggleRef as React.RefObject<HTMLButtonElement | null>,
     imageInputRef,
@@ -866,6 +939,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         onRetrySave={handleRetrySave}
         onBack={handleBack}
         onTitleChange={handleTitleChange}
+        titleInputRef={titleInputRef}
+        onTitleCursorUpdate={handleTitleCursorUpdate}
         onTogglePaperPopover={() => {
           if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
           paperPopover.toggle();
@@ -983,26 +1058,44 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         </div>
       )}
 
-      <NoteCanvas
-        blocks={canvasBlocks}
-        onBlockUpdate={handleBlockUpdate}
-        onBlockAdd={handleBlockAdd}
-        onBlockDelete={handleBlockDelete}
-        onDeleteDrawingPaths={handleDeleteDrawingPaths}
-        activeTool={activeTool}
-        paperStyle={currentNote.paper_style}
-        paperColor={currentNote.paper_color}
-        fontSize={currentNote.font_size}
-        drawingColor={currentDrawingColor}
-        strokeWidth={strokeWidth}
-        isPopoverOpen={anyPopoverOpen}
-        isMobileView={isMobileView}
-        isKeyboardOpen={isKeyboardOpen}
-        viewportHeight={viewportHeight}
-        autoFocusOnMount={autoFocusOnMount}
-        onInteractionStart={() => setIsInteracting(true)}
-        onInteractionEnd={() => setIsInteracting(false)}
-      />
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <NoteCanvas
+          ref={canvasRef}
+          blocks={canvasBlocks}
+          onBlockUpdate={handleBlockUpdate}
+          onBlockAdd={handleBlockAdd}
+          onBlockDelete={handleBlockDelete}
+          onDeleteDrawingPaths={handleDeleteDrawingPaths}
+          activeTool={activeTool}
+          paperStyle={currentNote.paper_style}
+          paperColor={currentNote.paper_color}
+          fontSize={currentNote.font_size}
+          drawingColor={currentDrawingColor}
+          strokeWidth={strokeWidth}
+          isPopoverOpen={anyPopoverOpen}
+          isMobileView={isMobileView}
+          isKeyboardOpen={isKeyboardOpen}
+          viewportHeight={viewportHeight}
+          autoFocusOnMount={autoFocusOnMount}
+          onInteractionStart={() => setIsInteracting(true)}
+          onInteractionEnd={() => setIsInteracting(false)}
+          onTextFocus={handleCanvasTextFocus}
+        />
+
+        <DictationBar
+          phase={dictation.phase}
+          seconds={dictation.seconds}
+          level={dictation.level}
+          readySections={dictation.readySections}
+          error={dictation.error}
+          notice={dictation.notice}
+          canRetry={dictation.canRetry}
+          onStop={() => void dictation.stop()}
+          onRetry={() => void dictation.retry()}
+          onCancel={dictation.cancel}
+          onDismissNotice={dictation.dismissNotice}
+        />
+      </div>
 
       {isMobileView && (
         <nav
