@@ -22,7 +22,8 @@ export interface UseDictationResult {
   notice: string;
   canRetry: boolean;
   start: () => Promise<void>;
-  stop: () => Promise<void>;
+  stop: () => Promise<boolean>;
+  finishBeforeLeave: () => Promise<boolean>;
   retry: () => Promise<void>;
   cancel: () => void;
   dismissNotice: () => void;
@@ -37,6 +38,7 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
   const [notice, setNotice] = useState('');
   const [canRetry, setCanRetry] = useState(false);
 
+  const phaseRef = useRef<DictationPhase>('idle');
   const aliveRef = useRef(true);
   const runIdRef = useRef(0);
   const sessionIdRef = useRef('');
@@ -44,14 +46,18 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
   const processingIdxRef = useRef(0);
   const pumpingRef = useRef<{ id: number; promise: Promise<void> } | null>(null);
   const failureRef = useRef(false);
-  const stoppingRef = useRef(false);
+  const finishingPromiseRef = useRef<Promise<boolean> | null>(null);
   const micRef = useRef<CaptureHandle | undefined>(undefined);
   const stoppingMicRef = useRef<CaptureHandle | undefined>(undefined);
   const stoppedPromiseRef = useRef<Promise<CaptureStopResult>>(Promise.resolve(EMPTY_STOP));
   const abortRef = useRef<AbortController | undefined>(undefined);
-  const persistNoticeRef = useRef(false);
   const levelRafRef = useRef<number | null>(null);
   const pendingLevelRef = useRef(0);
+
+  const setPhaseState = useCallback((next: DictationPhase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
 
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
@@ -82,10 +88,10 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
     setError(message);
     setCanRetry(sectionsRef.current.some(s => Boolean(s.audio)));
     if (shouldStopMic || !micRef.current) {
-      setPhase('error');
+      setPhaseState('error');
       setLevel(0);
     }
-  }, [stopCapture]);
+  }, [setPhaseState, stopCapture]);
 
   const pump = useCallback((id: number): Promise<void> => {
     if (pumpingRef.current?.id === id) return pumpingRef.current.promise;
@@ -114,7 +120,6 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
             section.text = kept;
             // Free blob once we have non-empty text; keep blob on empty transcript so Retry works.
             if (kept) section.audio = undefined;
-            if (result.warning) setNotice(result.warning);
           }
           processingIdxRef.current += 1;
           if (!isStale(id)) setReadySections(processingIdxRef.current);
@@ -128,100 +133,103 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
     return entry.promise;
   }, [reportError]);
 
-  const finish = useCallback(async (interrupted = false) => {
-    if (stoppingRef.current) return;
+  const finish = useCallback((interrupted = false): Promise<boolean> => {
+    if (finishingPromiseRef.current) return finishingPromiseRef.current;
     const id = runIdRef.current;
-    stoppingRef.current = true;
-    setPhase('transcribing');
+    setPhaseState('transcribing');
     setLevel(0);
-    try {
-      const captureResult = await stopCapture(true);
-      if (isStale(id)) return;
 
-      if (sectionsRef.current.length === 0 && captureResult.quietAudio) {
-        sectionsRef.current.push({
-          sessionId: sessionIdRef.current,
-          index: 0,
-          audio: captureResult.quietAudio,
-        });
-        reportError(
-          new Error('Recording sounded very quiet. Tap retry to transcribe anyway, or discard.'),
-          false
-        );
-        return;
-      }
+    const promise = (async (): Promise<boolean> => {
+      try {
+        const captureResult = await stopCapture(true);
+        if (isStale(id)) return true;
 
-      if (!interrupted) {
-        failureRef.current = false;
-        setError('');
-      }
-
-      await pump(id);
-      if (isStale(id)) return;
-      await pump(id);
-      if (isStale(id)) return;
-
-      if (failureRef.current) {
-        setCanRetry(sectionsRef.current.some(s => Boolean(s.audio)));
-        setPhase('error');
-        return;
-      }
-
-      const texts: string[] = [];
-      let missingIdx = -1;
-      for (let i = 0; i < sectionsRef.current.length; i++) {
-        const part = sectionsRef.current[i];
-        if (part.text === undefined) {
-          throw new Error('Part of your recording is unfinished. Tap retry to transcribe it.');
+        if (sectionsRef.current.length === 0 && captureResult.quietAudio) {
+          sectionsRef.current.push({
+            sessionId: sessionIdRef.current,
+            index: 0,
+            audio: captureResult.quietAudio,
+          });
+          reportError(
+            new Error('Recording sounded very quiet. Tap retry to transcribe anyway, or discard.'),
+            false
+          );
+          return false;
         }
-        if (part.text.trim()) {
-          texts.push(part.text.trim());
-        } else if (part.audio && missingIdx === -1) {
-          missingIdx = i;
-        }
-      }
 
-      if (missingIdx >= 0) {
-        processingIdxRef.current = missingIdx;
-        setReadySections(missingIdx);
-        reportError(
-          new Error(
-            texts.length > 0
-              ? 'Part of your recording could not be transcribed. Tap retry or discard.'
-              : 'Could not hear any words in that recording. Tap retry or discard.'
-          ),
-          false
-        );
-        return;
-      }
-
-      const finalText = texts.join('\n\n');
-      sectionsRef.current = [];
-      processingIdxRef.current = 0;
-      setReadySections(0);
-      setCanRetry(false);
-
-      if (finalText) {
-        persistNoticeRef.current = false;
-        setNotice('');
-        onTextRef.current(finalText);
-      } else {
-        persistNoticeRef.current = true;
         if (!interrupted) {
+          failureRef.current = false;
+          setError('');
+        }
+
+        await pump(id);
+        if (isStale(id)) return true;
+        await pump(id);
+        if (isStale(id)) return true;
+
+        if (failureRef.current) {
+          setCanRetry(sectionsRef.current.some(s => Boolean(s.audio)));
+          setPhaseState('error');
+          return false;
+        }
+
+        const texts: string[] = [];
+        let missingIdx = -1;
+        for (let i = 0; i < sectionsRef.current.length; i++) {
+          const part = sectionsRef.current[i];
+          if (part.text === undefined) {
+            throw new Error('Part of your recording is unfinished. Tap retry to transcribe it.');
+          }
+          if (part.text.trim()) {
+            texts.push(part.text.trim());
+          } else if (part.audio && missingIdx === -1) {
+            missingIdx = i;
+          }
+        }
+
+        if (missingIdx >= 0) {
+          processingIdxRef.current = missingIdx;
+          setReadySections(missingIdx);
+          reportError(
+            new Error(
+              texts.length > 0
+                ? 'Part of your recording could not be transcribed. Tap retry or discard.'
+                : 'Could not hear any words in that recording. Tap retry or discard.'
+            ),
+            false
+          );
+          return false;
+        }
+
+        const finalText = texts.join('\n\n');
+        sectionsRef.current = [];
+        processingIdxRef.current = 0;
+        setReadySections(0);
+        setCanRetry(false);
+
+        if (finalText) {
+          setNotice('');
+          onTextRef.current(finalText);
+        } else if (!interrupted) {
           setNotice(
             captureResult.hadSignal
               ? 'No speech heard. Try speaking a bit closer to the mic.'
               : 'No audio came from your microphone. Check that it is not muted.'
           );
         }
+        setPhaseState('idle');
+        return true;
+      } catch (err) {
+        if (!isStale(id)) reportError(err, false);
+        return false;
+      } finally {
+        if (finishingPromiseRef.current === promise) finishingPromiseRef.current = null;
       }
-      setPhase('idle');
-    } catch (err) {
-      if (!isStale(id)) reportError(err, false);
-    } finally {
-      if (runIdRef.current === id) stoppingRef.current = false;
-    }
-  }, [pump, reportError, stopCapture]);
+    })();
+
+    finishingPromiseRef.current = promise;
+    return promise;
+  }, [pump, reportError, setPhaseState, stopCapture]);
 
   const start = useCallback(async () => {
     const id = ++runIdRef.current;
@@ -231,11 +239,10 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
     sectionsRef.current = [];
     processingIdxRef.current = 0;
     failureRef.current = false;
-    stoppingRef.current = false;
+    finishingPromiseRef.current = null;
     stoppedPromiseRef.current = Promise.resolve(EMPTY_STOP);
-    persistNoticeRef.current = false;
 
-    setPhase('starting');
+    setPhaseState('starting');
     setError('');
     setNotice('');
     setSeconds(0);
@@ -267,29 +274,46 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
         },
         () => {
           if (isStale(id)) return;
-          persistNoticeRef.current = true;
           setNotice('Microphone paused or disconnected. Keeping what you said.');
           void finish(true);
         },
         scheduleLevel
       );
 
-      if (isStale(id) || failureRef.current || stoppingRef.current) {
+      if (isStale(id) || failureRef.current || finishingPromiseRef.current) {
         void mic.stop(false);
         return;
       }
       micRef.current = mic;
-      setPhase('recording');
+      setPhaseState('recording');
     } catch (err) {
       if (isStale(id)) return;
       void stopCapture(false);
       reportError(err, true);
     }
-  }, [finish, pump, reportError, stopCapture]);
+  }, [finish, pump, reportError, setPhaseState, stopCapture]);
 
-  const stop = useCallback(async () => {
-    await finish(false);
-  }, [finish]);
+  const stop = useCallback(() => finish(false), [finish]);
+
+  const finishBeforeLeave = useCallback(async (): Promise<boolean> => {
+    const current = phaseRef.current;
+    if (current === 'transcribing' && finishingPromiseRef.current) {
+      return finishingPromiseRef.current;
+    }
+    if (current === 'recording') {
+      return finish(false);
+    }
+    if (current === 'starting') {
+      runIdRef.current += 1;
+      void stopCapture(false);
+      setPhaseState('idle');
+      return true;
+    }
+    if (current === 'error' && sectionsRef.current.some(s => Boolean(s.audio))) {
+      return false;
+    }
+    return true;
+  }, [finish, setPhaseState, stopCapture]);
 
   const retry = useCallback(async () => {
     const id = runIdRef.current;
@@ -313,13 +337,12 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
     sectionsRef.current = [];
     processingIdxRef.current = 0;
     failureRef.current = false;
-    stoppingRef.current = false;
-    persistNoticeRef.current = false;
+    finishingPromiseRef.current = null;
     if (levelRafRef.current !== null) {
       window.cancelAnimationFrame(levelRafRef.current);
       levelRafRef.current = null;
     }
-    setPhase('idle');
+    setPhaseState('idle');
     setSeconds(0);
     setLevel(0);
     setReadySections(0);
@@ -327,10 +350,9 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
     setNotice('');
     setCanRetry(false);
     void stopCapture(false);
-  }, [stopCapture]);
+  }, [setPhaseState, stopCapture]);
 
   const dismissNotice = useCallback(() => {
-    persistNoticeRef.current = false;
     setNotice('');
   }, []);
 
@@ -352,12 +374,6 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
     const timer = window.setInterval(() => setSeconds(s => s + 1), 1000);
     return () => window.clearInterval(timer);
   }, [phase]);
-
-  useEffect(() => {
-    if (phase !== 'idle' || !notice || persistNoticeRef.current) return;
-    const timer = window.setTimeout(() => setNotice(''), 5000);
-    return () => window.clearTimeout(timer);
-  }, [phase, notice]);
 
   const cancelRef = useRef(cancel);
   cancelRef.current = cancel;
@@ -386,6 +402,7 @@ export function useDictation(onText: (text: string) => void): UseDictationResult
     canRetry,
     start,
     stop,
+    finishBeforeLeave,
     retry,
     cancel,
     dismissNotice,

@@ -159,21 +159,36 @@ export async function handleDictationChunk(config, userAuth, req, wavBytes) {
     throw new ApiError(409, 'chunk_conflict', 'Recording section changed. Start a new dictation.');
   }
   if (!existing && chunkCache.size >= MAX_CACHE_ENTRIES) {
-    throw new ApiError(429, 'dictation_busy', 'Dictation is busy right now. Tap retry shortly.');
+    // Evict oldest completed entries first; only reject if capacity is full of active in-flight work.
+    for (const [key, entry] of chunkCache) {
+      if (entry.done) {
+        chunkCache.delete(key);
+        if (chunkCache.size < MAX_CACHE_ENTRIES) break;
+      }
+    }
+    if (chunkCache.size >= MAX_CACHE_ENTRIES) {
+      throw new ApiError(429, 'dictation_busy', 'Dictation is busy right now. Tap retry shortly.');
+    }
   }
 
-  const work = existing?.result ?? (async () => {
-    const rawText = await transcribeWithGroq(config, wavBytes);
-    if (!rawText) return { text: '' };
-    return cleanupWithGroq(config, rawText);
-  })();
+  const entry = existing ?? {
+    hash,
+    at: now,
+    done: false,
+    result: (async () => {
+      const rawText = await transcribeWithGroq(config, wavBytes);
+      if (!rawText) return { text: '' };
+      return cleanupWithGroq(config, rawText);
+    })(),
+  };
 
   if (!existing) {
-    chunkCache.set(cacheKey, { hash, at: now, result: work });
+    chunkCache.set(cacheKey, entry);
   }
 
   try {
-    const out = await work;
+    const out = await entry.result;
+    entry.done = true;
     // Never cache empty transcripts so Retry always re-transcribes saved audio.
     if (!out.text.trim()) {
       chunkCache.delete(cacheKey);

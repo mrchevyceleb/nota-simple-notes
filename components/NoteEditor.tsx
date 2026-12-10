@@ -301,6 +301,8 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const titleSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const lastFocusTargetRef = useRef<'canvas' | 'title'>('canvas');
+  const finishDictationRef = useRef<() => Promise<boolean>>(async () => true);
+  const dictationActiveRef = useRef(false);
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
   const lastSeenNotePropRef = useRef<Note>(note);
   const lastServerUpdatedAtRef = useRef<string>(note.updated_at);
@@ -427,12 +429,22 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const isLeavingRef = useRef(false);
   const handleBack = useCallback(async () => {
     if (isLeavingRef.current) return;
-    if (dirtyVersionRef.current <= savedVersionRef.current) {
+    const hadActiveDictation = dictationActiveRef.current;
+    if (!hadActiveDictation && dirtyVersionRef.current <= savedVersionRef.current) {
       onBack();
       return;
     }
     isLeavingRef.current = true;
     try {
+      if (hadActiveDictation) {
+        const dictationSettled = await finishDictationRef.current();
+        if (!dictationSettled || !mountedRef.current) {
+          return;
+        }
+        // Let React commit the dictated update into draftRef before flushing save.
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        if (!mountedRef.current) return;
+      }
       while (dirtyVersionRef.current > savedVersionRef.current) {
         debouncedOnUpdateNote.cancel();
         const targetVersion = dirtyVersionRef.current;
@@ -784,6 +796,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   }, [debouncedOnUpdateNote, updateNote]);
 
   const dictation = useDictation(handleDictatedText);
+  finishDictationRef.current = dictation.finishBeforeLeave;
+  dictationActiveRef.current =
+    dictation.phase === 'starting'
+    || dictation.phase === 'recording'
+    || dictation.phase === 'transcribing'
+    || (dictation.phase === 'error' && dictation.canRetry);
 
   const handleDictationToggle = useCallback(() => {
     if (dictation.phase === 'recording') {

@@ -12,7 +12,6 @@ interface EditableTextBlockProps {
   onBlur: () => void;
   onCaretActivity?: () => void;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
-  registerCommit?: (id: string, commit: (() => void) | null) => void;
 }
 
 interface ActiveLinkAction {
@@ -154,7 +153,6 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   onBlur,
   onCaretActivity,
   registerRef,
-  registerCommit,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -181,14 +179,6 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
     pendingRemoteContentRef.current = null;
     onUpdate({ ...block, content: html });
   }, [block, onUpdate]);
-
-  useEffect(() => {
-    if (!registerCommit) return;
-    registerCommit(block.id, () => {
-      if (ref.current) commitDomHtml(ref.current);
-    });
-    return () => registerCommit(block.id, null);
-  }, [block.id, commitDomHtml, registerCommit]);
 
   const applyRemoteContent = useCallback((el: HTMLDivElement, rawContent: string) => {
     lastCommittedHtmlRef.current = rawContent;

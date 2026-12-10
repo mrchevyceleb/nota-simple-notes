@@ -143,6 +143,7 @@ export function insertTextIntoEditable(
     selection.removeAllRanges();
     selection.addRange(nextRange);
   }
+  el.dispatchEvent(new Event('input', { bubbles: true }));
 
   return nextRange;
 }

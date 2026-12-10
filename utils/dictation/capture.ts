@@ -55,7 +55,8 @@ function normalizeWav(samples: Int16Array, end: number, peak: number, maxGain: n
 function prepareSection(
   samples: Int16Array,
   length: number,
-  preserveQuiet = false
+  preserveQuiet = false,
+  hasPriorSection = false
 ): { blob?: Blob; quietAudio?: Blob; hadSignal: boolean } {
   let peak = 0;
   for (let i = 0; i < length; i++) {
@@ -75,8 +76,11 @@ function prepareSection(
   for (let i = 0; i < end; i += FRAME) {
     if (above(i)) speech++;
   }
-  if (speech < MIN_SPEECH_FRAMES) {
-    if (preserveQuiet && hadSignal && length >= FRAME) {
+  // After an earlier 35s split, allow shorter trailing words (>=2 active frames ~40ms) so soft
+  // endings are never dropped, while still filtering pure room tone on stop.
+  const minFrames = preserveQuiet && hasPriorSection ? 2 : MIN_SPEECH_FRAMES;
+  if (speech < minFrames) {
+    if (preserveQuiet && !hasPriorSection && hadSignal && length >= FRAME) {
       return { hadSignal, quietAudio: normalizeWav(samples, length, peak, 32) };
     }
     return { hadSignal };
@@ -238,13 +242,18 @@ export async function startMicCapture(
     let length = 0;
     let quiet = 0;
     let hadSignal = false;
+    let emittedAny = false;
     let quietAudio: Blob | undefined;
 
     const flush = (final = false) => {
-      const res = prepareSection(samples, length, final);
+      const res = prepareSection(samples, length, final, emittedAny);
       if (res.hadSignal) hadSignal = true;
-      if (res.blob) onSection(res.blob);
-      else if (res.quietAudio) quietAudio = res.quietAudio;
+      if (res.blob) {
+        emittedAny = true;
+        onSection(res.blob);
+      } else if (res.quietAudio) {
+        quietAudio = res.quietAudio;
+      }
       length = 0;
       quiet = 0;
     };

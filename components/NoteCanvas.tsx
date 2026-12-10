@@ -107,7 +107,6 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const paperRef = useRef<HTMLDivElement>(null);
   const textBlockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const textBlockCommitters = useRef<Map<string, () => void>>(new Map());
   const lastSelectionRef = useRef<{ blockId: string; range: Range; offsets: { start: number; end: number } | null } | null>(null);
   const textWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const sharedActivePointersRef = useRef<Set<number>>(new Set());
@@ -357,12 +356,8 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
       offsets: getTextOffsets(el),
     };
 
-    const commit = textBlockCommitters.current.get(targetBlock.id);
-    if (commit) {
-      commit();
-    } else {
-      onBlockUpdate({ ...targetBlock, content: el.innerHTML });
-    }
+    // Reuse EditableTextBlock's existing onInput commit path (execCommand fires input itself;
+    // the DOM fallback dispatches a bubbling input event).
     ensureCaretVisible();
     return true;
   }, [editorWidth, ensureCaretVisible, onBlockAdd, onBlockUpdate, textBlocks, viewportSize.width]);
@@ -857,13 +852,6 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
                         textBlockRefs.current.set(id, el);
                       } else {
                         textBlockRefs.current.delete(id);
-                      }
-                    }}
-                    registerCommit={(id, commit) => {
-                      if (commit) {
-                        textBlockCommitters.current.set(id, commit);
-                      } else {
-                        textBlockCommitters.current.delete(id);
                       }
                     }}
                   />

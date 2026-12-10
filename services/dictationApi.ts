@@ -3,7 +3,6 @@ import { getNotaApiBaseUrl } from './securityApi';
 
 export interface DictationChunkResult {
   text: string;
-  warning?: string;
 }
 
 function getDictationBaseUrl(): string {
@@ -67,7 +66,6 @@ export async function transcribeDictationChunk(
 
     const data = await response.json().catch(() => null) as {
       text?: unknown;
-      warning?: unknown;
       message?: unknown;
       error?: unknown;
     } | null;
@@ -76,10 +74,7 @@ export async function transcribeDictationChunk(
       if (!data || typeof data.text !== 'string') {
         throw new Error('Unexpected transcription response. Tap retry to try again.');
       }
-      return {
-        text: data.text,
-        ...(typeof data.warning === 'string' && data.warning ? { warning: data.warning } : {}),
-      };
+      return { text: data.text };
     }
 
     if (response.status === 429 && attempt === 0) {

@@ -59,7 +59,7 @@ const DictationBar: React.FC<DictationBarProps> = ({
     <div
       role="region"
       aria-label="Voice dictation"
-      className={`nota-dock-surface nota-dictation-bar absolute z-30 bottom-3 left-3 right-3 md:bottom-5 md:left-1/2 md:right-auto md:-translate-x-1/2 md:w-auto md:min-w-[300px] md:max-w-[440px] rounded-2xl px-3.5 py-2.5 animate-pop-in ${
+      className={`nota-dock-surface nota-dictation-bar absolute z-30 bottom-3 left-3 right-3 md:bottom-5 md:left-1/2 md:right-auto md:-translate-x-1/2 md:w-auto md:min-w-[300px] md:max-w-[520px] rounded-2xl px-3.5 py-2.5 animate-pop-in ${
         isRecording ? 'nota-dictation-live' : ''
       } ${isError ? 'nota-dictation-error' : ''}`}
     >
@@ -146,11 +146,11 @@ const DictationBar: React.FC<DictationBarProps> = ({
         <div className="flex flex-col gap-2.5">
           <div className="flex items-start gap-2.5">
             <span
-              className="mt-0.5 h-5 w-5 rounded-full bg-coral/15 text-coral flex items-center justify-center shrink-0"
+              className="mt-0.5 h-6 w-6 rounded-full bg-coral/15 text-coral flex items-center justify-center shrink-0"
               aria-hidden="true"
             >
-              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v4m0 4h.01" />
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v5m0 3.5h.01" />
               </svg>
             </span>
             <p role="alert" className="text-[13px] leading-snug font-medium text-charcoal dark:text-text-dark flex-1">
