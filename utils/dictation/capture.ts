@@ -84,7 +84,7 @@ export async function startMicCapture(
       if (res.blob) { emittedAny = true; onSection(res.blob); }
       length = 0; quiet = 0;
     };
-    let notifyStopped = () => {}, discarded = false, stopPromise: Promise<{ hadSignal: boolean }> | undefined;
+    let notifyStopped = () => {};
     node.port.onmessage = ({ data }: MessageEvent<{ pcm?: Int16Array; interrupted?: boolean; stopped?: boolean }>) => {
       if (data.pcm) {
         if (onLevel && data.pcm.length) {
@@ -117,21 +117,17 @@ export async function startMicCapture(
     context.onstatechange = watchState; document.addEventListener('visibilitychange', onVisibility);
     if (!healthy()) watchState();
     return {
-      stop: (flushAudio = true) => {
-        if (!flushAudio) { discarded = true; notifyStopped(); }
-        if (stopPromise) return stopPromise;
+      stop: async (flushAudio = true) => {
         stopping = true; clearRecovery(); document.removeEventListener('visibilitychange', onVisibility); context.onstatechange = null;
-        return (stopPromise = (async () => {
-          if (flushAudio) {
-            if (context.state !== 'running' && context.state !== 'closed') void context.resume().catch(() => {});
-            await new Promise<void>(resolve => { const t = setTimeout(resolve, 1500); notifyStopped = () => { clearTimeout(t); resolve(); }; try { node!.port.postMessage('stop'); } catch { clearTimeout(t); resolve(); } });
-            if (!discarded) flush(true);
-          } else { try { node!.port.postMessage('stop'); } catch {} }
-          try { node!.port.close(); } catch {}
-          cleanup();
-          if (context.state !== 'closed') void context.close().catch(() => {});
-          return { hadSignal };
-        })());
+        if (flushAudio) {
+          if (context.state !== 'running' && context.state !== 'closed') void context.resume().catch(() => {});
+          await new Promise<void>(resolve => { const t = setTimeout(resolve, 1500); notifyStopped = () => { clearTimeout(t); resolve(); }; try { node!.port.postMessage('stop'); } catch { clearTimeout(t); resolve(); } });
+          flush(true);
+        } else { try { node!.port.postMessage('stop'); } catch {} }
+        try { node!.port.close(); } catch {}
+        cleanup();
+        if (context.state !== 'closed') void context.close().catch(() => {});
+        return { hadSignal };
       },
     };
   } catch (err) {

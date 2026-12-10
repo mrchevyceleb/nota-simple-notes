@@ -18,6 +18,7 @@ interface NoteEditorProps {
   folderName: string;
   autoFocusOnMount?: boolean;
   onBack: () => void;
+  onRegisterBack?: (handler: (() => Promise<void>) | null) => void;
   onUpdateNote: (note: Note) => Promise<boolean>;
   onOpenThemeStudio?: () => void;
 }
@@ -218,7 +219,7 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
   };
 };
 
-const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote, onOpenThemeStudio }) => {
+const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onRegisterBack, onUpdateNote, onOpenThemeStudio }) => {
   if (!Array.isArray(note.content)) {
     throw new Error('This note uses an unsupported content format.');
   }
@@ -435,6 +436,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       if (hadActiveDictation) {
         const dictationSettled = await finishDictationRef.current();
         if (!dictationSettled || !mountedRef.current) {
+          if (mountedRef.current && !window.location.hash) window.history.replaceState(null, '', `#/note/${note.id}`);
           return;
         }
         // Let React commit the dictated update into draftRef before flushing save.
@@ -448,6 +450,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         if (mountedRef.current) setSaveStatus('saving');
         const ok = await persistNote(noteSnapshot, targetVersion);
         if (!ok) {
+          if (mountedRef.current && !window.location.hash) window.history.replaceState(null, '', `#/note/${note.id}`);
           return;
         }
       }
@@ -457,7 +460,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     } finally {
       isLeavingRef.current = false;
     }
-  }, [debouncedOnUpdateNote, onBack, persistNote]);
+  }, [debouncedOnUpdateNote, note.id, onBack, persistNote]);
+
+  useEffect(() => {
+    onRegisterBack?.(handleBack);
+    return () => onRegisterBack?.(null);
+  }, [handleBack, onRegisterBack]);
 
   useEffect(() => {
     if (isInteracting || saveStatus !== 'saved') return;

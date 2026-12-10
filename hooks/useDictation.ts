@@ -63,11 +63,20 @@ export function useDictation(onText: (text: string) => void) {
       try {
         const { hadSignal } = await stopMic(true);
         if (runIdRef.current !== id) return false;
-        const parts = (await Promise.all(jobsRef.current)).filter(Boolean);
+        const results = await Promise.allSettled(jobsRef.current);
         if (runIdRef.current !== id) return false;
         jobsRef.current = [];
+        const parts = results.filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled' && Boolean(r.value)).map(r => r.value);
+        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
         const text = parts.join('\n\n');
-        if (text) { setMessage(''); onTextRef.current(text); }
+        if (text) onTextRef.current(text);
+        if (failed) {
+          const reason = failed.reason instanceof Error && failed.reason.message ? failed.reason.message : 'Dictation was interrupted. Try again.';
+          setMessage(text ? `Kept earlier words, but part failed: ${reason}` : reason);
+          setPhaseState('error');
+          return false;
+        }
+        if (text) setMessage('');
         else if (!interrupted) {
           setMessage(hadSignal ? 'No speech heard. Try speaking a bit closer to the mic.' : 'No audio came from your microphone. Check that it is not muted.');
         }
