@@ -37,6 +37,10 @@ interface NoteCanvasProps {
 
 const SEGMENT_HEIGHT = 1200;
 
+export const isEmptyTextHtml = (html: string): boolean =>
+  !/<(?:img|hr|table|video|audio|iframe)\b/i.test(html) &&
+  html.replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').trim().length === 0;
+
 const focusTextBlockAtEnd = (element: HTMLElement) => {
   element.focus({ preventScroll: true });
   const range = document.createRange();
@@ -67,6 +71,7 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
   blocks,
   onBlockUpdate,
   onBlockAdd,
+  onBlockDelete,
   onDeleteDrawingPaths,
   activeTool,
   paperStyle,
@@ -91,6 +96,7 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     height: typeof window !== 'undefined' ? window.innerHeight : 760,
   }));
   const [maxTextDomBottom, setMaxTextDomBottom] = useState(0);
+  const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
   const [dragState, setDragState] = useState<DragState>({
     blockId: null,
@@ -127,9 +133,19 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     [blocks]
   );
 
-  const textBlocks = useMemo(
+  const allTextBlocks = useMemo(
     () => (blocks || []).filter(b => b && b.type === 'canvas-text') as CanvasTextBlock[],
     [blocks]
+  );
+
+  const primaryTextBlock = useMemo(
+    () => allTextBlocks.find(b => !isEmptyTextHtml(b.content)) || allTextBlocks[0],
+    [allTextBlocks]
+  );
+
+  const textBlocks = useMemo(
+    () => allTextBlocks.filter(b => b === primaryTextBlock || b.id === focusedBlockId || !isEmptyTextHtml(b.content)),
+    [allTextBlocks, focusedBlockId, primaryTextBlock]
   );
 
   const imageBlocks = useMemo(
@@ -176,24 +192,24 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     let maxX = baseWidth;
     let maxY = Math.max(baseHeight, maxTextDomBottom + 280);
 
-    (blocks || []).forEach(block => {
-      if (block.type === 'canvas-drawing') {
-        for (const path of block.paths) {
-          const pad = Math.ceil((path.strokeWidth || 4) / 2) + 8;
-          for (const pt of path.points) {
-            if (pt.x + pad > maxX) maxX = pt.x + pad;
-            if (pt.y + 320 > maxY) maxY = pt.y + 320;
-          }
+    drawingBlocks.forEach(block => {
+      for (const path of block.paths) {
+        const pad = Math.ceil((path.strokeWidth || 4) / 2) + 8;
+        for (const pt of path.points) {
+          if (pt.x + pad > maxX) maxX = pt.x + pad;
+          if (pt.y + 320 > maxY) maxY = pt.y + 320;
         }
-      } else if (block.type === 'canvas-image') {
-        maxX = Math.max(maxX, block.x + block.width + 24);
-        maxY = Math.max(maxY, block.y + block.height + 240);
-      } else if (block.type === 'canvas-text') {
-        if (block.x > 48) {
-          maxX = Math.max(maxX, block.x + Math.min(block.width, baseWidth) + 24);
-        }
-        maxY = Math.max(maxY, block.y + Math.min(block.height, 400) + 240);
       }
+    });
+    imageBlocks.forEach(block => {
+      maxX = Math.max(maxX, block.x + block.width + 24);
+      maxY = Math.max(maxY, block.y + block.height + 240);
+    });
+    textBlocks.forEach(block => {
+      if (block.x > 48) {
+        maxX = Math.max(maxX, block.x + Math.min(block.width, baseWidth) + 24);
+      }
+      maxY = Math.max(maxY, block.y + Math.min(block.height, 400) + 240);
     });
 
     if (audioBlocks.length > 0) {
@@ -201,7 +217,7 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     }
 
     return { width: Math.ceil(maxX), height: Math.ceil(maxY) };
-  }, [blocks, viewportSize.width, viewportSize.height, maxTextDomBottom, audioBlocks.length]);
+  }, [drawingBlocks, imageBlocks, textBlocks, viewportSize.width, viewportSize.height, maxTextDomBottom, audioBlocks.length]);
 
   const allDrawingPaths = useMemo(() => {
     return drawingBlocks.flatMap(block => block.paths);
@@ -599,31 +615,29 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     if (!isTextToolActive || !paperRef.current) return;
 
     const target = e.target as HTMLElement;
-    if (target.closest('[data-text-block]')) {
+    if (target.closest('[contenteditable="true"], a, button, input, textarea, audio')) {
       return;
     }
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
 
-    const primaryTextBlock = textBlocks[0];
-    if (isMobileView && primaryTextBlock) {
+    if (primaryTextBlock) {
       const element = textBlockRefs.current.get(primaryTextBlock.id);
       if (element) {
         focusTextBlockAtEnd(element);
+        captureCursor();
         ensureCaretVisible();
       }
       return;
     }
 
-    const rect = paperRef.current.getBoundingClientRect();
-    const clickX = (e.clientX - rect.left) / scale;
-    const clickY = (e.clientY - rect.top) / scale;
-
     const newTextBlock: CanvasTextBlock = {
       id: `text-${Date.now()}`,
       type: 'canvas-text',
-      x: Math.max(0, clickX - 50),
-      y: clickY,
-      width: Math.min(Math.max(260, editorWidth - 100), 700),
-      height: 100,
+      x: 0,
+      y: 0,
+      width: Math.max(320, editorWidth || viewportSize.width),
+      height: 800,
       zIndex: 10,
       content: '',
       style: { bold: false, italic: false },
@@ -634,10 +648,11 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
       const element = textBlockRefs.current.get(newTextBlock.id);
       if (element) {
         focusTextBlockAtEnd(element);
+        captureCursor();
         ensureCaretVisible();
       }
     });
-  }, [isTextToolActive, textBlocks, isMobileView, editorWidth, scale, onBlockAdd, ensureCaretVisible]);
+  }, [isTextToolActive, primaryTextBlock, editorWidth, viewportSize.width, onBlockAdd, captureCursor, ensureCaretVisible]);
 
   const scaledWidth = Math.ceil(canvasBounds.width * scale);
   const scaledHeight = Math.ceil(canvasBounds.height * scale);
@@ -789,8 +804,17 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
                     fontSizeClass={fontSizeClass}
                     paperColor={paperColor}
                     onUpdate={onBlockUpdate}
-                    onFocus={ensureCaretVisible}
-                    onBlur={() => {}}
+                    onFocus={() => {
+                      setFocusedBlockId(block.id);
+                      ensureCaretVisible();
+                    }}
+                    onBlur={() => {
+                      setFocusedBlockId(prev => (prev === block.id ? null : prev));
+                      const el = textBlockRefs.current.get(block.id);
+                      if (block !== primaryTextBlock && isEmptyTextHtml(el ? el.innerHTML : block.content)) {
+                        onBlockDelete(block.id);
+                      }
+                    }}
                     onCaretActivity={() => { captureCursor(); ensureCaretVisible(); }}
                     registerRef={(id, el) => {
                       if (el) {

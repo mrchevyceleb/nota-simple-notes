@@ -76,9 +76,8 @@ export function useDictation(onText: (text: string) => void) {
           setPhaseState('error');
           return false;
         }
-        if (text) setMessage('');
-        else if (!interrupted) {
-          setMessage(hadSignal ? 'No speech heard. Try speaking a bit closer to the mic.' : 'No audio came from your microphone. Check that it is not muted.');
+        if (!interrupted) {
+          setMessage(text ? '' : hadSignal ? 'No speech heard. Try speaking a bit closer to the mic.' : 'No audio came from your microphone. Check that it is not muted.');
         }
         setPhaseState('idle');
         return true;

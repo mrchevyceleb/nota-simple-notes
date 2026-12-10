@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Note, Tool, CanvasBlock, CanvasDrawingBlock, PaperStyle, FontSize, CanvasTextBlock } from '../types';
 import { ICONS, PEN_COLORS, HIGHLIGHTER_COLORS, STROKE_WIDTHS } from '../constants';
-import NoteCanvas, { type NoteCanvasHandle } from './NoteCanvas';
+import NoteCanvas, { isEmptyTextHtml, type NoteCanvasHandle } from './NoteCanvas';
 import EditorToolbar, { EditorToolStrip } from './editor/EditorToolbar';
 import DrawingPopover from './editor/DrawingPopover';
 import TextColorPopover from './editor/TextColorPopover';
@@ -564,9 +564,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     updateNote(prev => {
       const blocks = prev.content as CanvasBlock[];
       const blockExists = blocks.some(b => b.id === block.id);
-      const newContent = blockExists
+      const next = blockExists
         ? blocks.map(b => b.id === block.id ? block : b)
         : [...blocks, block];
+      const newContent = block.type === 'canvas-text'
+        ? next.filter(b => b.type !== 'canvas-text' || b.id === block.id || !isEmptyTextHtml((b as CanvasTextBlock).content))
+        : next;
       return { ...prev, content: newContent };
     });
   }, [pushDrawingUndoSnapshot, updateNote]);
@@ -766,8 +769,9 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const handleDictationToggle = useCallback(() => {
     if (dictation.phase === 'recording') { void dictation.stop(); return; }
     if (dictation.phase === 'starting' || dictation.phase === 'transcribing') return;
+    if (activeTool !== Tool.Text) setActiveTool(Tool.Text);
     void dictation.start();
-  }, [dictation]);
+  }, [activeTool, dictation]);
 
   const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
