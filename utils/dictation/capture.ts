@@ -16,26 +16,20 @@ const QUIET = 120, FRAME = 320, MIN_SPEECH_FRAMES = 5, TAIL_PAD_FRAMES = 10;
 
 export type CaptureHandle = { stop: (flushAudio?: boolean) => Promise<{ hadSignal: boolean }> };
 
-function normalizeWav(samples: Int16Array, end: number, peak: number): Blob {
-  const out = samples.slice(0, end);
-  if (peak > 0 && peak < 8000) {
-    const gain = Math.min(12, 16000 / peak);
-    for (let i = 0; i < out.length; i++) out[i] = Math.max(-32768, Math.min(32767, Math.round(out[i] * gain)));
-  }
-  return encodeWav(out, 16000);
-}
-
 function prepareSection(samples: Int16Array, length: number, final: boolean, hasPrior: boolean): { blob?: Blob; hadSignal: boolean } {
   let peak = 0;
   for (let i = 0; i < length; i++) { const a = Math.abs(samples[i]); if (a > peak) peak = a; }
   const hadSignal = peak > 0;
+  const gain = peak > 0 && peak < 8000 ? Math.min(12, 16000 / peak) : 1;
   let end = Math.floor(length / FRAME) * FRAME;
-  const above = (from: number) => { for (let i = from; i < from + FRAME; i++) if (Math.abs(samples[i]) >= QUIET) return true; return false; };
+  const above = (from: number) => { for (let i = from; i < from + FRAME; i++) if (Math.abs(samples[i]) * gain >= QUIET) return true; return false; };
   while (end >= FRAME && !above(end - FRAME)) end -= FRAME;
   let speech = 0;
   for (let i = 0; i < end; i += FRAME) if (above(i)) speech++;
   if (speech < (final && hasPrior ? 2 : MIN_SPEECH_FRAMES)) return { hadSignal };
-  return { blob: normalizeWav(samples, Math.min(length, end + TAIL_PAD_FRAMES * FRAME), peak), hadSignal };
+  const out = samples.slice(0, Math.min(length, end + TAIL_PAD_FRAMES * FRAME));
+  if (gain > 1) for (let i = 0; i < out.length; i++) out[i] = Math.round(out[i] * gain);
+  return { blob: encodeWav(out, 16000), hadSignal };
 }
 
 function formatMicError(err: unknown): Error {

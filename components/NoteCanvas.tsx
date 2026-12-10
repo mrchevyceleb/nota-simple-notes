@@ -138,10 +138,15 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     [blocks]
   );
 
-  const textBlocks = useMemo(() => {
-    const primary = allTextBlocks.find(b => !isEmptyTextHtml(b.content)) || allTextBlocks[0];
-    return allTextBlocks.filter(b => b === primary || b.id === focusedBlockId || !isEmptyTextHtml(b.content));
-  }, [allTextBlocks, focusedBlockId]);
+  const primaryTextBlock = useMemo(
+    () => allTextBlocks.find(b => !isEmptyTextHtml(b.content)) || allTextBlocks[0],
+    [allTextBlocks]
+  );
+
+  const textBlocks = useMemo(
+    () => allTextBlocks.filter(b => b === primaryTextBlock || b.id === focusedBlockId || !isEmptyTextHtml(b.content)),
+    [allTextBlocks, focusedBlockId, primaryTextBlock]
+  );
 
   const imageBlocks = useMemo(
     () => (blocks || []).filter(b => b && b.type === 'canvas-image') as CanvasImageBlock[],
@@ -616,10 +621,8 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
 
-    const clickedBlockId = target.closest<HTMLElement>('[data-text-block]')?.dataset.textBlockId;
-    const targetBlock = (clickedBlockId && textBlocks.find(b => b.id === clickedBlockId)) || textBlocks[0];
-    if (targetBlock) {
-      const element = textBlockRefs.current.get(targetBlock.id);
+    if (primaryTextBlock) {
+      const element = textBlockRefs.current.get(primaryTextBlock.id);
       if (element) {
         focusTextBlockAtEnd(element);
         captureCursor();
@@ -649,7 +652,7 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
         ensureCaretVisible();
       }
     });
-  }, [isTextToolActive, textBlocks, editorWidth, viewportSize.width, onBlockAdd, captureCursor, ensureCaretVisible]);
+  }, [isTextToolActive, primaryTextBlock, editorWidth, viewportSize.width, onBlockAdd, captureCursor, ensureCaretVisible]);
 
   const scaledWidth = Math.ceil(canvasBounds.width * scale);
   const scaledHeight = Math.ceil(canvasBounds.height * scale);
@@ -776,7 +779,6 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
                     }
                   }}
                   data-text-block
-                  data-text-block-id={block.id}
                   className={`absolute px-4 md:px-8 pt-5 pb-16 md:py-8 ${isHandToolActive ? 'pointer-events-auto cursor-grab' : isTextToolActive ? 'pointer-events-auto' : 'pointer-events-none'}`}
                   style={{
                     left: `${block.x}px`,
@@ -809,7 +811,7 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
                     onBlur={() => {
                       setFocusedBlockId(prev => (prev === block.id ? null : prev));
                       const el = textBlockRefs.current.get(block.id);
-                      if (allTextBlocks.length > 1 && isEmptyTextHtml(el ? el.innerHTML : block.content)) {
+                      if (block !== primaryTextBlock && isEmptyTextHtml(el ? el.innerHTML : block.content)) {
                         onBlockDelete(block.id);
                       }
                     }}
