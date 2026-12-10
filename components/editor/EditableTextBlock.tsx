@@ -22,7 +22,7 @@ interface ActiveLinkAction {
   left: number;
 }
 
-const getTextOffsets = (root: HTMLElement): { start: number; end: number } | null => {
+export const getTextOffsets = (root: HTMLElement): { start: number; end: number } | null => {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
@@ -38,7 +38,7 @@ const getTextOffsets = (root: HTMLElement): { start: number; end: number } | nul
   return { start, end };
 };
 
-const restoreTextOffsets = (root: HTMLElement, offsets: { start: number; end: number }) => {
+export const restoreTextOffsets = (root: HTMLElement, offsets: { start: number; end: number }) => {
   const selection = window.getSelection();
   if (!selection) return;
 

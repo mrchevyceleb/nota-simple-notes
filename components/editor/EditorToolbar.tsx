@@ -2,13 +2,14 @@ import React, { useMemo } from 'react';
 import { Tool } from '../../types';
 import { ICONS } from '../../constants';
 import { formatShortcut } from '../../utils/platform';
+import type { DictationPhase } from '../../hooks/useDictation';
 
 export interface EditorToolStripProps {
   activeTool: Tool;
   displayDrawingTool: Tool;
   drawingColor: string;
   canUndoDrawing: boolean;
-  isRecording: boolean;
+  dictationPhase: DictationPhase;
   isDrawingPopoverOpen: boolean;
   isTextColorPopoverOpen: boolean;
   isMobileDock?: boolean;
@@ -20,7 +21,7 @@ export interface EditorToolStripProps {
   onToggleTextColorPopover: () => void;
   onTextCommand: (command: 'bold' | 'italic' | 'strikeThrough' | 'insertUnorderedList') => void;
   onImageUploadClick: () => void;
-  onRecordToggle: () => void;
+  onDictationToggle: () => void;
   onDismissKeyboard?: () => void;
   drawingToolsRef: React.RefObject<HTMLDivElement | null>;
   textColorButtonRef: React.RefObject<HTMLButtonElement | null>;
@@ -33,7 +34,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
   displayDrawingTool,
   drawingColor,
   canUndoDrawing,
-  isRecording,
+  dictationPhase,
   isDrawingPopoverOpen,
   isTextColorPopoverOpen,
   isMobileDock = false,
@@ -45,7 +46,7 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
   onToggleTextColorPopover,
   onTextCommand,
   onImageUploadClick,
-  onRecordToggle,
+  onDictationToggle,
   onDismissKeyboard,
   drawingToolsRef,
   textColorButtonRef,
@@ -254,16 +255,26 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
 
           <button
             type="button"
-            onClick={onRecordToggle}
-            className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-all shrink-0 cursor-pointer ${
-              isRecording
-                ? 'text-coral bg-coral/12 pulse-rec-animation'
-                : idleBtnClass
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onDictationToggle}
+            disabled={dictationPhase === 'starting' || dictationPhase === 'transcribing'}
+            className={`${btnSize} flex items-center justify-center rounded-xl active:scale-90 transition-[transform,background-color,color,box-shadow] duration-150 shrink-0 cursor-pointer disabled:cursor-default disabled:opacity-70 ${
+              dictationPhase === 'recording'
+                ? 'bg-coral text-white shadow-sm pulse-rec-animation'
+                : dictationPhase === 'starting' || dictationPhase === 'transcribing'
+                  ? 'text-accent dark:text-accent-dark bg-accent/10 dark:bg-accent-dark/15'
+                  : idleBtnClass
             }`}
-            aria-label={isRecording ? 'Stop recording' : 'Start recording'}
-            title={isRecording ? 'Stop recording' : 'Voice memo'}
+            aria-label={dictationPhase === 'recording' ? 'Stop dictating' : dictationPhase === 'starting' ? 'Opening microphone' : dictationPhase === 'transcribing' ? 'Transcribing dictation' : 'Dictate'}
+            aria-pressed={dictationPhase === 'recording'}
+            title={dictationPhase === 'recording' ? 'Stop dictating' : dictationPhase === 'starting' ? 'Opening microphone...' : dictationPhase === 'transcribing' ? 'Transcribing...' : 'Dictate'}
           >
-            {isRecording ? ICONS.stop : ICONS.mic}
+            {dictationPhase === 'recording' ? ICONS.stop : dictationPhase === 'starting' || dictationPhase === 'transcribing' ? (
+              <svg className="h-5 w-5 nota-dictation-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.22" strokeWidth="2.4" />
+                <path d="M21 12a9 9 0 00-9-9" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+              </svg>
+            ) : ICONS.mic}
           </button>
         </div>
 

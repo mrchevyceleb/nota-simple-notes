@@ -49,6 +49,7 @@ Requests over the limit receive HTTP 429 with a `Retry-After` header.
 | `PATCH` | `/v1/notes/:id` | Edit title, body (`markdown` / `append_markdown` / `text` / `append_text` / `html` / `append_html` / `content`), pin, paper options, folder, or drawings (`add_strokes`, `clear_drawings`) |
 | `POST` | `/v1/notes/:id/move` | Move note to another folder (`folder_id` or `folder`) |
 | `DELETE` | `/v1/notes/:id` | Delete one note |
+| `POST` | `/v1/dictation` | Transcribe a 16kHz WAV recording via server-side Groq (`GROQ_API_KEY`, Supabase user JWT, CORS) |
 
 ---
 

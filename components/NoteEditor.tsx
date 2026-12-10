@@ -1,13 +1,14 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Note, Tool, CanvasBlock, CanvasDrawingBlock, PaperStyle, FontSize, CanvasTextBlock } from '../types';
 import { ICONS, PEN_COLORS, HIGHLIGHTER_COLORS, STROKE_WIDTHS } from '../constants';
-import NoteCanvas from './NoteCanvas';
+import NoteCanvas, { type NoteCanvasHandle } from './NoteCanvas';
 import EditorToolbar, { EditorToolStrip } from './editor/EditorToolbar';
 import DrawingPopover from './editor/DrawingPopover';
 import TextColorPopover from './editor/TextColorPopover';
 import PaperOptionsPopover from './editor/PaperOptionsPopover';
+import DictationBar from './editor/DictationBar';
 import { usePopover } from '../hooks/usePopover';
-import { useAudioRecorder } from '../hooks/useAudioRecorder';
+import { useDictation } from '../hooks/useDictation';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
@@ -17,6 +18,7 @@ interface NoteEditorProps {
   folderName: string;
   autoFocusOnMount?: boolean;
   onBack: () => void;
+  onRegisterBack?: (handler: (() => Promise<void>) | null) => void;
   onUpdateNote: (note: Note) => Promise<boolean>;
   onOpenThemeStudio?: () => void;
 }
@@ -217,7 +219,7 @@ const popoverPositioner = (rect: DOMRect): React.CSSProperties => {
   };
 };
 
-const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onUpdateNote, onOpenThemeStudio }) => {
+const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMount = false, onBack, onRegisterBack, onUpdateNote, onOpenThemeStudio }) => {
   if (!Array.isArray(note.content)) {
     throw new Error('This note uses an unsupported content format.');
   }
@@ -295,6 +297,9 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const edgeSwipeRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const canvasRef = useRef<NoteCanvasHandle | null>(null);
+  const finishDictationRef = useRef<() => Promise<boolean>>(async () => true);
+  const dictationActiveRef = useRef(false);
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
   const lastSeenNotePropRef = useRef<Note>(note);
   const lastServerUpdatedAtRef = useRef<string>(note.updated_at);
@@ -421,12 +426,23 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const isLeavingRef = useRef(false);
   const handleBack = useCallback(async () => {
     if (isLeavingRef.current) return;
-    if (dirtyVersionRef.current <= savedVersionRef.current) {
+    const hadActiveDictation = dictationActiveRef.current;
+    if (!hadActiveDictation && dirtyVersionRef.current <= savedVersionRef.current) {
       onBack();
       return;
     }
     isLeavingRef.current = true;
     try {
+      if (hadActiveDictation) {
+        const dictationSettled = await finishDictationRef.current();
+        if (!dictationSettled || !mountedRef.current) {
+          if (mountedRef.current && !window.location.hash) window.history.pushState(null, '', `#/note/${note.id}`);
+          return;
+        }
+        // Let React commit the dictated update into draftRef before flushing save.
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        if (!mountedRef.current) return;
+      }
       while (dirtyVersionRef.current > savedVersionRef.current) {
         debouncedOnUpdateNote.cancel();
         const targetVersion = dirtyVersionRef.current;
@@ -434,6 +450,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         if (mountedRef.current) setSaveStatus('saving');
         const ok = await persistNote(noteSnapshot, targetVersion);
         if (!ok) {
+          if (mountedRef.current && !window.location.hash) window.history.pushState(null, '', `#/note/${note.id}`);
           return;
         }
       }
@@ -443,7 +460,12 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     } finally {
       isLeavingRef.current = false;
     }
-  }, [debouncedOnUpdateNote, onBack, persistNote]);
+  }, [debouncedOnUpdateNote, note.id, onBack, persistNote]);
+
+  useEffect(() => {
+    onRegisterBack?.(handleBack);
+    return () => onRegisterBack?.(null);
+  }, [handleBack, onRegisterBack]);
 
   useEffect(() => {
     if (isInteracting || saveStatus !== 'saved') return;
@@ -731,7 +753,21 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     setShowClearConfirm(false);
   };
 
-  const { isRecording, startRecording, stopRecording } = useAudioRecorder(handleBlockAdd);
+  const handleDictatedText = useCallback((dictated: string) => {
+    if (canvasRef.current?.insertTextAtCursor(dictated)) {
+      window.setTimeout(() => debouncedOnUpdateNote.flush(), 0);
+    }
+  }, [debouncedOnUpdateNote]);
+
+  const dictation = useDictation(handleDictatedText);
+  finishDictationRef.current = dictation.finishBeforeLeave;
+  dictationActiveRef.current = dictation.phase === 'starting' || dictation.phase === 'recording' || dictation.phase === 'transcribing';
+
+  const handleDictationToggle = useCallback(() => {
+    if (dictation.phase === 'recording') { void dictation.stop(); return; }
+    if (dictation.phase === 'starting' || dictation.phase === 'transcribing') return;
+    void dictation.start();
+  }, [dictation]);
 
   const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -830,7 +866,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     displayDrawingTool,
     drawingColor: currentDrawingColor,
     canUndoDrawing: undoDepth > 0,
-    isRecording,
+    dictationPhase: dictation.phase,
     isDrawingPopoverOpen: drawingPopover.isOpen,
     isTextColorPopoverOpen: textColorPopover.isOpen,
     onToolChange: handleSelectTool,
@@ -840,7 +876,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     onToggleTextColorPopover: textColorPopover.toggle,
     onTextCommand: handleTextCommand,
     onImageUploadClick: () => imageInputRef.current?.click(),
-    onRecordToggle: isRecording ? stopRecording : startRecording,
+    onDictationToggle: handleDictationToggle,
     drawingToolsRef: drawingPopover.toggleRef as React.RefObject<HTMLDivElement | null>,
     textColorButtonRef: textColorPopover.toggleRef as React.RefObject<HTMLButtonElement | null>,
     imageInputRef,
@@ -983,26 +1019,40 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         </div>
       )}
 
-      <NoteCanvas
-        blocks={canvasBlocks}
-        onBlockUpdate={handleBlockUpdate}
-        onBlockAdd={handleBlockAdd}
-        onBlockDelete={handleBlockDelete}
-        onDeleteDrawingPaths={handleDeleteDrawingPaths}
-        activeTool={activeTool}
-        paperStyle={currentNote.paper_style}
-        paperColor={currentNote.paper_color}
-        fontSize={currentNote.font_size}
-        drawingColor={currentDrawingColor}
-        strokeWidth={strokeWidth}
-        isPopoverOpen={anyPopoverOpen}
-        isMobileView={isMobileView}
-        isKeyboardOpen={isKeyboardOpen}
-        viewportHeight={viewportHeight}
-        autoFocusOnMount={autoFocusOnMount}
-        onInteractionStart={() => setIsInteracting(true)}
-        onInteractionEnd={() => setIsInteracting(false)}
-      />
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <NoteCanvas
+          ref={canvasRef}
+          blocks={canvasBlocks}
+          onBlockUpdate={handleBlockUpdate}
+          onBlockAdd={handleBlockAdd}
+          onBlockDelete={handleBlockDelete}
+          onDeleteDrawingPaths={handleDeleteDrawingPaths}
+          activeTool={activeTool}
+          paperStyle={currentNote.paper_style}
+          paperColor={currentNote.paper_color}
+          fontSize={currentNote.font_size}
+          drawingColor={currentDrawingColor}
+          strokeWidth={strokeWidth}
+          isPopoverOpen={anyPopoverOpen}
+          isMobileView={isMobileView}
+          isKeyboardOpen={isKeyboardOpen}
+          viewportHeight={viewportHeight}
+          autoFocusOnMount={autoFocusOnMount}
+          onInteractionStart={() => setIsInteracting(true)}
+          onInteractionEnd={() => setIsInteracting(false)}
+        />
+
+        <DictationBar
+          phase={dictation.phase}
+          seconds={dictation.seconds}
+          level={dictation.level}
+          message={dictation.message}
+          onStop={() => void dictation.stop()}
+          onRetry={() => void dictation.start()}
+          onCancel={dictation.cancel}
+          onDismiss={dictation.dismiss}
+        />
+      </div>
 
       {isMobileView && (
         <nav

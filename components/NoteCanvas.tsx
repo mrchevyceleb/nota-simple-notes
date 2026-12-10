@@ -1,12 +1,17 @@
-import React, { useRef, useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useRef, useEffect, useState, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { AudioBlock, CanvasBlock, CanvasTextBlock, CanvasDrawingBlock, CanvasImageBlock, Tool, DrawingPath, PaperStyle } from '../types';
 import { getPaperPatternStyles, LINE_COLOR_ON_LIGHT, LINE_COLOR_ON_DARK } from '../constants';
 import DrawingCanvas from './DrawingCanvas';
-import EditableTextBlock from './editor/EditableTextBlock';
+import EditableTextBlock, { getTextOffsets, restoreTextOffsets } from './editor/EditableTextBlock';
 import { useTheme } from '../hooks/useTheme';
 import { useOptionalThemeStudio } from '../hooks/useThemeStudio';
 import { scrollCaretIntoView } from '../hooks/useVisualViewport';
 import { formatShortcut } from '../utils/platform';
+import { insertTextIntoEditable, escapePlainTextToHtml } from '../utils/dictation/insertText';
+
+export interface NoteCanvasHandle {
+  insertTextAtCursor: (text: string) => boolean;
+}
 
 interface NoteCanvasProps {
   blocks: CanvasBlock[];
@@ -58,7 +63,7 @@ interface PinchState {
   isZooming: boolean;
 }
 
-const NoteCanvas: React.FC<NoteCanvasProps> = ({
+const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
   blocks,
   onBlockUpdate,
   onBlockAdd,
@@ -77,7 +82,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   onInteractionStart,
   onInteractionEnd,
   className = '',
-}) => {
+}, ref) => {
   const [theme] = useTheme();
   const studio = useOptionalThemeStudio();
   const [editorWidth, setEditorWidth] = useState(0);
@@ -99,6 +104,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const paperRef = useRef<HTMLDivElement>(null);
   const textBlockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const lastSelectionRef = useRef<{ blockId: string; range: Range; offsets: { start: number; end: number } | null } | null>(null);
   const textWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const sharedActivePointersRef = useRef<Set<number>>(new Set());
   const sharedMultiTouchRef = useRef<boolean>(false);
@@ -254,6 +260,63 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       scrollCaretIntoView(scrollRef.current, isMobileView ? 52 : 36, 24);
     });
   }, [isMobileView]);
+
+  const captureCursor = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    for (const [blockId, el] of textBlockRefs.current.entries()) {
+      if (el.contains(range.startContainer) && el.contains(range.endContainer)) {
+        lastSelectionRef.current = { blockId, range: range.cloneRange(), offsets: getTextOffsets(el) };
+        return;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    document.addEventListener('selectionchange', captureCursor);
+    return () => document.removeEventListener('selectionchange', captureCursor);
+  }, [captureCursor]);
+
+  const insertTextAtCursor = useCallback((rawText: string): boolean => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return false;
+    const saved = lastSelectionRef.current;
+    const targetBlock = (saved && textBlocks.find(b => b.id === saved.blockId)) || textBlocks[0];
+    if (!targetBlock) {
+      onBlockAdd({
+        id: `text-${Date.now()}`, type: 'canvas-text', x: 0, y: 0,
+        width: Math.max(320, editorWidth || viewportSize.width), height: 800, zIndex: 10,
+        content: escapePlainTextToHtml(trimmed), style: { bold: false, italic: false },
+      });
+      return true;
+    }
+    const el = textBlockRefs.current.get(targetBlock.id);
+    if (!el) return false;
+
+    const liveSel = window.getSelection();
+    const liveRange = liveSel && liveSel.rangeCount > 0 ? liveSel.getRangeAt(0) : null;
+    let targetRange: Range | null =
+      liveRange && el.contains(liveRange.startContainer) && el.contains(liveRange.endContainer) ? liveRange.cloneRange() : null;
+    if (!targetRange && saved?.blockId === targetBlock.id) {
+      if (el.contains(saved.range.startContainer) && el.contains(saved.range.endContainer)) {
+        targetRange = saved.range.cloneRange();
+      } else if (saved.offsets) {
+        restoreTextOffsets(el, saved.offsets);
+        const r = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
+        if (r && el.contains(r.startContainer) && el.contains(r.endContainer)) targetRange = r.cloneRange();
+      }
+    }
+    if (!targetRange) { targetRange = document.createRange(); targetRange.selectNodeContents(el); targetRange.collapse(false); }
+
+    const nextRange = insertTextIntoEditable(el, targetRange, trimmed);
+    if (!nextRange) return false;
+    lastSelectionRef.current = { blockId: targetBlock.id, range: nextRange.cloneRange(), offsets: getTextOffsets(el) };
+    ensureCaretVisible();
+    return true;
+  }, [editorWidth, ensureCaretVisible, onBlockAdd, textBlocks, viewportSize.width]);
+
+  useImperativeHandle(ref, () => ({ insertTextAtCursor }), [insertTextAtCursor]);
 
   useEffect(() => {
     if (!isMobileView) return;
@@ -728,7 +791,7 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
                     onUpdate={onBlockUpdate}
                     onFocus={ensureCaretVisible}
                     onBlur={() => {}}
-                    onCaretActivity={ensureCaretVisible}
+                    onCaretActivity={() => { captureCursor(); ensureCaretVisible(); }}
                     registerRef={(id, el) => {
                       if (el) {
                         textBlockRefs.current.set(id, el);
@@ -786,6 +849,8 @@ const NoteCanvas: React.FC<NoteCanvasProps> = ({
       </div>
     </div>
   );
-};
+});
+
+NoteCanvas.displayName = 'NoteCanvas';
 
 export default NoteCanvas;

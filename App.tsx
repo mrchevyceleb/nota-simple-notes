@@ -483,6 +483,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
 
   const initialUrlChecked = useRef(false);
   const initialActionChecked = useRef(false);
+  const leaveEditorRef = useRef<(() => Promise<void>) | null>(null);
   const streamEdgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const [loadingMessageIndex, setLoadingMessageIndex] = useState(0);
 
@@ -679,6 +680,10 @@ const NotaApp: React.FC<NotaAppProps> = ({
       const hash = window.location.hash;
       const match = hash.match(/^#\/note\/(.+)$/);
       if (!match) {
+        if (leaveEditorRef.current) {
+          void leaveEditorRef.current();
+          return;
+        }
         setJustCreatedNoteId(null);
         setActiveNote(null);
         return;
@@ -747,9 +752,14 @@ const NotaApp: React.FC<NotaAppProps> = ({
   }, [togglePinNote]);
 
   const handleBackFromEditor = useCallback(() => {
+    leaveEditorRef.current = null;
     setJustCreatedNoteId(null);
     setActiveNote(null);
-    window.location.hash = '';
+    if (window.location.hash) window.location.hash = '';
+  }, []);
+
+  const registerBackHandler = useCallback((fn: (() => Promise<void>) | null) => {
+    leaveEditorRef.current = fn;
   }, []);
 
   if (loading) {
@@ -805,6 +815,7 @@ const NotaApp: React.FC<NotaAppProps> = ({
               folderName={noteEditorFolderName}
               autoFocusOnMount={activeNote.id === justCreatedNoteId}
               onBack={handleBackFromEditor}
+              onRegisterBack={registerBackHandler}
               onUpdateNote={handleUpdateNote}
               onOpenThemeStudio={openStudio}
           />

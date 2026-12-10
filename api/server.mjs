@@ -26,8 +26,10 @@ import {
   handleCreateApiKey,
   handleRevokeApiKey,
 } from './mfa-routes.mjs';
+import { handleDictation } from './dictation.mjs';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
+const MAX_AUDIO_BYTES = 12 * 1024 * 1024; // 12 MiB
 const ONE_MINUTE_MS = 60_000;
 const FIVE_MINUTES_MS = 5 * 60_000;
 const FIFTEEN_MINUTES_MS = 15 * 60_000;
@@ -66,6 +68,9 @@ function loadConfig() {
     anonKey: process.env.SUPABASE_ANON_KEY.trim(),
     serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY.trim(),
     jwtSecret: process.env.SUPABASE_JWT_SECRET.trim(),
+    groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
+    dictationSttModel: (process.env.NOTA_DICTATION_STT_MODEL || 'whisper-large-v3-turbo').trim(),
+    dictationCleanupModel: (process.env.NOTA_DICTATION_CLEANUP_MODEL || 'openai/gpt-oss-120b').trim(),
     rateLimitPerMin,
     allowedOrigins: new Set(allowedOrigins),
   };
@@ -127,8 +132,12 @@ function enforceHttps(req) {
   }
 }
 
+function isBrowserRoute(pathname) {
+  return pathname.startsWith('/v1/auth/') || pathname === '/v1/dictation';
+}
+
 function getCorsHeaders(req, pathname, config) {
-  if (!pathname.startsWith('/v1/auth/')) return {};
+  if (!isBrowserRoute(pathname)) return {};
   const origin = req.headers.origin;
   if (typeof origin !== 'string' || !config.allowedOrigins.has(origin)) {
     return {};
@@ -143,14 +152,14 @@ function getCorsHeaders(req, pathname, config) {
   };
 }
 
-async function readJsonBody(req) {
+async function readRawBody(req, maxBytes = MAX_AUDIO_BYTES) {
   const contentLength = Number(req.headers['content-length']);
-  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     req.pause();
     throw new ApiError(
       413,
       'payload_too_large',
-      `Request body exceeds maximum size of ${MAX_BODY_BYTES} bytes.`,
+      `Request body exceeds maximum size of ${maxBytes} bytes.`,
       { Connection: 'close' }
     );
   }
@@ -163,7 +172,7 @@ async function readJsonBody(req) {
     const onData = chunk => {
       if (settled) return;
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         settled = true;
         chunks.length = 0;
         req.removeListener('data', onData);
@@ -173,7 +182,7 @@ async function readJsonBody(req) {
         reject(new ApiError(
           413,
           'payload_too_large',
-          `Request body exceeds maximum size of ${MAX_BODY_BYTES} bytes.`,
+          `Request body exceeds maximum size of ${maxBytes} bytes.`,
           { Connection: 'close' }
         ));
         return;
@@ -190,26 +199,45 @@ async function readJsonBody(req) {
     const onEnd = () => {
       if (settled) return;
       settled = true;
-      if (total === 0) {
-        resolve({});
-        return;
-      }
-      const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new ApiError(400, 'invalid_json', 'Request body must be valid JSON.'));
-      }
+      resolve(total === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total));
     };
 
     req.on('data', onData);
     req.on('error', onError);
     req.on('end', onEnd);
   });
+}
+
+async function readJsonBody(req) {
+  const buf = await readRawBody(req, MAX_BODY_BYTES);
+  if (buf.length === 0) return {};
+  const raw = buf.toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new ApiError(400, 'invalid_json', 'Request body must be valid JSON.');
+  }
+}
+
+async function authenticateBrowserUser(req, url, config, clientIp, { requireMfa = true } = {}) {
+  const failedUserCheck = userAuthFailLimiter.isLimited(`user_auth_fail:${clientIp}`, { limit: 20 });
+  if (failedUserCheck.limited) {
+    throw new ApiError(
+      429,
+      'rate_limited',
+      'Too many failed authentication attempts. Please wait before retrying.',
+      failedUserCheck.headers
+    );
+  }
+  try {
+    return await authenticateUserJwt(req, url, config, { requireMfa });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      userAuthFailLimiter.consume(`user_auth_fail:${clientIp}`, { limit: 20, windowMs: FIVE_MINUTES_MS });
+    }
+    throw err;
+  }
 }
 
 function sendJson(res, status, body, extraHeaders = {}, headOnly = false, closeSocketAfter = null) {
@@ -240,8 +268,8 @@ async function dispatch(req, res, config, url, pathname, corsHeaders) {
 
   enforceHttps(req);
 
-  // CORS preflight for browser security endpoints (`/v1/auth/*` only)
-  if (method === 'OPTIONS' && pathname.startsWith('/v1/auth/')) {
+  // CORS preflight for browser endpoints (`/v1/auth/*` and `/v1/dictation*`)
+  if (method === 'OPTIONS' && isBrowserRoute(pathname)) {
     return sendJson(res, 204, null, corsHeaders);
   }
 
@@ -277,26 +305,7 @@ async function dispatch(req, res, config, url, pathname, corsHeaders) {
   // ---------------------------------------------------------------------------
   if (pathname.startsWith('/v1/auth/')) {
     const isRecoverRoute = pathname === '/v1/auth/mfa/recover';
-
-    const failedUserCheck = userAuthFailLimiter.isLimited(`user_auth_fail:${clientIp}`, { limit: 20 });
-    if (failedUserCheck.limited) {
-      throw new ApiError(
-        429,
-        'rate_limited',
-        'Too many failed authentication attempts. Please wait before retrying.',
-        failedUserCheck.headers
-      );
-    }
-
-    let userAuth;
-    try {
-      userAuth = await authenticateUserJwt(req, url, config, { requireMfa: !isRecoverRoute });
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        userAuthFailLimiter.consume(`user_auth_fail:${clientIp}`, { limit: 20, windowMs: FIVE_MINUTES_MS });
-      }
-      throw err;
-    }
+    const userAuth = await authenticateBrowserUser(req, url, config, clientIp, { requireMfa: !isRecoverRoute });
 
     if (isRecoverRoute) {
       if (method !== 'POST') {
@@ -363,6 +372,15 @@ async function dispatch(req, res, config, url, pathname, corsHeaders) {
     }
 
     throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`);
+  }
+
+  // User-authenticated voice dictation (/v1/dictation) — live Supabase JWT
+  if (pathname === '/v1/dictation') {
+    if (method !== 'POST') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'POST' });
+    await authenticateBrowserUser(req, url, config, clientIp, { requireMfa: true });
+    const wavBytes = await readRawBody(req, MAX_AUDIO_BYTES);
+    const result = await handleDictation(config, wavBytes);
+    return sendJson(res, result.status, result.body, corsHeaders);
   }
 
   // ---------------------------------------------------------------------------
@@ -523,7 +541,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.requestTimeout = 30_000;
+server.requestTimeout = 45_000;
 server.headersTimeout = 15_000;
 server.keepAliveTimeout = 65_000;
 
