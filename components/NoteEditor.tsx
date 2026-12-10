@@ -12,7 +12,6 @@ import { useDictation } from '../hooks/useDictation';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
-import { applySmartSpacing } from '../utils/dictation/insertText';
 
 interface NoteEditorProps {
   note: Note;
@@ -298,9 +297,6 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<NoteCanvasHandle | null>(null);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const titleSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
-  const lastFocusTargetRef = useRef<'canvas' | 'title'>('canvas');
   const finishDictationRef = useRef<() => Promise<boolean>>(async () => true);
   const dictationActiveRef = useRef(false);
   const drawingUndoStackRef = useRef<DrawingUndoEntry[][]>([]);
@@ -749,79 +745,21 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     setShowClearConfirm(false);
   };
 
-  const handleTitleCursorUpdate = useCallback(() => {
-    const el = titleInputRef.current;
-    if (!el) return;
-    lastFocusTargetRef.current = 'title';
-    titleSelectionRef.current = {
-      start: el.selectionStart ?? el.value.length,
-      end: el.selectionEnd ?? el.value.length,
-    };
-  }, []);
-
-  const handleCanvasTextFocus = useCallback(() => {
-    lastFocusTargetRef.current = 'canvas';
-  }, []);
-
   const handleDictatedText = useCallback((dictated: string) => {
-    const trimmed = dictated.trim();
-    if (!trimmed) return;
-
-    if (lastFocusTargetRef.current === 'title') {
-      const singleLine = trimmed.replace(/\s*\n+\s*/g, ' ');
-      const inputEl = titleInputRef.current;
-      const currentTitle = draftRef.current.title || '';
-      const start = Math.max(0, Math.min(titleSelectionRef.current.start, currentTitle.length));
-      const end = Math.max(start, Math.min(titleSelectionRef.current.end, currentTitle.length));
-      const before = currentTitle.slice(0, start);
-      const after = currentTitle.slice(end);
-      const inserted = applySmartSpacing(singleLine, before.slice(-1), after.slice(0, 1));
-      const nextTitle = `${before}${inserted}${after}`;
-      const nextCaret = before.length + inserted.length;
-      titleSelectionRef.current = { start: nextCaret, end: nextCaret };
-      updateNote(prev => ({ ...prev, title: nextTitle }));
-      if (inputEl && document.activeElement === inputEl) {
-        window.requestAnimationFrame(() => {
-          inputEl.setSelectionRange(nextCaret, nextCaret);
-        });
-      }
-      window.setTimeout(() => debouncedOnUpdateNote.flush(), 0);
-      return;
-    }
-
-    const inserted = canvasRef.current?.insertTextAtCursor(trimmed);
-    if (inserted) {
+    if (canvasRef.current?.insertTextAtCursor(dictated)) {
       window.setTimeout(() => debouncedOnUpdateNote.flush(), 0);
     }
-  }, [debouncedOnUpdateNote, updateNote]);
+  }, [debouncedOnUpdateNote]);
 
   const dictation = useDictation(handleDictatedText);
   finishDictationRef.current = dictation.finishBeforeLeave;
-  dictationActiveRef.current =
-    dictation.phase === 'starting'
-    || dictation.phase === 'recording'
-    || dictation.phase === 'transcribing'
-    || (dictation.phase === 'error' && dictation.canRetry);
+  dictationActiveRef.current = dictation.phase === 'starting' || dictation.phase === 'recording' || dictation.phase === 'transcribing';
 
   const handleDictationToggle = useCallback(() => {
-    if (dictation.phase === 'recording') {
-      void dictation.stop();
-      return;
-    }
-    if (dictation.phase === 'starting' || dictation.phase === 'transcribing') {
-      return;
-    }
-    if (dictation.phase === 'error' && dictation.canRetry) {
-      void dictation.retry();
-      return;
-    }
-    if (document.activeElement === titleInputRef.current) {
-      handleTitleCursorUpdate();
-    } else {
-      canvasRef.current?.captureCursor();
-    }
+    if (dictation.phase === 'recording') { void dictation.stop(); return; }
+    if (dictation.phase === 'starting' || dictation.phase === 'transcribing') return;
     void dictation.start();
-  }, [dictation, handleTitleCursorUpdate]);
+  }, [dictation]);
 
   const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -921,7 +859,6 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     drawingColor: currentDrawingColor,
     canUndoDrawing: undoDepth > 0,
     dictationPhase: dictation.phase,
-    canRetryDictation: dictation.canRetry,
     isDrawingPopoverOpen: drawingPopover.isOpen,
     isTextColorPopoverOpen: textColorPopover.isOpen,
     onToolChange: handleSelectTool,
@@ -957,8 +894,6 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         onRetrySave={handleRetrySave}
         onBack={handleBack}
         onTitleChange={handleTitleChange}
-        titleInputRef={titleInputRef}
-        onTitleCursorUpdate={handleTitleCursorUpdate}
         onTogglePaperPopover={() => {
           if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
           paperPopover.toggle();
@@ -1097,21 +1032,17 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
           autoFocusOnMount={autoFocusOnMount}
           onInteractionStart={() => setIsInteracting(true)}
           onInteractionEnd={() => setIsInteracting(false)}
-          onTextFocus={handleCanvasTextFocus}
         />
 
         <DictationBar
           phase={dictation.phase}
           seconds={dictation.seconds}
           level={dictation.level}
-          readySections={dictation.readySections}
-          error={dictation.error}
-          notice={dictation.notice}
-          canRetry={dictation.canRetry}
+          message={dictation.message}
           onStop={() => void dictation.stop()}
-          onRetry={() => void dictation.retry()}
+          onRetry={() => void dictation.start()}
           onCancel={dictation.cancel}
-          onDismissNotice={dictation.dismissNotice}
+          onDismiss={dictation.dismiss}
         />
       </div>
 

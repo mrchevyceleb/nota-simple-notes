@@ -10,7 +10,6 @@ import { formatShortcut } from '../utils/platform';
 import { insertTextIntoEditable, escapePlainTextToHtml } from '../utils/dictation/insertText';
 
 export interface NoteCanvasHandle {
-  captureCursor: () => void;
   insertTextAtCursor: (text: string) => boolean;
 }
 
@@ -33,7 +32,6 @@ interface NoteCanvasProps {
   autoFocusOnMount?: boolean;
   onInteractionStart?: () => void;
   onInteractionEnd?: () => void;
-  onTextFocus?: () => void;
   className?: string;
 }
 
@@ -83,7 +81,6 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
   autoFocusOnMount = false,
   onInteractionStart,
   onInteractionEnd,
-  onTextFocus,
   className = '',
 }, ref) => {
   const [theme] = useTheme();
@@ -270,102 +267,56 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     const range = sel.getRangeAt(0);
     for (const [blockId, el] of textBlockRefs.current.entries()) {
       if (el.contains(range.startContainer) && el.contains(range.endContainer)) {
-        lastSelectionRef.current = {
-          blockId,
-          range: range.cloneRange(),
-          offsets: getTextOffsets(el),
-        };
+        lastSelectionRef.current = { blockId, range: range.cloneRange(), offsets: getTextOffsets(el) };
         return;
       }
     }
   }, []);
 
   useEffect(() => {
-    const onSelectionChange = () => captureCursor();
-    document.addEventListener('selectionchange', onSelectionChange);
-    return () => document.removeEventListener('selectionchange', onSelectionChange);
+    document.addEventListener('selectionchange', captureCursor);
+    return () => document.removeEventListener('selectionchange', captureCursor);
   }, [captureCursor]);
 
   const insertTextAtCursor = useCallback((rawText: string): boolean => {
     const trimmed = rawText.trim();
     if (!trimmed) return false;
-
     const saved = lastSelectionRef.current;
-    let targetBlock: CanvasTextBlock | undefined;
-    if (saved) {
-      targetBlock = textBlocks.find(b => b.id === saved.blockId);
-    }
+    const targetBlock = (saved && textBlocks.find(b => b.id === saved.blockId)) || textBlocks[0];
     if (!targetBlock) {
-      targetBlock = textBlocks[0];
-    }
-
-    if (!targetBlock) {
-      const newBlock: CanvasTextBlock = {
-        id: `text-${Date.now()}`,
-        type: 'canvas-text',
-        x: 0,
-        y: 0,
-        width: Math.max(320, editorWidth || viewportSize.width),
-        height: 800,
-        zIndex: 10,
-        content: escapePlainTextToHtml(trimmed),
-        style: { bold: false, italic: false },
-      };
-      onBlockAdd(newBlock);
+      onBlockAdd({
+        id: `text-${Date.now()}`, type: 'canvas-text', x: 0, y: 0,
+        width: Math.max(320, editorWidth || viewportSize.width), height: 800, zIndex: 10,
+        content: escapePlainTextToHtml(trimmed), style: { bold: false, italic: false },
+      });
       return true;
     }
-
     const el = textBlockRefs.current.get(targetBlock.id);
     if (!el) return false;
 
-    // Resolve the active or saved Range inside this block; otherwise insert at the end.
-    let targetRange: Range | null = null;
     const liveSel = window.getSelection();
-    if (liveSel && liveSel.rangeCount > 0) {
-      const liveRange = liveSel.getRangeAt(0);
-      if (el.contains(liveRange.startContainer) && el.contains(liveRange.endContainer)) {
-        targetRange = liveRange.cloneRange();
-      }
-    }
-    if (!targetRange && saved && saved.blockId === targetBlock.id) {
+    const liveRange = liveSel && liveSel.rangeCount > 0 ? liveSel.getRangeAt(0) : null;
+    let targetRange: Range | null =
+      liveRange && el.contains(liveRange.startContainer) && el.contains(liveRange.endContainer) ? liveRange.cloneRange() : null;
+    if (!targetRange && saved?.blockId === targetBlock.id) {
       if (el.contains(saved.range.startContainer) && el.contains(saved.range.endContainer)) {
         targetRange = saved.range.cloneRange();
       } else if (saved.offsets) {
         restoreTextOffsets(el, saved.offsets);
-        const restored = window.getSelection();
-        if (restored && restored.rangeCount > 0) {
-          const r = restored.getRangeAt(0);
-          if (el.contains(r.startContainer) && el.contains(r.endContainer)) {
-            targetRange = r.cloneRange();
-          }
-        }
+        const r = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
+        if (r && el.contains(r.startContainer) && el.contains(r.endContainer)) targetRange = r.cloneRange();
       }
     }
-    if (!targetRange) {
-      targetRange = document.createRange();
-      targetRange.selectNodeContents(el);
-      targetRange.collapse(false);
-    }
+    if (!targetRange) { targetRange = document.createRange(); targetRange.selectNodeContents(el); targetRange.collapse(false); }
 
     const nextRange = insertTextIntoEditable(el, targetRange, trimmed);
     if (!nextRange) return false;
-
-    lastSelectionRef.current = {
-      blockId: targetBlock.id,
-      range: nextRange.cloneRange(),
-      offsets: getTextOffsets(el),
-    };
-
-    // Reuse EditableTextBlock's existing onInput commit path (execCommand fires input itself;
-    // the DOM fallback dispatches a bubbling input event).
+    lastSelectionRef.current = { blockId: targetBlock.id, range: nextRange.cloneRange(), offsets: getTextOffsets(el) };
     ensureCaretVisible();
     return true;
-  }, [editorWidth, ensureCaretVisible, onBlockAdd, onBlockUpdate, textBlocks, viewportSize.width]);
+  }, [editorWidth, ensureCaretVisible, onBlockAdd, textBlocks, viewportSize.width]);
 
-  useImperativeHandle(ref, () => ({
-    captureCursor,
-    insertTextAtCursor,
-  }), [captureCursor, insertTextAtCursor]);
+  useImperativeHandle(ref, () => ({ insertTextAtCursor }), [insertTextAtCursor]);
 
   useEffect(() => {
     if (!isMobileView) return;
@@ -838,15 +789,9 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
                     fontSizeClass={fontSizeClass}
                     paperColor={paperColor}
                     onUpdate={onBlockUpdate}
-                    onFocus={() => {
-                      onTextFocus?.();
-                      ensureCaretVisible();
-                    }}
+                    onFocus={ensureCaretVisible}
                     onBlur={() => {}}
-                    onCaretActivity={() => {
-                      captureCursor();
-                      ensureCaretVisible();
-                    }}
+                    onCaretActivity={() => { captureCursor(); ensureCaretVisible(); }}
                     registerRef={(id, el) => {
                       if (el) {
                         textBlockRefs.current.set(id, el);

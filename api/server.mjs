@@ -26,16 +26,16 @@ import {
   handleCreateApiKey,
   handleRevokeApiKey,
 } from './mfa-routes.mjs';
-import { handleDictationStatus, handleDictationChunk } from './dictation.mjs';
+import { handleDictation } from './dictation.mjs';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
-const MAX_AUDIO_BYTES = 12 * 1024 * 1024; // 12 MiB (~6 min of 16kHz mono WAV)
+const MAX_AUDIO_BYTES = 12 * 1024 * 1024; // 12 MiB
 const ONE_MINUTE_MS = 60_000;
 const FIVE_MINUTES_MS = 5 * 60_000;
 const FIFTEEN_MINUTES_MS = 15 * 60_000;
 
 // Isolated limiters so an IP flood or agent auth failure can NEVER evict or block
-// browser 2FA recovery, dictation, or authenticated API key counters.
+// browser 2FA recovery or authenticated API key counters.
 const ipFloodLimiter = createRateLimiter({ maxBuckets: 10_000 });
 const agentAuthFailLimiter = createRateLimiter({ maxBuckets: 5_000 });
 const userAuthFailLimiter = createRateLimiter({ maxBuckets: 5_000 });
@@ -43,7 +43,6 @@ const agentKeyLimiter = createRateLimiter({ maxBuckets: 2_000 });
 const recoverUserLimiter = createRateLimiter({ maxBuckets: 2_000 });
 const recoverIpLimiter = createRateLimiter({ maxBuckets: 5_000 });
 const authMgmtLimiter = createRateLimiter({ maxBuckets: 2_000 });
-const dictationLimiter = createRateLimiter({ maxBuckets: 2_000 });
 
 function loadConfig() {
   const required = ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_JWT_SECRET'];
@@ -134,7 +133,7 @@ function enforceHttps(req) {
 }
 
 function isBrowserRoute(pathname) {
-  return pathname.startsWith('/v1/auth/') || pathname === '/v1/dictation' || pathname.startsWith('/v1/dictation/');
+  return pathname.startsWith('/v1/auth/') || pathname === '/v1/dictation';
 }
 
 function getCorsHeaders(req, pathname, config) {
@@ -146,7 +145,7 @@ function getCorsHeaders(req, pathname, config) {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Dictation-Chunk',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     'Access-Control-Expose-Headers': 'Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
@@ -375,39 +374,13 @@ async function dispatch(req, res, config, url, pathname, corsHeaders) {
     throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`);
   }
 
-  // ---------------------------------------------------------------------------
-  // User-authenticated voice dictation endpoints (/v1/dictation*) — live Supabase JWT
-  // ---------------------------------------------------------------------------
-  if (pathname === '/v1/dictation' || pathname.startsWith('/v1/dictation/')) {
-    const userAuth = await authenticateBrowserUser(req, url, config, clientIp, { requireMfa: true });
-
-    if (pathname === '/v1/dictation') {
-      if (method !== 'GET') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'GET' });
-      const result = handleDictationStatus(config);
-      return sendJson(res, result.status, result.body, corsHeaders);
-    }
-
-    if (pathname === '/v1/dictation/chunks') {
-      if (method !== 'POST') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'POST' });
-      const dictRl = dictationLimiter.consume(`dictation:${userAuth.userId}`, { limit: 60, windowMs: FIVE_MINUTES_MS });
-      if (!dictRl.allowed) {
-        throw new ApiError(
-          429,
-          'rate_limited',
-          'Too many dictation requests. Wait a moment and tap retry.',
-          dictRl.headers
-        );
-      }
-      const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-      if (contentType !== 'application/octet-stream' && contentType !== 'audio/wav') {
-        throw new ApiError(415, 'unsupported_media_type', 'Send WAV audio with Content-Type: application/octet-stream.');
-      }
-      const wavBytes = await readRawBody(req, MAX_AUDIO_BYTES);
-      const result = await handleDictationChunk(config, userAuth, req, wavBytes);
-      return sendJson(res, result.status, result.body, { ...corsHeaders, ...dictRl.headers });
-    }
-
-    throw new ApiError(404, 'not_found', `No route matches ${method} ${pathname}.`);
+  // User-authenticated voice dictation (/v1/dictation) — live Supabase JWT
+  if (pathname === '/v1/dictation') {
+    if (method !== 'POST') throw new ApiError(405, 'method_not_allowed', 'Method not allowed.', { Allow: 'POST' });
+    await authenticateBrowserUser(req, url, config, clientIp, { requireMfa: true });
+    const wavBytes = await readRawBody(req, MAX_AUDIO_BYTES);
+    const result = await handleDictation(config, wavBytes);
+    return sendJson(res, result.status, result.body, corsHeaders);
   }
 
   // ---------------------------------------------------------------------------

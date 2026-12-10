@@ -572,50 +572,14 @@ input,
 /* Voice dictation bar & live audio meter */
 .nota-dictation-live {
   border-color: rgba(214, 62, 62, 0.42);
-  box-shadow:
-    inset 0 1px 0 var(--nota-rim),
-    0 0 0 1px rgba(214, 62, 62, 0.14),
-    0 12px 30px -8px rgba(214, 62, 62, 0.22);
+  box-shadow: inset 0 1px 0 var(--nota-rim), 0 0 0 1px rgba(214, 62, 62, 0.14), 0 12px 30px -8px rgba(214, 62, 62, 0.22);
 }
-
-.nota-dictation-error {
-  border-color: rgba(214, 62, 62, 0.36);
-}
-
-.nota-vu-meter {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  height: 18px;
-  min-width: 21px;
-  flex-shrink: 0;
-}
-
-.nota-vu-bar {
-  width: 3px;
-  min-height: 4px;
-  border-radius: 999px;
-  background-color: var(--color-coral);
-  transition: height 95ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nota-vu-reduced-dot {
-  display: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background-color: var(--color-coral);
-}
-
-@keyframes nota-dictation-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-.nota-dictation-spin {
-  animation: nota-dictation-spin 0.85s linear infinite;
-}
+.nota-dictation-error { border-color: rgba(214, 62, 62, 0.36); }
+.nota-vu-meter { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 18px; min-width: 21px; flex-shrink: 0; }
+.nota-vu-bar { width: 3px; min-height: 4px; border-radius: 999px; background-color: var(--color-coral); transition: height 95ms cubic-bezier(0.22, 1, 0.36, 1); }
+.nota-vu-reduced-dot { display: none; width: 8px; height: 8px; border-radius: 999px; background-color: var(--color-coral); }
+@keyframes nota-dictation-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.nota-dictation-spin { animation: nota-dictation-spin 0.85s linear infinite; }
 
 @keyframes slide-in-down {
   from {

@@ -10,7 +10,6 @@ export interface EditorToolStripProps {
   drawingColor: string;
   canUndoDrawing: boolean;
   dictationPhase: DictationPhase;
-  canRetryDictation?: boolean;
   isDrawingPopoverOpen: boolean;
   isTextColorPopoverOpen: boolean;
   isMobileDock?: boolean;
@@ -36,7 +35,6 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
   drawingColor,
   canUndoDrawing,
   dictationPhase,
-  canRetryDictation = false,
   isDrawingPopoverOpen,
   isTextColorPopoverOpen,
   isMobileDock = false,
@@ -265,44 +263,18 @@ export const EditorToolStrip: React.FC<EditorToolStripProps> = ({
                 ? 'bg-coral text-white shadow-sm pulse-rec-animation'
                 : dictationPhase === 'starting' || dictationPhase === 'transcribing'
                   ? 'text-accent dark:text-accent-dark bg-accent/10 dark:bg-accent-dark/15'
-                  : dictationPhase === 'error' && canRetryDictation
-                    ? 'text-[#B86A00] dark:text-[#F4B955] bg-[#D98A16]/15'
-                    : idleBtnClass
+                  : idleBtnClass
             }`}
-            aria-label={
-              dictationPhase === 'recording'
-                ? 'Stop dictating'
-                : dictationPhase === 'starting'
-                  ? 'Opening microphone'
-                  : dictationPhase === 'transcribing'
-                    ? 'Transcribing dictation'
-                    : dictationPhase === 'error' && canRetryDictation
-                      ? 'Retry dictation'
-                      : 'Dictate'
-            }
+            aria-label={dictationPhase === 'recording' ? 'Stop dictating' : dictationPhase === 'starting' ? 'Opening microphone' : dictationPhase === 'transcribing' ? 'Transcribing dictation' : 'Dictate'}
             aria-pressed={dictationPhase === 'recording'}
-            title={
-              dictationPhase === 'recording'
-                ? 'Stop dictating'
-                : dictationPhase === 'starting'
-                  ? 'Opening microphone...'
-                  : dictationPhase === 'transcribing'
-                    ? 'Transcribing...'
-                    : dictationPhase === 'error' && canRetryDictation
-                      ? 'Retry dictation'
-                      : 'Dictate'
-            }
+            title={dictationPhase === 'recording' ? 'Stop dictating' : dictationPhase === 'starting' ? 'Opening microphone...' : dictationPhase === 'transcribing' ? 'Transcribing...' : 'Dictate'}
           >
-            {dictationPhase === 'recording' ? (
-              ICONS.stop
-            ) : dictationPhase === 'starting' || dictationPhase === 'transcribing' ? (
+            {dictationPhase === 'recording' ? ICONS.stop : dictationPhase === 'starting' || dictationPhase === 'transcribing' ? (
               <svg className="h-5 w-5 nota-dictation-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.22" strokeWidth="2.4" />
                 <path d="M21 12a9 9 0 00-9-9" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
               </svg>
-            ) : (
-              ICONS.mic
-            )}
+            ) : ICONS.mic}
           </button>
         </div>
 
@@ -338,8 +310,6 @@ interface EditorToolbarProps extends Omit<EditorToolStripProps, 'isMobileDock' |
   onRetrySave?: () => void;
   onBack: () => void;
   onTitleChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  titleInputRef?: React.RefObject<HTMLInputElement | null>;
-  onTitleCursorUpdate?: () => void;
   onTogglePaperPopover: () => void;
   onOpenThemeStudio?: () => void;
   paperToolsRef: React.RefObject<HTMLButtonElement | null>;
@@ -355,8 +325,6 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onRetrySave,
   onBack,
   onTitleChange,
-  titleInputRef,
-  onTitleCursorUpdate,
   onTogglePaperPopover,
   onOpenThemeStudio,
   paperToolsRef,
@@ -386,14 +354,9 @@ const EditorToolbar: React.FC<EditorToolbarProps> = ({
 
         <div className="flex flex-col flex-1 min-w-0">
           <input
-            ref={titleInputRef}
             type="text"
             value={title}
             onChange={onTitleChange}
-            onFocus={onTitleCursorUpdate}
-            onClick={onTitleCursorUpdate}
-            onKeyUp={onTitleCursorUpdate}
-            onSelect={onTitleCursorUpdate}
             enterKeyHint="done"
             className="font-display font-bold text-lg sm:text-xl text-charcoal dark:text-text-dark bg-transparent focus:outline-none focus:bg-charcoal/[0.05] dark:focus:bg-white/[0.07] rounded-lg px-2 py-0.5 w-full transition-colors truncate tracking-[-0.015em]"
             placeholder="Untitled Note"
