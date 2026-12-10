@@ -436,7 +436,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       if (hadActiveDictation) {
         const dictationSettled = await finishDictationRef.current();
         if (!dictationSettled || !mountedRef.current) {
-          if (mountedRef.current && !window.location.hash) window.history.replaceState(null, '', `#/note/${note.id}`);
+          if (mountedRef.current && !window.location.hash) window.history.pushState(null, '', `#/note/${note.id}`);
           return;
         }
         // Let React commit the dictated update into draftRef before flushing save.
@@ -450,7 +450,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         if (mountedRef.current) setSaveStatus('saving');
         const ok = await persistNote(noteSnapshot, targetVersion);
         if (!ok) {
-          if (mountedRef.current && !window.location.hash) window.history.replaceState(null, '', `#/note/${note.id}`);
+          if (mountedRef.current && !window.location.hash) window.history.pushState(null, '', `#/note/${note.id}`);
           return;
         }
       }
