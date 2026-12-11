@@ -286,7 +286,7 @@ const EditableTextBlock: React.FC<EditableTextBlockProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative w-full max-w-4xl"
+      className={`relative w-full max-w-4xl ${isTextToolActive ? 'pointer-events-auto' : ''}`}
       onBlur={(e) => {
         const nextFocus = e.relatedTarget as Node | null;
         if (nextFocus && containerRef.current?.contains(nextFocus)) return;
