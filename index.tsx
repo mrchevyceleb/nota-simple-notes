@@ -3,6 +3,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import ErrorBoundary from './components/ErrorBoundary';
+import { initAppAutoUpdate } from './utils/appUpdate';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
@@ -18,15 +19,4 @@ root.render(
   </React.StrictMode>
 );
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
-      .then((registration) => {
-        registration.update().catch(() => {});
-      })
-      .catch((err) => {
-        console.warn('Service worker registration failed:', err);
-      });
-  });
-}
+initAppAutoUpdate();

@@ -9,14 +9,17 @@ import { scrollCaretIntoView } from '../hooks/useVisualViewport';
 import { formatShortcut } from '../utils/platform';
 import { insertTextIntoEditable, escapePlainTextToHtml } from '../utils/dictation/insertText';
 import { isEmptyTextHtml } from '../utils/noteExport';
+import { consumeSavedNotePlace, type NoteViewPlace } from '../utils/appUpdate';
 
 export { isEmptyTextHtml };
 
 export interface NoteCanvasHandle {
   insertTextAtCursor: (text: string) => boolean;
+  capturePlace: () => NoteViewPlace | null;
 }
 
 interface NoteCanvasProps {
+  noteId: string;
   blocks: CanvasBlock[];
   onBlockUpdate: (block: CanvasBlock) => void;
   onBlockAdd: (block: CanvasBlock) => void;
@@ -67,6 +70,7 @@ interface PinchState {
 }
 
 const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
+  noteId,
   blocks,
   onBlockUpdate,
   onBlockAdd,
@@ -111,6 +115,7 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
   const paperRef = useRef<HTMLDivElement>(null);
   const textBlockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const lastSelectionRef = useRef<{ blockId: string; range: Range; offsets: { start: number; end: number } | null } | null>(null);
+  const pendingPlaceRef = useRef<NoteViewPlace | null | undefined>(undefined);
   const textWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const sharedActivePointersRef = useRef<Set<number>>(new Set());
   const sharedMultiTouchRef = useRef<boolean>(false);
@@ -335,7 +340,43 @@ const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(({
     return true;
   }, [editorWidth, ensureCaretVisible, onBlockAdd, textBlocks, viewportSize.width]);
 
-  useImperativeHandle(ref, () => ({ insertTextAtCursor }), [insertTextAtCursor]);
+  const capturePlace = useCallback((): NoteViewPlace | null => {
+    const scroller = scrollRef.current;
+    if (!scroller) return null;
+    const entry = Array.from(textBlockRefs.current.entries()).find(([, el]) => el === document.activeElement);
+    const range = entry && window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
+    const r = range?.getClientRects()[0] ?? range?.getBoundingClientRect();
+    const box = r?.width || r?.height ? r : (range?.startContainer.nodeType === 1 ? (range.startContainer as Element) : range?.startContainer.parentElement)?.getBoundingClientRect();
+    const sRect = scroller.getBoundingClientRect();
+    const inView = Boolean(entry && box && box.bottom >= sRect.top && box.top <= sRect.bottom);
+    return {
+      noteId, scrollTop: scroller.scrollTop, scrollLeft: scroller.scrollLeft, scale: scaleRef.current,
+      blockId: inView ? entry![0] : null, offsets: inView ? getTextOffsets(entry![1]) : null,
+    };
+  }, [noteId]);
+
+  useImperativeHandle(ref, () => ({ insertTextAtCursor, capturePlace }), [insertTextAtCursor, capturePlace]);
+
+  useEffect(() => {
+    if (pendingPlaceRef.current === undefined) pendingPlaceRef.current = consumeSavedNotePlace(noteId);
+    const place = pendingPlaceRef.current;
+    const scroller = scrollRef.current;
+    if (!place || !scroller) return;
+    if (place.scale >= 0.5 && place.scale <= 3 && Math.abs(scale - place.scale) > 0.005) {
+      scaleRef.current = place.scale; setScale(place.scale); return;
+    }
+    if (place.scrollTop > 0 && scroller.scrollHeight - scroller.clientHeight < place.scrollTop && maxTextDomBottom === 0) return;
+
+    pendingPlaceRef.current = null;
+    scroller.scrollTo(place.scrollLeft || 0, place.scrollTop);
+    const el = place.blockId && place.offsets && !isMobileView ? textBlockRefs.current.get(place.blockId) : null;
+    if (el && place.offsets) {
+      el.focus({ preventScroll: true });
+      restoreTextOffsets(el, place.offsets);
+      scroller.scrollTo(place.scrollLeft || 0, place.scrollTop);
+      captureCursor();
+    }
+  }, [noteId, scale, canvasBounds.height, canvasBounds.width, maxTextDomBottom, isMobileView, captureCursor]);
 
   useEffect(() => {
     if (!isMobileView) return;

@@ -14,6 +14,7 @@ import { useDictation } from '../hooks/useDictation';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
+import { registerAppUpdateEditor, scheduleAppUpdate } from '../utils/appUpdate';
 
 interface NoteEditorProps {
   note: Note;
@@ -769,6 +770,16 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   finishDictationRef.current = dictation.finishBeforeLeave;
   dictationActiveRef.current = dictation.phase === 'starting' || dictation.phase === 'recording' || dictation.phase === 'transcribing';
 
+  const isBusyForUpdateRef = useRef(false);
+  isBusyForUpdateRef.current = saveStatus !== 'saved' || isInteracting || dictationActiveRef.current;
+
+  useEffect(() => registerAppUpdateEditor({
+    isBusy: () => dirtyVersionRef.current > savedVersionRef.current || inFlightSaveRef.current !== null || isBusyForUpdateRef.current,
+    capturePlace: () => canvasRef.current?.capturePlace() ?? null,
+  }), []);
+
+  useEffect(() => { scheduleAppUpdate(); }, [saveStatus, isInteracting, dictation.phase]);
+
   const handleDictationToggle = useCallback(() => {
     if (dictation.phase === 'recording') { void dictation.stop(); return; }
     if (dictation.phase === 'starting' || dictation.phase === 'transcribing') return;
@@ -1063,6 +1074,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
       <div className="relative flex-1 min-h-0 flex flex-col">
         <NoteCanvas
           ref={canvasRef}
+          noteId={currentNote.id}
           blocks={canvasBlocks}
           onBlockUpdate={handleBlockUpdate}
           onBlockAdd={handleBlockAdd}
