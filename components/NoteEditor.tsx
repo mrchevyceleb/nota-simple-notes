@@ -14,6 +14,7 @@ import { useDictation } from '../hooks/useDictation';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { useTheme } from '../hooks/useTheme';
 import { isLegacyContent, migrateLegacyToCanvas, getDefaultCanvasWidth } from '../services/contentMigration';
+import { registerAppUpdateBusyCheck } from '../utils/appUpdate';
 
 interface NoteEditorProps {
   note: Note;
@@ -768,6 +769,10 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
   const dictation = useDictation(handleDictatedText);
   finishDictationRef.current = dictation.finishBeforeLeave;
   dictationActiveRef.current = dictation.phase === 'starting' || dictation.phase === 'recording' || dictation.phase === 'transcribing';
+
+  useEffect(() => registerAppUpdateBusyCheck(
+    () => dirtyVersionRef.current > savedVersionRef.current || inFlightSaveRef.current !== null || dictationActiveRef.current
+  ), []);
 
   const handleDictationToggle = useCallback(() => {
     if (dictation.phase === 'recording') { void dictation.stop(); return; }
