@@ -6,7 +6,9 @@ import EditorToolbar, { EditorToolStrip } from './editor/EditorToolbar';
 import DrawingPopover from './editor/DrawingPopover';
 import TextColorPopover from './editor/TextColorPopover';
 import PaperOptionsPopover from './editor/PaperOptionsPopover';
+import ExportPopover from './editor/ExportPopover';
 import DictationBar from './editor/DictationBar';
+import { downloadNote } from '../utils/noteExport';
 import { usePopover } from '../hooks/usePopover';
 import { useDictation } from '../hooks/useDictation';
 import { useVisualViewport } from '../hooks/useVisualViewport';
@@ -310,6 +312,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
 
   const drawingPopover = usePopover({ onPositionUpdate: popoverPositioner });
   const paperPopover = usePopover();
+  const exportPopover = usePopover();
   const textColorPopover = usePopover({ onPositionUpdate: popoverPositioner });
 
   const onUpdateNoteRef = useRef(onUpdateNote);
@@ -685,7 +688,7 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
     });
   }, [updateNote]);
 
-  const anyPopoverOpen = drawingPopover.isOpen || textColorPopover.isOpen || paperPopover.isOpen || showClearConfirm;
+  const anyPopoverOpen = drawingPopover.isOpen || textColorPopover.isOpen || paperPopover.isOpen || exportPopover.isOpen || showClearConfirm;
 
   useEffect(() => {
     const isDrawing = activeTool === Tool.Pen || activeTool === Tool.Highlighter || activeTool === Tool.Eraser;
@@ -908,15 +911,26 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
         onTitleChange={handleTitleChange}
         onTogglePaperPopover={() => {
           if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
+          exportPopover.close();
           paperPopover.toggle();
+        }}
+        onToggleExportPopover={() => {
+          if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
+          paperPopover.close();
+          drawingPopover.close();
+          textColorPopover.close();
+          exportPopover.toggle();
         }}
         onOpenThemeStudio={onOpenThemeStudio ? () => {
           if (isMobileView && isKeyboardOpen) handleDismissKeyboard();
           paperPopover.close();
+          exportPopover.close();
           onOpenThemeStudio();
         } : undefined}
         paperToolsRef={paperPopover.toggleRef as React.RefObject<HTMLButtonElement | null>}
         isPaperPopoverOpen={paperPopover.isOpen}
+        exportButtonRef={exportPopover.toggleRef as React.RefObject<HTMLButtonElement | null>}
+        isExportPopoverOpen={exportPopover.isOpen}
         showInlineToolStrip={!isMobileView}
         paperPopoverContent={
           !isMobileView ? (
@@ -930,6 +944,18 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
               onPaperStyleChange={handlePaperStyleChange}
               onFontSizeChange={handleFontSizeChange}
               onClose={paperPopover.close}
+            />
+          ) : null
+        }
+        exportPopoverContent={
+          !isMobileView ? (
+            <ExportPopover
+              popoverRef={exportPopover.popoverRef}
+              isMobileView={false}
+              noteTitle={currentNote.title}
+              hasDrawings={hasDrawings}
+              onExport={(format) => downloadNote(draftRef.current, format)}
+              onClose={exportPopover.close}
             />
           ) : null
         }
@@ -947,6 +973,17 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, folderName, autoFocusOnMo
           onPaperStyleChange={handlePaperStyleChange}
           onFontSizeChange={handleFontSizeChange}
           onClose={paperPopover.close}
+        />
+      )}
+
+      {isMobileView && exportPopover.isOpen && (
+        <ExportPopover
+          popoverRef={exportPopover.popoverRef}
+          isMobileView={true}
+          noteTitle={currentNote.title}
+          hasDrawings={hasDrawings}
+          onExport={(format) => downloadNote(draftRef.current, format)}
+          onClose={exportPopover.close}
         />
       )}
 

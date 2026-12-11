@@ -8,6 +8,9 @@ import { useOptionalThemeStudio } from '../hooks/useThemeStudio';
 import { scrollCaretIntoView } from '../hooks/useVisualViewport';
 import { formatShortcut } from '../utils/platform';
 import { insertTextIntoEditable, escapePlainTextToHtml } from '../utils/dictation/insertText';
+import { isEmptyTextHtml } from '../utils/noteExport';
+
+export { isEmptyTextHtml };
 
 export interface NoteCanvasHandle {
   insertTextAtCursor: (text: string) => boolean;
@@ -36,10 +39,6 @@ interface NoteCanvasProps {
 }
 
 const SEGMENT_HEIGHT = 1200;
-
-export const isEmptyTextHtml = (html: string): boolean =>
-  !/<(?:img|hr|table|video|audio|iframe)\b/i.test(html) &&
-  html.replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').trim().length === 0;
 
 const focusTextBlockAtEnd = (element: HTMLElement) => {
   element.focus({ preventScroll: true });
