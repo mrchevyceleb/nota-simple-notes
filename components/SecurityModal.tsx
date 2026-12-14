@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../supabaseClient';
+import PasswordForm from './PasswordForm';
 import {
   ApiKeyRecord,
   createApiKey,
@@ -30,6 +31,7 @@ interface VerifiedFactorSummary {
 }
 
 const FOCUSABLE_SELECTOR = [
+  'summary',
   'a[href]',
   'button:not([disabled])',
   'input:not([disabled])',
@@ -591,6 +593,15 @@ const SecurityModal: React.FC<SecurityModalProps> = ({
         <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-4">
           {activeTab === '2fa' || dismissLocked ? (
             <>
+              {!dismissLocked && !enrollment && (
+                <details className="rounded-2xl bg-paper dark:bg-paper-dark border border-chrome/60 dark:border-border-dark/60 px-4">
+                  <summary className="py-4 text-sm font-bold cursor-pointer">Change password</summary>
+                  <div className="pb-4">
+                    <PasswordForm email={userEmail} submitLabel="Update password"
+                      onSaved={() => onToast?.('Password updated.', 'success')} />
+                  </div>
+                </details>
+              )}
               {mfaError && (
                 <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800/70 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
                   {mfaError}

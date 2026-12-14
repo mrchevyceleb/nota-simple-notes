@@ -5,6 +5,23 @@ const supabaseAnonKey = import.meta.env.VITE_SB_ANON_KEY;
 
 const isMissingConfig = !supabaseUrl || !supabaseAnonKey;
 
+// Supabase consumes the fragment during initialization and reports invites as ordinary sign-ins.
+// Keep only the session ID so setup survives a reload or MFA, never a different login.
+function passwordLinkSession() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const type = params.get('type');
+  const id = type === 'invite' || type === 'recovery'
+    ? readJwtTiming(params.get('access_token')).sessionId : null;
+  try {
+    if (id) sessionStorage.setItem('nota_password_setup', id);
+    return id ?? sessionStorage.getItem('nota_password_setup');
+  } catch {
+    return id;
+  }
+}
+
+export const passwordSetupSession = passwordLinkSession();
+
 let supabaseInitError: Error | null = null;
 let supabaseClient: ReturnType<typeof createClient> | null = null;
 
