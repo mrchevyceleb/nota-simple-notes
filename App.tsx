@@ -5,11 +5,12 @@ import Sidebar from './components/Sidebar';
 import NoteStream from './components/NoteStream';
 import NoteEditor from './components/NoteEditor';
 import ErrorBoundary from './components/ErrorBoundary';
-import { supabase, supabaseInitError, setRealtimeAuthIfFresh } from './supabaseClient';
+import { supabase, supabaseInitError, setRealtimeAuthIfFresh, passwordSetupSession } from './supabaseClient';
 import { Session } from '@supabase/supabase-js';
 import Auth from './components/Auth';
 import MfaChallenge from './components/MfaChallenge';
 import SecurityModal from './components/SecurityModal';
+import PasswordForm from './components/PasswordForm';
 import Logo from './components/Logo';
 import { useTheme } from './hooks/useTheme';
 import { ThemeStudioProvider, useThemeStudio } from './hooks/useThemeStudio';
@@ -109,6 +110,7 @@ function readJwtClaims(token: string | null | undefined): { sessionId: string | 
 
 const App: React.FC = () => {
   const [session, setSession] = useState<Session | null>(null);
+  const [setupSession, setSetupSession] = useState(passwordSetupSession);
   const [authLoading, setAuthLoading] = useState(true);
   const [networkError, setNetworkError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -217,6 +219,10 @@ const App: React.FC = () => {
     }
 
     supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!session && new URLSearchParams(location.hash.slice(1)).get('error_code') === 'otp_expired') {
+        history.replaceState(history.state, '', location.pathname + location.search);
+        addToast('This link has expired or was already used. Ask for a fresh link or sign in.');
+      }
       if (session?.access_token) {
         setRealtimeAuthIfFresh(session.access_token);
       }
@@ -243,7 +249,7 @@ const App: React.FC = () => {
     });
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, [addToast]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -373,6 +379,29 @@ const App: React.FC = () => {
           </div>
         </div>
       </div>
+    );
+  } else if (setupSession && setupSession === currentClaims.sessionId) {
+    content = (
+      <main className="flex items-center justify-center min-h-[100dvh] px-4 py-8 nota-ambient-bg">
+        <div className="w-full max-w-sm p-7 sm:p-8 space-y-6 nota-sheet-surface rounded-3xl animate-pop-in">
+          <div className="text-center">
+            <Logo size="lg" />
+            <h1 className="mt-5 font-display text-2xl font-bold tracking-tight">Set your password</h1>
+            <p className="mt-2 text-sm text-charcoal/70 dark:text-text-dark/70 break-words">
+              Use it next time you sign in as {session.user.email}.
+            </p>
+          </div>
+          <PasswordForm email={session.user.email} submitLabel="Save and open notebook" onSaved={() => {
+            try { sessionStorage.removeItem('nota_password_setup'); } catch {}
+            setSetupSession(null);
+            addToast('Password saved. Your notebook is ready.', 'success');
+          }} />
+          <button type="button" onClick={() => void supabase.auth.signOut({ scope: 'local' })}
+            className="block mx-auto text-sm font-semibold text-charcoal/70 dark:text-text-dark/70 hover:underline cursor-pointer">
+            Sign out
+          </button>
+        </div>
+      </main>
     );
   } else {
     content = (
