@@ -1,0 +1,39 @@
+name: Slop Guard
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slop-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  slop-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run Slop Guard (diff)
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000')
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            node scripts/slop-guard.mjs --base "origin/${{ github.base_ref }}"
+          else
+            node scripts/slop-guard.mjs --base "${{ github.event.before }}"
+          fi
+
+      - name: Run Slop Guard (full repo)
+        run: node scripts/slop-guard.mjs --full
