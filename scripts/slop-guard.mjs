@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FEATURE_MAP = 'docs/FEATURE-MAP.md';
 const BUGFIX_NET_LINE_LIMIT = 150;
+const RULE_WORD_LIMITS = new Map([['AGENTS.md', 500], ['CLAUDE.md', 50]]);
 
 const SKIP_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.woff', '.woff2', '.pdf', '.zip']);
 const CODE_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx']);
@@ -111,6 +112,12 @@ function checkFile(relPath, findings) {
   const lines = content.split('\n');
   const ext = path.extname(relPath).toLowerCase();
   const hit = (line, rule, msg) => findings.push({ file: relPath, line, rule, msg });
+
+  const limit = RULE_WORD_LIMITS.get(relPath);
+  if (limit) {
+    const words = content.match(/\S+/g)?.length ?? 0;
+    if (words > limit) hit(1, 'rule-file-bloat', `${words} words (limit: ${limit}). Move details to docs/.`);
+  }
 
   // 1. Hardcoded secrets (all tracked/unignored text files except .env.example)
   if (path.basename(relPath) !== '.env.example') {
